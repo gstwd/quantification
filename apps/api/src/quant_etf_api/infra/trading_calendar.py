@@ -60,6 +60,9 @@ _cache: dict[str, Any] = {
 _CALENDAR_FIRST_FULL_YEAR = 1991
 _CALENDAR_MIN_DAYS_PER_YEAR = 220
 _CALENDAR_MAX_DAYS_PER_YEAR = 260
+# 个人年度预测按未来 252 个交易日结算；A 股单年交易日通常不足 252 天，
+# 因此加载窗口必须覆盖未来两个自然年。
+_CALENDAR_LOOKAHEAD_YEARS = 2
 
 
 def validate_calendar_completeness(days: set[date], *, today: date | None = None) -> None:
@@ -159,10 +162,10 @@ def _load_from_tushare() -> set[date] | None:
 
         ts.set_token(token)
         pro = ts.pro_api()
-        current_year = today_cn().year
+        last_year = today_cn().year + _CALENDAR_LOOKAHEAD_YEARS
         trading_days: set[date] = set()
-        for year_start in range(1990, current_year + 1, 5):
-            year_end = min(year_start + 4, current_year)
+        for year_start in range(1990, last_year + 1, 5):
+            year_end = min(year_start + 4, last_year)
             df = pro.trade_cal(
                 exchange="SSE",
                 start_date=f"{year_start}0101",

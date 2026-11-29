@@ -57,11 +57,14 @@ def test_upstream_returns_none_when_both_fail(monkeypatch) -> None:
 
 
 def test_tushare_loader_parses_paged_calendar(monkeypatch) -> None:
-    """trade_cal 分页返回按 5 年窗口解析为交易日集合。"""
+    """trade_cal 按 5 年窗口解析，并覆盖年度预测所需的未来自然年。"""
+    calls: list[tuple[str, str]] = []
 
     def handler(**kwargs):
         start = str(kwargs["start_date"])
+        end = str(kwargs["end_date"])
         assert int(start[:4]) % 5 == 0
+        calls.append((start, end))
         return __import__("pandas").DataFrame(
             {"cal_date": [f"{start[:4]}0101", f"{start[:4]}0102"]}
         )
@@ -84,12 +87,14 @@ def test_tushare_loader_parses_paged_calendar(monkeypatch) -> None:
         "get_settings",
         lambda: SimpleNamespace(tushare_token="test-token"),
     )
+    monkeypatch.setattr(calendar_module, "today_cn", lambda: date(2026, 11, 29))
     monkeypatch.setitem(sys.modules, "tushare", _FakeTushare())
     days = calendar_module._load_from_tushare()
-    # 1990 起按 5 年窗口分页，最后一个窗口为 2025-2026（当前年份）
+    # 1990 起按 5 年窗口分页，最后一个窗口覆盖到 2028 年
     assert date(1990, 1, 1) in days
     assert date(2025, 1, 1) in days
     assert date(2025, 1, 2) in days
+    assert calls[-1] == ("20250101", "20281231")
     assert len(days) == 16
 
 

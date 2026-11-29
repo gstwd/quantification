@@ -187,9 +187,7 @@ class MarketForecastService:
         library_hash = self._sha256_json(library_payload)
         feature_payload = {
             "features": features,
-            "target_end_dates": {
-                key: value.isoformat() for key, value in future_dates.items()
-            },
+            "target_end_dates": {key: value.isoformat() for key, value in future_dates.items()},
         }
         return MarketForecastContext(
             as_of_trade_date=report.report_date,
@@ -222,12 +220,9 @@ class MarketForecastService:
             raise MarketForecastError("经验库在预测生成后发生变化，请重新生成 context")
         active_ids = {item.experience_id for item in context.experience_cards}
         evaluations = {
-            (item.experience_id, item.horizon_key): item
-            for item in context.experience_evaluations
+            (item.experience_id, item.horizon_key): item for item in context.experience_evaluations
         }
-        prior_by_horizon = {
-            item["horizon_key"]: item for item in context.prior_horizons
-        }
+        prior_by_horizon = {item["horizon_key"]: item for item in context.prior_horizons}
         current_revisions = {
             item.horizon: item
             for item in content.revisions
@@ -238,9 +233,7 @@ class MarketForecastService:
                 raise MarketForecastError(f"{horizon.label} 的预测起点必须是基准日")
             if horizon.target_end_date != context.target_end_dates[horizon.key]:
                 raise MarketForecastError(f"{horizon.label} 的目标日期与交易日历不一致")
-            snapshot_ids = [
-                item.experience_id for item in horizon.experience_snapshots
-            ]
+            snapshot_ids = [item.experience_id for item in horizon.experience_snapshots]
             if len(snapshot_ids) != len(set(snapshot_ids)):
                 raise MarketForecastError(f"{horizon.label} 存在重复经验卡快照")
             if set(snapshot_ids) != active_ids:
@@ -259,9 +252,7 @@ class MarketForecastService:
             net = validate_experience_adjustments(adjustments)
             if abs(net - horizon.experience_adjustment_pct) > 0.01:
                 raise MarketForecastError(f"{horizon.label} 经验净调整与经验快照不一致")
-            expected_probability = clamp_probability(
-                horizon.base_probability_pct + net
-            )
+            expected_probability = clamp_probability(horizon.base_probability_pct + net)
             if abs(expected_probability - horizon.direction_probability_pct) > 0.01:
                 raise MarketForecastError(f"{horizon.label} 方向概率与经验调整不一致")
             for snapshot in horizon.experience_snapshots:
@@ -300,9 +291,7 @@ class MarketForecastService:
     def publish(self, content: MarketForecastContent) -> MarketForecastDetail:
         """校验后发布不可变预测修订。"""
         self.validate_content(content)
-        existing = self._repo.latest_published(
-            content.as_of_trade_date, None
-        )
+        existing = self._repo.latest_published(content.as_of_trade_date, None)
         payload = content.model_dump(mode="json")
         content_hash = self._sha256_json(payload)
         if existing is not None and existing.content_hash == content_hash:
@@ -330,6 +319,8 @@ class MarketForecastService:
             content_hash=content_hash,
         )
         self._repo.add_run(run)
+        # 周期表通过外键引用预测运行；同一事务内必须先把父记录刷入数据库。
+        self._repo.flush()
         horizon_ids: dict[str, str] = {}
         for horizon in content.horizons:
             horizon_id = f"mfh_{uuid4().hex[:12]}"
@@ -381,15 +372,11 @@ class MarketForecastService:
                         horizon_key=horizon.key,
                         occurrence_date=content.as_of_trade_date,
                         case_kind="prospective",
-                        trigger_state=(
-                            "triggered" if snapshot.triggered else "not_triggered"
-                        ),
+                        trigger_state=("triggered" if snapshot.triggered else "not_triggered"),
                         trigger_values=snapshot.trigger_values,
                         used_in_prediction=snapshot.used_in_prediction,
                         adjustment_pct=snapshot.adjustment_pct,
-                        outcome_status=(
-                            "pending" if snapshot.triggered else "not_triggered"
-                        ),
+                        outcome_status=("pending" if snapshot.triggered else "not_triggered"),
                         outcome_values={},
                     )
                 )
@@ -453,9 +440,7 @@ class MarketForecastService:
                 direction_hit=outcome.direction_hit,
                 range_hit=outcome.range_hit,
                 brier_score=outcome.brier_score,
-                metrics_json={
-                    key: value for key, value in metrics.items()
-                },
+                metrics_json={key: value for key, value in metrics.items()},
             )
             self._repo.add_outcome(row)
             horizon.status = outcome.result_status
@@ -575,9 +560,7 @@ class MarketForecastService:
                 case.outcome_status = "not_triggered"
                 case.resolved_at = utcnow_aware()
                 continue
-            version = self._experience_repo.get_version(
-                case.experience_id, case.version_no
-            )
+            version = self._experience_repo.get_version(case.experience_id, case.version_no)
             if version is None or not version.rule_json:
                 case.outcome_status = "unscorable"
                 case.resolved_at = utcnow_aware()
@@ -655,10 +638,7 @@ class MarketForecastService:
     @staticmethod
     def _collect_feature_refs(cards: list[Any]) -> list[dict[str, Any]]:
         refs = [dict(item) for item in _STANDARD_FEATURE_REFS]
-        seen = {
-            MarketFeatureService.feature_key(item)
-            for item in refs
-        }
+        seen = {MarketFeatureService.feature_key(item) for item in refs}
         for card in cards:
             rule = card.rule
             if rule is None:

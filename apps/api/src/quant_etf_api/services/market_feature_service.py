@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -152,28 +153,30 @@ class MarketFeatureService:
         observations = build_sentiment_observations(stats, limit_map, pcr_map)
         observation_dates = {item.trade_date for item in observations}
         observation_date_values = [item.trade_date for item in observations]
-        turnovers = [float(row["turnover_billion"] or 0) for row in stats]
+        turnovers = [round(float(row["turnover_billion"] or 0), 4) for row in stats]
         result: dict[date, dict[str, float | None]] = {}
         for index, row in enumerate(stats):
             day = row["trade_date"]
             total = int(row["total"] or 0)
             limit_up, limit_down = limit_map.get(day, (0, 0))
+            turnover = turnovers[index]
             prior = turnovers[max(0, index - 20) : index]
             prior_avg = sum(prior) / len(prior) if prior else 0.0
+            main_net = flows.get(day)
             feature: dict[str, float | None] = {
                 "market.advance_ratio_pct": (
                     round(int(row["advances"] or 0) / total * 100, 4) if total else None
                 ),
                 "market.median_change_pct": float(row["median_change_pct"] or 0),
-                "market.turnover_billion": float(row["turnover_billion"] or 0),
+                "market.turnover_billion": turnover,
                 "market.turnover_vs_20d_pct": (
-                    round((float(row["turnover_billion"] or 0) / prior_avg - 1) * 100, 4)
-                    if prior_avg
-                    else None
+                    round((turnover / prior_avg - 1) * 100, 4) if prior_avg else None
                 ),
                 "market.limit_up": float(limit_up),
                 "market.limit_down": float(limit_down),
-                "market.main_net_inflow_billion": flows.get(day),
+                "market.main_net_inflow_billion": (
+                    None if main_net is None else round(float(main_net), 4)
+                ),
                 "market.option_pcr": pcr_map.get(day),
                 "market.if_basis": self._indicator_value(indicators, day, "fut_if_basis"),
                 "market.sentiment_score": (
@@ -211,18 +214,24 @@ class MarketFeatureService:
         if not factor_refs or not dates:
             return {}
         registry = get_factor_template_registry()
-        instances = []
-        key_to_instance_id: dict[str, str] = {}
+        instances_by_key = {}
         for ref in factor_refs:
             key = self.feature_key(ref)
+            if key in instances_by_key:
+                continue
             instance = registry.resolve_params(str(ref["key"]), dict(ref.get("params") or {}))
-            instances.append(instance)
-            key_to_instance_id[key] = instance.instance_id
-        matrix = self._factor_compute.compute_matrix(instances, [index_code], sorted(set(dates)))
-        result: dict[str, dict[date, float | None]] = {key: {} for key in key_to_instance_id}
+            # 因子矩阵以实例 ID 区分结果；同模板的不同参数必须使用各自的特征键，
+            # 否则 20 日与 60 日均线会因共用模板 ID 而冲突。
+            instances_by_key[key] = replace(instance, instance_id=key)
+        matrix = self._factor_compute.compute_matrix(
+            list(instances_by_key.values()),
+            [index_code],
+            sorted(set(dates)),
+        )
+        result: dict[str, dict[date, float | None]] = {key: {} for key in instances_by_key}
         for trade_date, values in matrix.values.items():
-            for key, instance_id in key_to_instance_id.items():
-                result[key][trade_date] = values.get((index_code, instance_id))
+            for key in instances_by_key:
+                result[key][trade_date] = values.get((index_code, key))
         return result
 
     @staticmethod

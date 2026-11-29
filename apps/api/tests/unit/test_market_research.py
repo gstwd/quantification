@@ -416,6 +416,27 @@ class TestSchemasAndApi:
         with pytest.raises(ValueError, match="特征快照已过期"):
             service.validate_content(content)
 
+    def test_publish_flushes_run_before_horizons(self) -> None:
+        """预测运行必须先于周期记录写入数据库。"""
+        content = MarketForecastContent.model_validate(_forecast_content_payload())
+        events: list[str] = []
+        repo = MagicMock()
+        repo.latest_published.return_value = None
+        repo.next_revision.return_value = 1
+        repo.add_run.side_effect = lambda _row: events.append("run")
+        repo.flush.side_effect = lambda: events.append("flush")
+        repo.add_horizon.side_effect = lambda _row: events.append("horizon")
+
+        service = MarketForecastService(MagicMock())
+        service.validate_content = MagicMock()  # type: ignore[method-assign]
+        service.get_forecast = MagicMock(return_value=object())  # type: ignore[method-assign]
+        service._repo = repo
+        service._experience_repo = MagicMock()
+        service.publish(content)
+
+        assert events[:2] == ["run", "flush"]
+        assert events.count("horizon") == 4
+
     def test_publish_reads_outcome_horizon_key(self) -> None:
         """经验卡发布从结果定义读取正确的周期字段。"""
         draft = ExperienceCardDraft.model_validate(
