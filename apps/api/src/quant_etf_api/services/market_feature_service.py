@@ -30,9 +30,7 @@ class MarketFeatureService:
         self._daily_repo = DailyReportRepository(db)
         self._bar_repo = IndexDailyBarRepository(db)
         self._valuation_repo = IndexValuationRepository(db)
-        self._factor_compute = FactorComputeService(
-            db, get_factor_template_registry()
-        )
+        self._factor_compute = FactorComputeService(db, get_factor_template_registry())
 
     def build_feature_series(
         self,
@@ -60,9 +58,7 @@ class MarketFeatureService:
             return [], [], []
         bars = {
             row.trade_date: row
-            for row in self._bar_repo.find_by_code_date_range(
-                index_code, warmup_start, end_date
-            )
+            for row in self._bar_repo.find_by_code_date_range(index_code, warmup_start, end_date)
         }
         closes = [
             float(bars[item].close_price)
@@ -74,9 +70,7 @@ class MarketFeatureService:
         ]
         market = self._market_features(warmup_start, end_date)
         factor_values = self._factor_values(index_code, target_dates, feature_refs)
-        valuations = self._valuation_repo.find_range(
-            warmup_start, end_date, [index_code]
-        )
+        valuations = self._valuation_repo.find_range(warmup_start, end_date, [index_code])
 
         rows: list[dict[str, float | None]] = []
         for trade_date in target_dates:
@@ -95,9 +89,7 @@ class MarketFeatureService:
                 row[ref] = series.get(trade_date)
             rows.append(row)
         close_by_date = dict(zip(close_dates, closes))
-        target_closes = [
-            close_by_date[item] for item in target_dates if item in close_by_date
-        ]
+        target_closes = [close_by_date[item] for item in target_dates if item in close_by_date]
         target_dates_with_close = [item for item in target_dates if item in close_by_date]
         row_by_date = dict(zip(target_dates, rows))
         rows = [row_by_date[item] for item in target_dates_with_close]
@@ -159,6 +151,7 @@ class MarketFeatureService:
         indicators = self._daily_repo.market_indicators_range(start_date, end_date)
         observations = build_sentiment_observations(stats, limit_map, pcr_map)
         observation_dates = {item.trade_date for item in observations}
+        observation_date_values = [item.trade_date for item in observations]
         turnovers = [float(row["turnover_billion"] or 0) for row in stats]
         result: dict[date, dict[str, float | None]] = {}
         for index, row in enumerate(stats):
@@ -184,7 +177,10 @@ class MarketFeatureService:
                 "market.option_pcr": pcr_map.get(day),
                 "market.if_basis": self._indicator_value(indicators, day, "fut_if_basis"),
                 "market.sentiment_score": (
-                    calculate_sentiment(observations, day).score
+                    calculate_sentiment(
+                        observations[: bisect.bisect_right(observation_date_values, day)],
+                        day,
+                    ).score
                     if day in observation_dates
                     else None
                 ),
@@ -211,9 +207,7 @@ class MarketFeatureService:
         feature_refs: list[dict[str, Any]],
     ) -> dict[str, dict[date, float | None]]:
         """现算经验规则引用的系统因子。"""
-        factor_refs = [
-            item for item in feature_refs if str(item.get("source")) == "factor"
-        ]
+        factor_refs = [item for item in feature_refs if str(item.get("source")) == "factor"]
         if not factor_refs or not dates:
             return {}
         registry = get_factor_template_registry()
@@ -221,17 +215,11 @@ class MarketFeatureService:
         key_to_instance_id: dict[str, str] = {}
         for ref in factor_refs:
             key = self.feature_key(ref)
-            instance = registry.resolve_params(
-                str(ref["key"]), dict(ref.get("params") or {})
-            )
+            instance = registry.resolve_params(str(ref["key"]), dict(ref.get("params") or {}))
             instances.append(instance)
             key_to_instance_id[key] = instance.instance_id
-        matrix = self._factor_compute.compute_matrix(
-            instances, [index_code], sorted(set(dates))
-        )
-        result: dict[str, dict[date, float | None]] = {
-            key: {} for key in key_to_instance_id
-        }
+        matrix = self._factor_compute.compute_matrix(instances, [index_code], sorted(set(dates)))
+        result: dict[str, dict[date, float | None]] = {key: {} for key in key_to_instance_id}
         for trade_date, values in matrix.values.items():
             for key, instance_id in key_to_instance_id.items():
                 result[key][trade_date] = values.get((index_code, instance_id))
@@ -258,9 +246,7 @@ class MarketFeatureService:
         bar = bars.get(trade_date)
         valuation = valuations.get((index_code, trade_date))
         low_252 = (
-            min(closes[max(0, idx - 251) : idx + 1])
-            if idx >= 0 and current is not None
-            else None
+            min(closes[max(0, idx - 251) : idx + 1]) if idx >= 0 and current is not None else None
         )
         rolling_low_distance = (
             round((current / low_252 - 1) * 100, 4)

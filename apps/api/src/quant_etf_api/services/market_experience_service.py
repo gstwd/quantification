@@ -18,6 +18,7 @@ from quant_etf_api.domain.research.market_experience import (
     ExperienceTrigger as DomainTrigger,
     PromotionThresholds,
     assess_promotion,
+    evaluate_trigger_series,
     outcome_matches,
     outcome_value,
     select_independent_events,
@@ -73,9 +74,7 @@ class MarketExperienceService:
     ) -> ExperienceCardListResponse:
         """返回经验卡列表。"""
         rows = self._repo.list_cards(maturity=maturity, horizon=horizon, limit=limit)
-        return ExperienceCardListResponse(
-            items=[self._to_summary(row) for row in rows]
-        )
+        return ExperienceCardListResponse(items=[self._to_summary(row) for row in rows])
 
     def get_card(self, experience_id: str) -> ExperienceCardDetail | None:
         """返回经验卡完整详情。"""
@@ -125,10 +124,7 @@ class MarketExperienceService:
             raise MarketExperienceError("分析结束日期不能早于开始日期")
         max_horizon = max(item.horizon_days for item in domain_rule.outcomes)
         feature_end = min(today_cn(), analysis_end + timedelta(days=max_horizon * 3))
-        refs = [
-            item.feature.model_dump()
-            for item in rule.trigger.conditions
-        ]
+        refs = [item.feature.model_dump() for item in rule.trigger.conditions]
         dates, rows, closes = self._features.build_feature_series(
             index_code=domain_rule.index_code,
             start_date=analysis_start,
@@ -148,7 +144,7 @@ class MarketExperienceService:
                 for item in rule.trigger.conditions
             ),
         )
-        flags = self._features.evaluate_trigger_series(rows, trigger)
+        flags = evaluate_trigger_series(rows, trigger)
         event_indexes = select_independent_events(dates, flags, domain_rule.cooldown_days)
         benchmarks = self._benchmark_closes(domain_rule, dates)
         all_cases: list[ExperienceCaseResult] = []
@@ -233,7 +229,9 @@ class MarketExperienceService:
 
     def publish(self, draft: ExperienceCardDraft) -> ExperienceCardDetail:
         """发布新经验卡或生成新的不可变版本。"""
-        horizons = [item.key for item in draft.rule.outcomes] if draft.rule else draft.horizons
+        horizons = (
+            [item.horizon_key for item in draft.rule.outcomes] if draft.rule else draft.horizons
+        )
         if set(draft.horizons) != set(horizons):
             raise MarketExperienceError("horizons 必须与规则结果周期一致")
         analysis = (
@@ -241,11 +239,7 @@ class MarketExperienceService:
             if draft.rule
             else None
         )
-        existing = (
-            self._repo.get_card(draft.experience_id)
-            if draft.experience_id
-            else None
-        )
+        existing = self._repo.get_card(draft.experience_id) if draft.experience_id else None
         now = utcnow_aware()
         if existing is None:
             experience_id = draft.experience_id or f"exp_{uuid4().hex[:12]}"
@@ -325,11 +319,7 @@ class MarketExperienceService:
                         adjustment_pct=0.0,
                         outcome_status=case.outcome_status,
                         outcome_values=case.outcome_values,
-                        resolved_at=(
-                            None
-                            if case.outcome_status == "pending"
-                            else utcnow_aware()
-                        ),
+                        resolved_at=(None if case.outcome_status == "pending" else utcnow_aware()),
                     )
                 )
         try:
@@ -346,12 +336,8 @@ class MarketExperienceService:
         """评估当前版本的晋升资格，不自动改变成熟度。"""
         card = self._require_card(experience_id)
         version = self._require_current_version(experience_id)
-        cases = self._repo.list_cases(
-            experience_id, version.version_no, limit=10000
-        )
-        baseline = float(
-            (version.evidence_snapshot_json or {}).get("baseline_rate_pct", 0.0)
-        )
+        cases = self._repo.list_cases(experience_id, version.version_no, limit=10000)
+        baseline = float((version.evidence_snapshot_json or {}).get("baseline_rate_pct", 0.0))
         domain_cases = [
             ExperienceCaseResult(
                 occurrence_date=item.occurrence_date,
@@ -401,14 +387,8 @@ class MarketExperienceService:
         """
         self._require_card(experience_id)
         version = self._require_current_version(experience_id)
-        rule = (
-            ExperienceRuleV1.model_validate(version.rule_json)
-            if version.rule_json
-            else None
-        )
-        if rule is None or horizon_key not in {
-            item.horizon_key for item in rule.outcomes
-        }:
+        rule = ExperienceRuleV1.model_validate(version.rule_json) if version.rule_json else None
+        if rule is None or horizon_key not in {item.horizon_key for item in rule.outcomes}:
             return {
                 "trigger_state": "unexpressed",
                 "trigger_values": {},
@@ -429,7 +409,7 @@ class MarketExperienceService:
                 "trigger_values": {},
                 "rule_applied": True,
             }
-        flags = self._features.evaluate_trigger_series(rows, domain_rule.trigger)
+        flags = evaluate_trigger_series(rows, domain_rule.trigger)
         values = {
             condition.feature: rows[-1].get(condition.feature)
             for condition in domain_rule.trigger.conditions
@@ -556,9 +536,7 @@ class MarketExperienceService:
             raw_insight=version.raw_insight,
             current_rule=version.current_rule,
             rule=(
-                ExperienceRuleV1.model_validate(version.rule_json)
-                if version.rule_json
-                else None
+                ExperienceRuleV1.model_validate(version.rule_json) if version.rule_json else None
             ),
             trigger_conditions=list(version.trigger_conditions or []),
             outcome_definition=version.outcome_definition,
@@ -573,9 +551,7 @@ class MarketExperienceService:
     def _current_evidence(self, experience_id: str) -> ExperienceEvidence:
         version = self._require_current_version(experience_id)
         cases = self._repo.list_cases(experience_id, version.version_no, limit=10000)
-        baseline = float(
-            (version.evidence_snapshot_json or {}).get("baseline_rate_pct", 0.0)
-        )
+        baseline = float((version.evidence_snapshot_json or {}).get("baseline_rate_pct", 0.0))
         domain_cases = [
             ExperienceCaseResult(
                 occurrence_date=item.occurrence_date,
@@ -591,9 +567,7 @@ class MarketExperienceService:
             for item in cases
             if item.outcome_status != "pending"
         ]
-        return self._evidence_view(
-            summarize_evidence(domain_cases, baseline_rate_pct=baseline)
-        )
+        return self._evidence_view(summarize_evidence(domain_cases, baseline_rate_pct=baseline))
 
     @staticmethod
     def _evidence_view(evidence: Any) -> ExperienceEvidence:
@@ -611,9 +585,7 @@ class MarketExperienceService:
             lift_pp=evidence.lift_pp,
             wilson_low_pct=evidence.wilson_low_pct,
             wilson_high_pct=evidence.wilson_high_pct,
-            evaluation_period=(
-                f"{evidence.independent_cases} independent cases"
-            ),
+            evaluation_period=(f"{evidence.independent_cases} independent cases"),
             note=(
                 f"discovery={evidence.discovery_cases}, holdout={evidence.holdout_cases}, "
                 f"prospective={evidence.prospective_cases}"
@@ -669,11 +641,7 @@ class MarketExperienceService:
     def _benchmark_closes(
         self, rule: DomainRule, dates: list[date]
     ) -> dict[str, list[float] | None]:
-        codes = {
-            item.benchmark_index_code
-            for item in rule.outcomes
-            if item.benchmark_index_code
-        }
+        codes = {item.benchmark_index_code for item in rule.outcomes if item.benchmark_index_code}
         if not codes:
             return {}
         result: dict[str, list[float] | None] = {}

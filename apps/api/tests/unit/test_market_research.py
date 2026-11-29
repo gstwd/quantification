@@ -35,9 +35,12 @@ from quant_etf_api.domain.research.market_forecast import (
 from quant_etf_api.main import app
 from quant_etf_api.schemas.market_research import (
     ExperienceCardDraft,
+    ExperienceEvidence,
+    ExperienceRuleV1,
     MarketForecastContext,
     MarketForecastContent,
 )
+from quant_etf_api.services.market_experience_service import MarketExperienceService
 from quant_etf_api.services.market_forecast_service import MarketForecastService
 
 
@@ -201,6 +204,58 @@ class TestExperienceRules:
         )
         assert result.eligible is False
 
+    def test_service_analyze_uses_domain_trigger_evaluator(self) -> None:
+        """经验卡分析服务应调用领域层触发判断。"""
+        dates = [date(2020, 1, day) for day in range(1, 11)]
+        closes = [100.0 + index for index in range(len(dates))]
+        feature_service = MagicMock()
+        feature_service.feature_key.return_value = "index.close"
+        feature_service.build_feature_series.return_value = (
+            dates,
+            [{"index.close": 120.0} for _ in dates],
+            closes,
+        )
+        service = MarketExperienceService(MagicMock())
+        service._features = feature_service
+        service._benchmark_closes = MagicMock(return_value={})
+        rule = ExperienceRuleV1.model_validate(
+            {
+                "index_code": "000300",
+                "trigger": {
+                    "logic": "all",
+                    "lookback_days": 1,
+                    "minimum_days": 1,
+                    "conditions": [
+                        {
+                            "feature": {
+                                "source": "index",
+                                "key": "close",
+                                "params": {},
+                            },
+                            "operator": "gte",
+                            "threshold": 100,
+                        }
+                    ],
+                },
+                "outcomes": [
+                    {
+                        "horizon_key": "next_week",
+                        "horizon_days": 5,
+                        "metric": "end_return_pct",
+                        "operator": "gte",
+                        "threshold": 2,
+                        "benchmark_index_code": None,
+                    }
+                ],
+                "cooldown_days": 5,
+            }
+        )
+
+        result = service.analyze(rule, start_date=dates[0], end_date=dates[-1])
+
+        assert result.supported is True
+        assert result.evidence.independent_cases == 1
+
 
 class TestForecastRules:
     """预测概率、经验权重与判断链规则。"""
@@ -256,15 +311,18 @@ class TestForecastRules:
 
     def test_revision_action(self) -> None:
         """首条判断重建，推翻后也重建。"""
-        assert next_revision_action(
-            has_previous=False, invalidated=False, thesis_changed=True
-        ) == "initiated"
-        assert next_revision_action(
-            has_previous=True, invalidated=True, thesis_changed=False
-        ) == "initiated"
-        assert next_revision_action(
-            has_previous=True, invalidated=False, thesis_changed=True
-        ) == "adjusted"
+        assert (
+            next_revision_action(has_previous=False, invalidated=False, thesis_changed=True)
+            == "initiated"
+        )
+        assert (
+            next_revision_action(has_previous=True, invalidated=True, thesis_changed=False)
+            == "initiated"
+        )
+        assert (
+            next_revision_action(has_previous=True, invalidated=False, thesis_changed=True)
+            == "adjusted"
+        )
 
     def test_resolve_direction_and_brier(self) -> None:
         """方向结算与Brier分数可复现。"""
@@ -357,3 +415,64 @@ class TestSchemasAndApi:
         )
         with pytest.raises(ValueError, match="特征快照已过期"):
             service.validate_content(content)
+
+    def test_publish_reads_outcome_horizon_key(self) -> None:
+        """经验卡发布从结果定义读取正确的周期字段。"""
+        draft = ExperienceCardDraft.model_validate(
+            {
+                "title": "阶段性底部区域形成确认",
+                "horizons": ["next_month"],
+                "scope": ["沪深300"],
+                "horizon": "未来一个月",
+                "raw_insight": "测试",
+                "current_rule": "测试",
+                "rule": {
+                    "index_code": "000300",
+                    "trigger": {
+                        "logic": "all",
+                        "lookback_days": 1,
+                        "minimum_days": 1,
+                        "conditions": [
+                            {
+                                "feature": {
+                                    "source": "index",
+                                    "key": "close",
+                                    "params": {},
+                                },
+                                "operator": "gte",
+                                "threshold": 100,
+                            }
+                        ],
+                    },
+                    "outcomes": [
+                        {
+                            "horizon_key": "next_month",
+                            "horizon_days": 20,
+                            "metric": "end_return_pct",
+                            "operator": "gte",
+                            "threshold": 2,
+                            "benchmark_index_code": None,
+                        }
+                    ],
+                    "cooldown_days": 20,
+                },
+                "outcome_definition": "测试",
+                "historical_logic": "测试",
+                "change_summary": "测试",
+            }
+        )
+        service = MarketExperienceService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.get_card.return_value = None
+        analysis = MagicMock()
+        analysis.evidence = ExperienceEvidence()
+        analysis.cases = []
+        service.analyze = MagicMock(return_value=analysis)  # type: ignore[method-assign]
+        service.get_card = MagicMock(  # type: ignore[method-assign]
+            return_value=MagicMock()
+        )
+
+        service.publish(draft)
+
+        service._repo.add_version.assert_called_once()
+        service._repo.commit.assert_called_once()
