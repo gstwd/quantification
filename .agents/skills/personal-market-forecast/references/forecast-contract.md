@@ -2,11 +2,26 @@
 
 CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `MarketForecastContent`。
 
+## 日期准入与时间语义
+
+先运行不带 `--date` 的 `daily-report snapshot`，把 `facts.report_date` 记为最新已完成
+交易日 `L`。
+
+- `as_of_trade_date` 必须等于 `L`，并且该日存在已发布日报。
+- 历史日报即使已经发布，也不允许据此补生成历史预测。
+- 已有历史预测可以通过 `personal-forecast resolve` 结算、通过查询接口复盘，但不能发布
+  新的历史预测版本。
+- `generated_at` 是实际生成预测的 UTC 时间戳，不伪造为基准日或历史时间。
+- 预测内容只使用截至 `L` 收盘可见的行情、因子、经验状态和日报事实，不引用后续行情、
+  后续新闻或已经发生的结算结果。
+- `context` 必须成功返回与 `L` 一致的 `daily_report_id`、日报快照哈希和目标结束日期；
+  context 失败时停止，不自行补数。
+
 ## 顶层字段
 
 - `forecast_id`：本次预测运行 ID，使用 `mf_` 前缀加十六进制。
-- `as_of_trade_date`：日报交易日。
-- `generated_at`：UTC 时间戳。
+- `as_of_trade_date`：最新已完成交易日 `L`，必须与同日已发布日报一致。
+- `generated_at`：实际生成时刻的 UTC 时间戳。
 - `daily_report_id / fact_snapshot_hash`：原样来自 context。
 - `feature_snapshot_hash / experience_library_hash`：原样来自 context。
 - `readiness_status / data_cutoff / warnings`：原样来自日报和 context。
