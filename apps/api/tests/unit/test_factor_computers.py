@@ -25,6 +25,7 @@ from quant_etf_api.factors.builtins.momentum import (
     SharpeComputer,
     _calc_nd_return,
 )
+from quant_etf_api.factors.builtins.oscillators import KDJComputer, MACDComputer
 from quant_etf_api.factors.builtins.technical import (
     ATRComputer,
     DaysBeyondUpperLowerComputer,
@@ -158,6 +159,41 @@ class TestOhlcTechnicalComputers:
         assert result.numeric is None
         assert result.payload is not None
         assert "日线数据不足" in result.payload["reason"]
+
+
+class TestOscillatorComputers:
+    """MACD 与 KDJ 的批量计算和缺失数据处理。"""
+
+    @pytest.mark.parametrize("output", ["dif", "dea", "hist"])
+    def test_macd_outputs_numeric(self, output: str) -> None:
+        """三种 MACD 输出在历史充足时均应有数值。"""
+        trade_date = date(2024, 6, 1)
+        bars = _build_ohlc_bars("000300", trade_date, n_days=160)
+        result = MACDComputer(output=output).compute(
+            "000300", trade_date, FactorContext(index_bars=bars)
+        )
+        assert result.numeric is not None
+        assert result.payload["output"] == output
+
+    @pytest.mark.parametrize("output", ["k", "d", "j"])
+    def test_kdj_outputs_numeric(self, output: str) -> None:
+        """三种 KDJ 输出在 OHLC 充足时均应有数值。"""
+        trade_date = date(2024, 6, 1)
+        bars = _build_ohlc_bars("000300", trade_date, n_days=60)
+        result = KDJComputer(output=output).compute(
+            "000300", trade_date, FactorContext(index_bars=bars)
+        )
+        assert result.numeric is not None
+        assert result.payload["output"] == output
+
+    def test_kdj_requires_high_low(self) -> None:
+        """高低价缺失时 KDJ 不伪造结果。"""
+        trade_date = date(2024, 6, 1)
+        bars = _build_index_bars("000300", trade_date, n_days=60)
+        result = KDJComputer().compute(
+            "000300", trade_date, FactorContext(index_bars=bars)
+        )
+        assert result.numeric is None
 
 
 # ─── VolumeRatioComputer ─────────────────────────────────────────────────────────
@@ -501,7 +537,7 @@ class TestFactorTemplateRegistry:
     def test_default_registry_has_all_templates(self) -> None:
         """默认注册表应包含全部内置模板。"""
         registry = build_default_registry()
-        assert len(registry.all()) == 42
+        assert len(registry.all()) == 44
 
     def test_default_registry_template_ids(self) -> None:
         """默认注册表的 template_id 集合应包含全部内置模板。"""
@@ -512,6 +548,8 @@ class TestFactorTemplateRegistry:
             "return",
             "return_std",
             "rsi",
+            "macd",
+            "kdj",
             "atr",
             "volatility",
             "volume_ratio",
@@ -615,7 +653,7 @@ class TestFactorTemplateRegistry:
         """自定义注册表与默认注册表互不影响。"""
         registry = FactorTemplateRegistry()
         assert registry.all() == []
-        assert len(build_default_registry().all()) == 42
+        assert len(build_default_registry().all()) == 44
 
 
 # ─── LowAmplitudeMomentumComputer（低振幅条件动量）──────────────────────────────

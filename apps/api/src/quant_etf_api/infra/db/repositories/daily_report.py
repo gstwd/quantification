@@ -72,6 +72,20 @@ class DailyReportRepository:
             .scalar()
         )
 
+    def future_trading_dates(self, target: date, count: int) -> list[date]:
+        """读取目标日期之后的最近交易日列表（升序）。"""
+        rows = (
+            self._db.query(TradingCalendarModel.trade_date)
+            .filter(
+                TradingCalendarModel.trade_date > target,
+                TradingCalendarModel.is_trading_day.is_(True),
+            )
+            .order_by(TradingCalendarModel.trade_date)
+            .limit(count)
+            .all()
+        )
+        return [row[0] for row in rows]
+
     def is_trading_date(self, target: date) -> bool:
         """判断目标日期是否在本地交易日历中。"""
         return (
@@ -176,6 +190,23 @@ class DailyReportRepository:
             .all()
         )
         return {row.indicator_code: dict(row.__dict__) for row in rows}
+
+    def market_indicators_range(
+        self, start_date: date, end_date: date
+    ) -> dict[date, dict[str, dict[str, Any]]]:
+        """读取区间内全部市场指标，按交易日分组。"""
+        rows = (
+            self._db.query(MarketIndicatorModel)
+            .filter(
+                MarketIndicatorModel.trade_date >= start_date,
+                MarketIndicatorModel.trade_date <= end_date,
+            )
+            .all()
+        )
+        grouped: dict[date, dict[str, dict[str, Any]]] = {}
+        for row in rows:
+            grouped.setdefault(row.trade_date, {})[row.indicator_code] = dict(row.__dict__)
+        return grouped
 
     def moneyflow_daily(self, start_date: date, end_date: date) -> list[dict[str, Any]]:
         """按交易日汇总主力净流入与全单净流入。"""

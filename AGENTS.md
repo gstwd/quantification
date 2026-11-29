@@ -82,6 +82,12 @@ python -m quant_etf_api.cli robustness scan --strategy <id> --preset quick
 python -m quant_etf_api.cli daily-report snapshot --date <交易日> --output <文件>
 python -m quant_etf_api.cli daily-report validate --file <文件>
 python -m quant_etf_api.cli daily-report publish --file <文件>
+python -m quant_etf_api.cli experience-card analyze --file <经验卡草稿>
+python -m quant_etf_api.cli experience-card publish --file <经验卡草稿>
+python -m quant_etf_api.cli personal-forecast context --date <交易日> --output <文件>
+python -m quant_etf_api.cli personal-forecast validate --file <预测文件>
+python -m quant_etf_api.cli personal-forecast publish --file <预测文件>
+python -m quant_etf_api.cli personal-forecast resolve --date <交易日>
 ```
 
 使用 CLI 或 API 的完整参数和默认值前先运行 `--help` 或读取当前 schema；不要凭文档记忆猜参数。
@@ -164,6 +170,18 @@ HTTP → api/routers → services → engine
 - 页面 `/daily-report` 和 API `/api/daily-reports` 只读已发布版本，不触发新闻抓取、数据同步、生成任务或重算历史事实。
 - `quant-postgres` MCP 只供开发审计和临时研究，不是日报运行依赖；不恢复已下线的新闻库、舆情分析、独立调度器或后台任务。
 - 日报是研究信息，不生成交易建议、预测概率或自动交易信号；收盘后新闻只能进入下一交易日观察。
+
+### 个人市场预测与经验卡
+
+- 个人预测由 Codex skill `.agents/skills/personal-market-forecast/` 在日报发布后显式生成；不自动触发，不写回日报事实块。经验卡由 `.agents/skills/market-experience-card/` 创建、分析、版本化和人工晋升。
+- `market_forecast_run` 保存不可变预测修订；`market_forecast_horizon` 按日、周、月、年保存独立判断。每周期必须有自己的情景、方向概率、确认/推翻条件和结算规则。
+- 判断链按周期维护；`initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 从原始指数日线确定性结算，缺数据记 `unscorable`。
+- 全部未退休经验卡都写入每次预测快照。`observing` 强制 0 权重；`candidate` 单卡最多 ±5pp；`validated` 单卡最多 ±10pp；每周期经验净调整最多 ±20pp。未触发、周期不匹配或不适用的经验不参与调整。
+- 经验规则使用受限 DSL，只引用日报市场特征、指数特征或正式因子；不执行任意代码。历史发现期为 2016–2023，内部留出为 2024–2025，2026 起为前瞻验证，三个区间分开统计。
+- 新经验只能以 `observing` 创建。升级 `candidate` 至少需要20个独立事件和8个内部留出事件；升级 `validated` 至少需要50个独立事件、10个内部留出和20个当前语义版本后的前瞻事件，且命中率相对基准的90% Wilson 下限为正。最终晋升、降级、退休必须人工确认。
+- 个人预测与经验卡不进入策略研究 N、Deflated Sharpe 或验收清单。只有将来正式转化为因子或策略配置时，才按现有因子研发和策略研究流程重新检验。
+- `/daily-report` 的“个人预测”页签与 `/factors` 的“经验卡”页签只读；写入只允许 CLI。`quant-postgres` MCP 不是运行依赖。
+- 个人研究姿态只描述宽基与风险偏好，不生成个股名单、买卖指令、实盘仓位或收益承诺。
 
 ## 编码与测试要求
 

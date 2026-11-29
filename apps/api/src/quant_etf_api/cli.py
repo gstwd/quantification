@@ -28,6 +28,7 @@ from quant_etf_api.infra.db.models.core import IndexValuationModel
 from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.backtest import BacktestCreateRequest
 from quant_etf_api.schemas.daily_report import DailyReportContent
+from quant_etf_api.schemas.market_research import ExperienceCardDraft, MarketForecastContent
 from quant_etf_api.domain.research.campaign import DEFAULT_MAX_DIAGNOSTICS
 from quant_etf_api.domain.research.ledger import ALL_STATUSES as HYPOTHESIS_STATUSES
 from quant_etf_api.domain.research.ledger import CLOSED_STATUSES as HYPOTHESIS_VERDICTS
@@ -40,6 +41,14 @@ from quant_etf_api.services.dsr_calibration_service import DsrCalibrationService
 from quant_etf_api.services.dsr_calibration_service import render_markdown as render_dsr_markdown
 from quant_etf_api.services.daily_report_service import DailyReportBlockedError, DailyReportService
 from quant_etf_api.services.factor_admin_service import FactorAdminService
+from quant_etf_api.services.market_experience_service import (
+    MarketExperienceError,
+    MarketExperienceService,
+)
+from quant_etf_api.services.market_forecast_service import (
+    MarketForecastError,
+    MarketForecastService,
+)
 from quant_etf_api.services.optimization_service import OptimizationService
 from quant_etf_api.services.research_batch_service import ResearchBatchService
 from quant_etf_api.services.research_diagnostics_service import ResearchDiagnosticsService
@@ -948,6 +957,81 @@ def _build_daily_report_group(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--limit", type=int, default=30)
 
     p = sub.add_parser("show", help="查看已发布日报")
+    p.add_argument("--date", type=date.fromisoformat, required=True)
+    p.add_argument("--revision", type=int)
+
+
+def _build_experience_card_group(subparsers: argparse._SubParsersAction) -> None:
+    """注册个人经验卡分析、发布与成熟度管理命令。"""
+    group = subparsers.add_parser("experience-card", help="个人经验卡")
+    sub = group.add_subparsers(dest="subcommand", required=True)
+
+    p = sub.add_parser("analyze", help="只读分析经验规则的发现期、留出期与前瞻证据")
+    p.add_argument("--file", required=True, help="经验卡草稿 JSON")
+    p.add_argument("--start", type=date.fromisoformat, help="分析起始日")
+    p.add_argument("--end", type=date.fromisoformat, help="分析截止日")
+    p.add_argument("--output", help="输出 JSON 文件；缺省打印")
+
+    p = sub.add_parser("validate", help="校验经验卡草稿")
+    p.add_argument("--file", required=True, help="经验卡草稿 JSON")
+
+    p = sub.add_parser("publish", help="发布新经验卡或新语义版本")
+    p.add_argument("--file", required=True, help="经验卡草稿 JSON")
+
+    p = sub.add_parser("list", help="列出经验卡")
+    p.add_argument("--maturity", choices=["observing", "candidate", "validated"])
+    p.add_argument(
+        "--horizon",
+        choices=["next_day", "next_week", "next_month", "next_year"],
+    )
+    p.add_argument("--limit", type=int, default=100)
+
+    p = sub.add_parser("show", help="查看经验卡详情")
+    p.add_argument("--id", dest="experience_id", required=True)
+
+    p = sub.add_parser("assess", help="只读评估经验卡晋升资格")
+    p.add_argument("--id", dest="experience_id", required=True)
+
+    p = sub.add_parser("promote", help="人工确认后晋升经验卡")
+    p.add_argument("--id", dest="experience_id", required=True)
+    p.add_argument("--to", dest="to_maturity", choices=["candidate", "validated"], required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--approved-by", default="human")
+
+    p = sub.add_parser("demote", help="人工降级经验卡")
+    p.add_argument("--id", dest="experience_id", required=True)
+    p.add_argument("--to", dest="to_maturity", choices=["observing", "candidate"], required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--approved-by", default="human")
+
+    p = sub.add_parser("retire", help="人工退休经验卡并保留历史")
+    p.add_argument("--id", dest="experience_id", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--approved-by", default="human")
+
+
+def _build_personal_forecast_group(subparsers: argparse._SubParsersAction) -> None:
+    """注册个人市场预测上下文、发布、查询与结算命令。"""
+    group = subparsers.add_parser("personal-forecast", help="个人市场预测")
+    sub = group.add_subparsers(dest="subcommand", required=True)
+
+    p = sub.add_parser("context", help="只读生成预测上下文")
+    p.add_argument("--date", type=date.fromisoformat, required=True)
+    p.add_argument("--output")
+
+    p = sub.add_parser("resolve", help="确定性结算已到期预测")
+    p.add_argument("--date", type=date.fromisoformat, required=True)
+
+    p = sub.add_parser("validate", help="校验预测内容与当前上下文")
+    p.add_argument("--file", required=True)
+
+    p = sub.add_parser("publish", help="发布预测修订")
+    p.add_argument("--file", required=True)
+
+    p = sub.add_parser("list", help="列出已发布预测")
+    p.add_argument("--limit", type=int, default=30)
+
+    p = sub.add_parser("show", help="查看指定交易日预测")
     p.add_argument("--date", type=date.fromisoformat, required=True)
     p.add_argument("--revision", type=int)
 
@@ -2801,6 +2885,154 @@ def _run_daily_report(args: argparse.Namespace) -> None:
         db.close()
 
 
+def _write_json_output(payload: dict[str, Any], output: str | None) -> None:
+    """把 JSON 结果写到文件或标准输出。"""
+    if output:
+        with open(output, "w", encoding="utf-8") as file:
+            json.dump(payload, file, ensure_ascii=False, indent=2)
+        print(f"JSON 已写入: {output}")
+        return
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _run_experience_card(args: argparse.Namespace) -> None:
+    """执行经验卡命令组。"""
+    db = SessionLocal()
+    try:
+        service = MarketExperienceService(db)
+        if args.subcommand == "analyze":
+            draft = ExperienceCardDraft.model_validate(_read_json_file(args.file))
+            if draft.rule is None:
+                raise MarketExperienceError("analyze 需要经验卡草稿包含 rule")
+            result = service.analyze(draft.rule, start_date=args.start, end_date=args.end)
+            _write_json_output(result.model_dump(mode="json"), args.output)
+            return
+        if args.subcommand == "validate":
+            draft = ExperienceCardDraft.model_validate(_read_json_file(args.file))
+            result = service.analyze(draft.rule) if draft.rule else None
+            _emit(
+                {
+                    "valid": True,
+                    "experience_id": draft.experience_id,
+                    "rule_applied": draft.rule is not None,
+                    "recommendation": result.recommendation if result else "observing",
+                    "evidence": result.evidence.model_dump(mode="json") if result else None,
+                },
+                True,
+            )
+            return
+        if args.subcommand == "publish":
+            draft = ExperienceCardDraft.model_validate(_read_json_file(args.file))
+            detail = service.publish(draft)
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        if args.subcommand == "list":
+            _emit(
+                service.list_cards(
+                    maturity=args.maturity,
+                    horizon=args.horizon,
+                    limit=args.limit,
+                ).model_dump(mode="json"),
+                True,
+            )
+            return
+        if args.subcommand == "show":
+            detail = service.get_card(args.experience_id)
+            if detail is None:
+                _fail(f"经验卡 {args.experience_id} 不存在")
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        if args.subcommand == "assess":
+            _emit(service.assess(args.experience_id).model_dump(mode="json"), True)
+            return
+        if args.subcommand == "promote":
+            detail = service.promote(
+                args.experience_id,
+                to_maturity=args.to_maturity,
+                reason=args.reason,
+                approved_by=args.approved_by,
+            )
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        if args.subcommand == "demote":
+            detail = service.demote(
+                args.experience_id,
+                to_maturity=args.to_maturity,
+                reason=args.reason,
+                approved_by=args.approved_by,
+            )
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        if args.subcommand == "retire":
+            detail = service.retire(
+                args.experience_id,
+                reason=args.reason,
+                approved_by=args.approved_by,
+            )
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        raise ValueError(f"未知的 experience-card 子命令: {args.subcommand}")
+    except (MarketExperienceError, ValidationError, LookupError, ValueError) as exc:
+        _fail(str(exc))
+    finally:
+        db.close()
+
+
+def _run_personal_forecast(args: argparse.Namespace) -> None:
+    """执行个人市场预测命令组。"""
+    db = SessionLocal()
+    try:
+        service = MarketForecastService(db)
+        if args.subcommand == "context":
+            result = service.context(args.date)
+            _write_json_output(result.model_dump(mode="json"), args.output)
+            return
+        if args.subcommand == "resolve":
+            _emit(
+                {
+                    "items": [
+                        item.model_dump(mode="json")
+                        for item in service.resolve(args.date)
+                    ]
+                },
+                True,
+            )
+            return
+        if args.subcommand == "validate":
+            content = MarketForecastContent.model_validate(_read_json_file(args.file))
+            context = service.validate_content(content)
+            _emit(
+                {
+                    "valid": True,
+                    "as_of_trade_date": content.as_of_trade_date.isoformat(),
+                    "readiness_status": content.readiness_status,
+                    "fact_snapshot_hash": context.fact_snapshot_hash,
+                    "warnings": content.warnings,
+                },
+                True,
+            )
+            return
+        if args.subcommand == "publish":
+            content = MarketForecastContent.model_validate(_read_json_file(args.file))
+            detail = service.publish(content)
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        if args.subcommand == "list":
+            _emit(service.list_forecasts(args.limit).model_dump(mode="json"), True)
+            return
+        if args.subcommand == "show":
+            detail = service.get_forecast(args.date, args.revision)
+            if detail is None:
+                _fail(f"{args.date} 没有个人预测")
+            _emit(detail.model_dump(mode="json"), True)
+            return
+        raise ValueError(f"未知的 personal-forecast 子命令: {args.subcommand}")
+    except (MarketForecastError, ValidationError, LookupError, ValueError) as exc:
+        _fail(str(exc))
+    finally:
+        db.close()
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """构建完整的 CLI 参数解析器（供 main 与单测复用）。"""
     parser = argparse.ArgumentParser(description="量化研究平台 CLI 工具")
@@ -2819,6 +3051,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _build_optimization_group(subparsers)
     _build_queue_group(subparsers)
     _build_daily_report_group(subparsers)
+    _build_experience_card_group(subparsers)
+    _build_personal_forecast_group(subparsers)
     _build_industry_group(subparsers)
     _build_index_group(subparsers)
     _build_stock_group(subparsers)
@@ -2868,6 +3102,10 @@ def _dispatch(args: argparse.Namespace) -> None:
         _run_queue(args)
     elif args.command == "daily-report":
         _run_daily_report(args)
+    elif args.command == "experience-card":
+        _run_experience_card(args)
+    elif args.command == "personal-forecast":
+        _run_personal_forecast(args)
     elif args.command == "industry":
         _run_industry(args)
     elif args.command == "index":

@@ -7,7 +7,7 @@
 ## 当前能力
 
 - 配置化策略引擎：择时（加权 / 规则、状态层、多档仓位、仓位上限）、评分、过滤、排名、仓位分配、风险约束与两腿调仓；派生因子支持时序函数。
-- 参数化因子：42 个内置模板；策略可用 `factor_aliases` 将同一模板以不同参数重复引用。因子值按请求或任务从原始数据现算，不持久化。
+- 参数化因子：44 个内置模板；策略可用 `factor_aliases` 将同一模板以不同参数重复引用。因子值按请求或任务从原始数据现算，不持久化。
 - 可审计回测：策略配置快照、交易日历来源、执行模型、记账口径、候选池、换手和基准等口径均随结果保存；`backtest verify` 用原始行情独立复算落库结果。
 - 研究治理：研究期固定为 2016-01-01 至 2025-12-31，2026-01-01 起为验证期；稳健性扫描、优化会话与验证期消费留痕均受该边界约束。研究台账记录假设、试验次数 N 与结论，N 与试验预算按研究线汇总，优化验收共 10 项。
 - 自动研究循环：`research campaign` 交替执行研究员与评审员步骤，可由 headless Claude Code 驱动器运行，也可由 Claude Code 桌面会话编排（`begin-step` / `finalize-step`）；平台负责限额、停止条件与命令拦截。接受需评审推荐且通过全部验收项，promote 由人工执行。
@@ -15,6 +15,7 @@
 - 组合与风控扩展：风险平价 / 波动率倒数分配、波动率目标与止损叠加层、排名缓冲带、偏离阈值调仓、多策略持仓级组合；回测收益归因与混合基准。
 - 数据管理：受管外部数据通过统一数据管理入口、持久化任务队列和 `data_health_snapshot` 维护。
 - 每日量化研究简报：Codex skill 从数据库生成事实快照、交叉核验公开新闻并通过 CLI 发布不可变版本；页面支持历史日期切换。
+- 个人预测与经验卡：日报发布后由独立 Codex skill 生成日、周、月、年多周期研究判断；经验卡支持规则化历史分析、版本、案例、成熟度评估和人工晋升。预测不进入策略研究 N，不生成个股或交易指令。
 - 研究数据瘦身：只删除回测逐指数明细（策略详情页、`backtest slim`、战役结束自动执行），台账、会话、批次与 N 不受影响；每日同步后清理过期的已结束任务与已读告警。
 
 ## 架构
@@ -50,6 +51,8 @@ T+1 收盘模式先成交昨日指令，再以今日成交后的持仓合成下�
 | --- | --- |
 | 总览 | `/`；站内告警 API `/api/alerts`（侧边栏铃铛） |
 | 每日简报 | 页面 `/daily-report`；只读 API `/api/daily-reports`；生成入口为 Codex skill `market-daily-report` |
+| 个人预测 | 日报页“个人预测”Tab；只读 API `/api/market-forecasts`；生成入口为 Codex skill `personal-market-forecast` |
+| 经验卡 | 因子中心“经验卡”Tab；只读 API `/api/experience-cards`；生成入口为 Codex skill `market-experience-card` |
 | 数据维护 | `/data-management`、`/indexes`、`/industries`、`/stocks`、`/macro` |
 | 策略与因子 | `/strategies`、`/factors`、`/lifecycle`、`/tools/rrg-lab`、`/tools/signal-lab` |
 | 回测与研究 | 页面 `/backtests`、`/research`（研究看板：台账、战役、候选）；API `/api/robustness`、`/api/research/*`、`/api/queue`；CLI 提供批量研究和优化命令 |
@@ -107,6 +110,12 @@ python -m quant_etf_api.cli research campaign run <campaign_id>
 python -m quant_etf_api.cli daily-report snapshot --date <交易日> --output daily-report-snapshot.json
 python -m quant_etf_api.cli daily-report validate --file daily-report.json
 python -m quant_etf_api.cli daily-report publish --file daily-report.json
+python -m quant_etf_api.cli experience-card analyze --file experience-card.json
+python -m quant_etf_api.cli experience-card publish --file experience-card.json
+python -m quant_etf_api.cli personal-forecast context --date <交易日> --output forecast-context.json
+python -m quant_etf_api.cli personal-forecast validate --file personal-forecast.json
+python -m quant_etf_api.cli personal-forecast publish --file personal-forecast.json
+python -m quant_etf_api.cli personal-forecast resolve --date <交易日>
 ```
 
 默认回测和优化使用研究期边界；如需使用 2026 年起的数据，须明确以 validation 或 monitor 用途运行，系统会留痕。
@@ -117,6 +126,7 @@ python -m quant_etf_api.cli daily-report publish --file daily-report.json
 - [因子研发与集成指引（含参数化模板）](docs/architecture/因子研发与集成指引.md)
 - [数据管理与外部数据接入规范](docs/architecture/数据管理与外部数据接入规范.md)
 - [稳健性评估与生命周期监控](docs/architecture/策略稳健性评估与生命周期监控实施说明.md)
+- [个人市场预测与经验卡体系](docs/architecture/个人市场预测与经验卡体系.md)
 - [用户手册](docs/用户手册.md)
 - [开发约定](AGENTS.md)
 - [决策记录（冻结基线与已否决提议）](docs/architecture/决策记录.md)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "个人市场预测"
+  short_description: "结合日报、因子和经验卡生成日周月年预测与复盘"
+  default_prompt: "使用 $personal-market-forecast 基于最近日报生成个人市场预测并结算到期判断。"

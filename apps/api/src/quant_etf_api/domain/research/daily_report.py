@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,46 @@ SENTIMENT_WEIGHTS = {
     "activity": 0.15,
     "pcr": 0.10,
 }
+
+
+def build_sentiment_observations(
+    stats: list[dict[str, Any]],
+    limit_map: Mapping[date, tuple[int, int]],
+    pcr_map: Mapping[date, float],
+) -> list[SentimentObservation]:
+    """把日频行情、涨跌停和 PCR 转换为情绪观测序列。
+
+    Args:
+        stats: 按交易日升序的市场聚合行。
+        limit_map: 交易日到涨跌停家数的映射。
+        pcr_map: 交易日到期权 PCR 的映射。
+
+    Returns:
+        可用于历史分位计算的观测列表。
+    """
+    amount_values = [float(row["turnover_billion"] or 0) for row in stats]
+    observations: list[SentimentObservation] = []
+    for index, row in enumerate(stats):
+        day = row["trade_date"]
+        if day not in pcr_map or index < 20:
+            continue
+        prior = amount_values[max(0, index - 20) : index]
+        prior_avg = sum(prior) / len(prior) if prior else 0.0
+        activity = (amount_values[index] / prior_avg - 1) * 100 if prior_avg else 0.0
+        total = int(row["total"] or 0)
+        breadth = int(row["advances"] or 0) / total * 100 if total else 0.0
+        limit_up, limit_down = limit_map.get(day, (0, 0))
+        observations.append(
+            SentimentObservation(
+                trade_date=day,
+                breadth_pct=breadth,
+                median_change_pct=float(row["median_change_pct"] or 0),
+                limit_spread_pct=(limit_up - limit_down) / total * 100 if total else 0.0,
+                activity_pct=activity,
+                put_call_ratio=pcr_map[day],
+            )
+        )
+    return observations
 
 
 def percentile_rank(values: list[float], current: float) -> float:

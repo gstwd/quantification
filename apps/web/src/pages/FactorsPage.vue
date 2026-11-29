@@ -1,9 +1,35 @@
 <template>
   <div class="page">
     <div class="page-header">
-      <h1 class="page-title">因子中心</h1>
+      <div>
+        <h1 class="page-title">因子中心</h1>
+        <p class="page-subtitle">正式因子模板与个人经验研究资产</p>
+      </div>
+      <div class="center-tabs" role="tablist" aria-label="切换因子中心内容">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'templates'"
+          :class="{ active: activeTab === 'templates' }"
+          @click="selectTab('templates')"
+        >
+          因子模板
+          <span>{{ isDemoMode ? demoFactorSpecs.length : specs.length }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'experience'"
+          :class="{ active: activeTab === 'experience' }"
+          @click="selectTab('experience')"
+        >
+          经验卡
+          <span>{{ isDemoMode ? demoExperienceCards.length : experiences.length }}</span>
+        </button>
+      </div>
     </div>
 
+    <template v-if="activeTab === 'templates'">
     <div v-if="loading" class="empty">加载中...</div>
     <div v-else-if="loadError" class="load-error">{{ loadError }}</div>
     <div v-else-if="specs.length === 0" class="empty">暂无因子数据</div>
@@ -27,7 +53,7 @@
               {{ spec.value_shape === 'market' ? '市场级' : '指数级' }}
             </span>
             <span v-if="isTunable(spec)" class="chip chip-tunable">可调参</span>
-            <button class="edit-btn" @click="startEdit(spec)">编辑</button>
+            <button v-if="!isDemoMode" class="edit-btn" @click="startEdit(spec)">编辑</button>
           </div>
         </div>
         <h3 class="factor-name">{{ spec.name }}</h3>
@@ -40,7 +66,14 @@
             {{ spec.is_active ? '启用' : '禁用' }}
           </span>
         </div>
-        <RouterLink :to="`/factors/${spec.factor_id}`" class="detail-link">查看详情</RouterLink>
+        <RouterLink
+          v-if="!isDemoMode"
+          :to="`/factors/${spec.factor_id}`"
+          class="detail-link"
+        >
+          查看详情
+        </RouterLink>
+        <span v-else class="detail-link detail-disabled">演示数据</span>
       </div>
     </div>
 
@@ -78,27 +111,57 @@
         <div v-if="editError" class="edit-error">{{ editError }}</div>
       </div>
     </div>
+    </template>
+
+    <div v-else-if="experienceLoading" class="empty">加载经验卡...</div>
+    <ExperienceCardsView
+      v-else-if="experiences.length > 0"
+      :experiences="experiences"
+      :demo="isDemoMode"
+    />
+    <div v-else class="experience-not-connected">
+      <strong>{{ experienceError ? '经验卡加载失败' : '暂无经验卡' }}</strong>
+      <p v-if="experienceError">{{ experienceError }}</p>
+      <p v-else>
+        在 AI 会话中运行 <code>$market-experience-card</code> 创建或迭代个人经验卡。
+      </p>
+      <code v-if="!experienceError">$market-experience-card</code>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { getErrorMessage } from '../api/client'
-import { FACTOR_CATEGORY_LABELS, factorCategoryLabel } from '../utils/labels'
 /**
  * 因子中心页面。
  *
- * 展示所有因子模板元数据列表，支持编辑模板名称、描述、类别和启用状态。
+ * 展示正式因子模板和个人经验卡；经验卡页签当前使用只读演示数据。
  * 模板元数据由代码同步到数据库，参数取值范围由 parameter_schema 声明。
  */
 
-import { onMounted, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { fetchFactorSpecs, updateFactor } from '../api/factors'
-import type { FactorSpec } from '../types/api'
+import { getErrorMessage } from '../api/client'
+import { fetchExperienceCards } from '../api/experienceCards'
+import ExperienceCardsView from '../components/factors/ExperienceCardsView.vue'
+import {
+  demoExperienceCards,
+  demoFactorSpecs,
+} from '../demo/personalResearchDemo'
+import type { FactorSpec, MarketExperienceCard } from '../types/api'
+import { FACTOR_CATEGORY_LABELS, factorCategoryLabel } from '../utils/labels'
 
+const route = useRoute()
+const router = useRouter()
 const specs = ref<FactorSpec[]>([])
+const experiences = ref<MarketExperienceCard[]>([])
 const loading = ref(false)
+const experienceLoading = ref(false)
+const activeTab = computed<'templates' | 'experience'>(() =>
+  route.query.tab === 'experience' ? 'experience' : 'templates',
+)
+const isDemoMode = computed(() => route.query.demo === '1')
 
 /** 编辑状态 */
 const editing = ref(false)
@@ -114,6 +177,7 @@ const editForm = reactive({
 
 /** 列表加载失败文案（与「暂无因子数据」区分） */
 const loadError = ref('')
+const experienceError = ref('')
 
 /** 模板是否可覆盖参数 */
 function isTunable(spec: FactorSpec): boolean {
@@ -157,6 +221,16 @@ function cancelEdit() {
   editError.value = ''
 }
 
+/**
+ * 切换因子中心页签并同步 URL。
+ *
+ * @param tab - 因子模板或经验卡
+ */
+function selectTab(tab: 'templates' | 'experience'): void {
+  cancelEdit()
+  void router.replace({ query: { ...route.query, tab } })
+}
+
 /** 保存编辑 */
 async function saveEdit() {
   saving.value = true
@@ -182,8 +256,15 @@ async function saveEdit() {
 }
 
 onMounted(async () => {
+  if (isDemoMode.value) {
+    specs.value = demoFactorSpecs
+    experiences.value = demoExperienceCards
+    return
+  }
   loading.value = true
   loadError.value = ''
+  experienceLoading.value = true
+  experienceError.value = ''
   try {
     specs.value = await fetchFactorSpecs()
   } catch (e) {
@@ -192,14 +273,66 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+  try {
+    experiences.value = await fetchExperienceCards()
+  } catch (error) {
+    experiences.value = []
+    experienceError.value = `经验卡加载失败：${getErrorMessage(error, '网络错误')}`
+  } finally {
+    experienceLoading.value = false
+  }
 })
 </script>
 
 <style scoped>
 .page { display: flex; flex-direction: column; gap: 20px; }
 
-.page-header { display: flex; align-items: center; justify-content: space-between; }
+.page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
 .page-title { font-size: 22px; font-weight: 700; }
+.page-subtitle { margin-top: 4px; color: var(--text-muted); font-size: 11px; }
+
+.center-tabs {
+  display: flex;
+  border: 1px solid var(--border);
+}
+
+.center-tabs button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 118px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.center-tabs button + button {
+  border-left: 1px solid var(--border);
+}
+
+.center-tabs button span {
+  color: #64748b;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.center-tabs button:hover,
+.center-tabs button:focus-visible,
+.center-tabs button.active {
+  color: var(--text);
+  outline: none;
+}
+
+.center-tabs button.active {
+  background: rgba(59, 130, 246, 0.1);
+  color: #93c5fd;
+}
+
+.center-tabs button.active span {
+  color: #93c5fd;
+}
 
 .empty { padding: 60px; text-align: center; color: var(--text-muted); }
 
@@ -285,6 +418,37 @@ onMounted(async () => {
   transition: background 0.15s;
 }
 .detail-link:hover { background: rgba(59, 130, 246, 0.08); }
+.detail-disabled {
+  border-color: var(--border);
+  color: var(--text-muted);
+  cursor: default;
+}
+.detail-disabled:hover { background: transparent; }
+
+.experience-not-connected {
+  padding: 58px 32px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  text-align: center;
+}
+.experience-not-connected strong {
+  color: var(--text);
+  font-size: 17px;
+}
+.experience-not-connected p {
+  margin-top: 9px;
+  font-size: 12px;
+}
+.experience-not-connected code {
+  display: inline-block;
+  margin-top: 16px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  color: #93c5fd;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
 
 /* 编辑弹窗 */
 .modal-overlay {
@@ -356,4 +520,22 @@ onMounted(async () => {
 .save-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .edit-error { font-size: 12px; color: #f87171; text-align: right; }
+
+@media (max-width: 760px) {
+  .page-header {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .center-tabs {
+    width: 100%;
+  }
+
+  .center-tabs button {
+    min-width: 0;
+    flex: 1 1 0;
+    justify-content: center;
+  }
+}
 </style>

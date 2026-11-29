@@ -2167,3 +2167,359 @@ export interface DailyReportDetail extends DailyReportSummary {
 export interface DailyReportListResponse {
   items: DailyReportSummary[]
 }
+
+// =============================================================================
+// 个人预测与经验卡
+// =============================================================================
+
+/** 个人预测的方向倾向。 */
+export type PersonalForecastDirection = 'bullish' | 'neutral' | 'bearish'
+
+/** 个人预测覆盖的时间窗口。 */
+export type ForecastHorizonKey = 'next_day' | 'next_week' | 'next_month' | 'next_year'
+
+/** 判断链动作。 */
+export type ForecastRevisionAction = 'initiated' | 'continued' | 'adjusted' | 'invalidated'
+
+/** 个人研究中使用的持仓姿态；不等于实盘仓位建议。 */
+export type ResearchPositionStance = 'empty' | 'light' | 'balanced' | 'constructive'
+
+/** 宽基指数的研究偏好。 */
+export type BroadIndexPreference = 'favored' | 'neutral' | 'watch'
+
+/** 技术指标对当前判断的支持方向。 */
+export type ForecastIndicatorStance = 'positive' | 'negative' | 'mixed'
+
+/** 经验卡成熟度。 */
+export type ExperienceMaturity = 'observing' | 'candidate' | 'validated'
+
+/** 经验卡在当前预测中的适用状态。 */
+export type ExperienceApplicability = 'active' | 'watch' | 'inactive'
+
+/** 一个互斥的市场情景。 */
+export interface ForecastScenario {
+  key: string
+  label: string
+  probability_pct: number
+  direction: PersonalForecastDirection
+  summary: string
+  expected_path: string
+}
+
+/** 单一时窗内的核心判断。 */
+export interface ForecastHorizonView {
+  key: ForecastHorizonKey
+  label: string
+  target_start_date: string
+  target_end_date: string
+  primary_index_code: string
+  benchmark_index_code: string | null
+  expected_return_low_pct: number | null
+  expected_return_high_pct: number | null
+  lookback_label: string
+  direction: PersonalForecastDirection
+  base_probability_pct: number
+  experience_adjustment_pct: number
+  direction_probability_pct: number
+  conflict_flag: boolean
+  headline: string
+  detail: string
+  confirmation: string
+  scenarios: ForecastScenario[]
+  indicators: ForecastIndicator[]
+  experience_snapshots: ForecastExperienceSnapshot[]
+  invalidations: string[]
+  resolution_rules: ForecastResolutionRule[]
+  revision_action: ForecastRevisionAction
+  chain_id: string
+  previous_horizon_id: string | null
+}
+
+/** 与后端周期内容契约保持一致的类型别名。 */
+export type ForecastHorizonContent = ForecastHorizonView
+
+/** 单个周期内的预测延续、调整或推翻记录。 */
+export interface ForecastRevision {
+  revision_id: string
+  forecast_id: string
+  horizon: ForecastHorizonKey
+  trade_date: string
+  target_date: string
+  action: ForecastRevisionAction
+  title: string
+  reason: string
+  previous_revision_id: string | null
+  is_branch_start: boolean
+}
+
+/** 个人预测使用的一项固定技术指标。 */
+export interface ForecastIndicator {
+  key: string
+  label: string
+  display_value: string
+  stance: ForecastIndicatorStance
+  note: string
+  source: string
+}
+
+/** 预测周期的确定性结算规则。 */
+export interface ForecastResolutionRule {
+  metric:
+    | 'end_return_pct'
+    | 'max_return_pct'
+    | 'min_return_pct'
+    | 'max_drawdown_pct'
+    | 'relative_return_pct'
+  operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
+  threshold: number
+  benchmark_index_code: string | null
+}
+
+/** 宽基指数之间的研究强弱排序。 */
+export interface BroadIndexAssessment {
+  code: string
+  name: string
+  rank: number
+  preference: BroadIndexPreference
+  valuation_note: string
+  trend_note: string
+  attention_condition: string
+}
+
+/** 个人研究中的配置姿态，不构成实盘仓位建议。 */
+export interface ResearchAllocationView {
+  stance: ResearchPositionStance
+  stance_label: string
+  explanation: string
+  preferred_asset: 'broad_index' | 'stock' | 'balanced'
+  asset_note: string
+  risk_note: string
+}
+
+/** 预测周期内单张经验卡的快照。 */
+export interface ForecastExperienceSnapshot {
+  experience_id: string
+  title: string
+  version: number
+  maturity: ExperienceMaturity
+  horizons: ForecastHorizonKey[]
+  applicable: boolean
+  triggered: boolean
+  used_in_prediction: boolean
+  adjustment_pct: number
+  note: string
+  trigger_values: Record<string, number | null>
+  latest_promotion: ExperienceMaturityEvent | null
+  promotion_this_run: boolean
+}
+
+/** 指数在预测窗口内的关键区间。 */
+export interface ForecastIndexRange {
+  code: string
+  name: string
+  support: number
+  resistance: number
+  expectation: string
+}
+
+/** 对上一交易日预测的复盘摘要。 */
+export interface ForecastReview {
+  forecast_id: string
+  as_of_trade_date: string
+  target_trade_date: string
+  result: 'hit' | 'partial' | 'miss' | 'pending'
+  summary: string
+}
+
+/** 个人市场预测的完整展示契约。 */
+export interface PersonalMarketForecast {
+  schema_version: 'market_forecast_v1'
+  forecast_id: string
+  as_of_trade_date: string
+  generated_at: string
+  data_cutoff: string
+  readiness_status: 'ready' | 'partial'
+  daily_report_id: string
+  fact_snapshot_hash: string
+  feature_snapshot_hash: string
+  experience_library_hash: string
+  verdict_title: string
+  verdict: string
+  horizons: ForecastHorizonView[]
+  revisions: ForecastRevision[]
+  expected_ranges: ForecastIndexRange[]
+  allocation_view: ResearchAllocationView
+  index_assessments: BroadIndexAssessment[]
+  stock_research_boundary: string
+  warnings: string[]
+}
+
+/** 个人预测列表摘要。 */
+export interface PersonalMarketForecastSummary {
+  forecast_id: string
+  as_of_trade_date: string
+  revision_no: number
+  status: 'published' | 'superseded'
+  readiness_status: 'ready' | 'partial'
+  verdict_title: string
+  generated_at: string
+  published_at: string
+}
+
+/** 预测周期结算结果。 */
+export interface PersonalForecastOutcome {
+  horizon_id: string
+  horizon_key: ForecastHorizonKey
+  result_status: 'pending' | 'hit' | 'partial' | 'miss' | 'invalidated' | 'unscorable'
+  actual_return_pct: number | null
+  max_return_pct: number | null
+  min_return_pct: number | null
+  max_drawdown_pct: number | null
+  relative_return_pct: number | null
+  direction_hit: boolean | null
+  range_hit: boolean | null
+  brier_score: number | null
+  resolved_at: string
+}
+
+/** 个人预测详情。 */
+export interface PersonalMarketForecastDetail extends PersonalMarketForecastSummary {
+  content: PersonalMarketForecast
+  revisions: ForecastRevision[]
+  outcomes: PersonalForecastOutcome[]
+}
+
+/** 个人预测列表响应。 */
+export interface PersonalMarketForecastListResponse {
+  items: PersonalMarketForecastSummary[]
+}
+
+/** 经验卡的历史证据摘要。 */
+export interface ExperienceEvidence {
+  independent_cases: number
+  discovery_cases?: number
+  holdout_cases?: number
+  prospective_cases?: number
+  hits: number
+  partial_hits: number
+  misses: number
+  unscorable?: number
+  hit_rate_pct: number
+  baseline_rate_pct: number
+  lift_pp: number
+  wilson_low_pct?: number
+  wilson_high_pct?: number
+  evaluation_period: string
+  note: string
+}
+
+/** 经验卡的一个版本摘要。 */
+export interface ExperienceVersion {
+  version: number
+  date: string
+  summary: string
+  content_hash?: string
+}
+
+/** 经验卡成熟度发生变化的事件。 */
+export interface ExperienceMaturityEvent {
+  date: string
+  from_maturity?: ExperienceMaturity
+  to_maturity?: ExperienceMaturity
+  from?: ExperienceMaturity
+  to?: ExperienceMaturity
+  reason: string
+  approved_by?: string
+}
+
+/** 经验规则引用的系统特征或因子。 */
+export interface ExperienceFeatureRef {
+  source: 'market' | 'index' | 'factor'
+  key: string
+  params: Record<string, unknown>
+}
+
+/** 经验规则条件。 */
+export interface ExperienceRuleCondition {
+  feature: ExperienceFeatureRef
+  operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
+  threshold: number
+}
+
+/** 经验规则完整定义。 */
+export interface ExperienceRule {
+  schema_version: 'experience_rule_v1'
+  index_code: string
+  trigger: {
+    logic: 'all' | 'any'
+    lookback_days: number
+    minimum_days: number
+    conditions: ExperienceRuleCondition[]
+  }
+  outcomes: Array<{
+    horizon_key: ForecastHorizonKey
+    horizon_days: 1 | 5 | 20 | 252
+    metric:
+      | 'end_return_pct'
+      | 'max_return_pct'
+      | 'min_return_pct'
+      | 'max_drawdown_pct'
+      | 'relative_end_return_pct'
+    operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
+    threshold: number
+    benchmark_index_code: string | null
+  }>
+  cooldown_days: number
+}
+
+/** 单次经验案例。 */
+export interface ExperienceCase {
+  case_id: string
+  version_no: number
+  horizon_key: ForecastHorizonKey
+  occurrence_date: string
+  case_kind: 'history' | 'prospective'
+  trigger_state: 'triggered' | 'not_triggered' | 'partial' | 'unexpressed'
+  used_in_prediction: boolean
+  adjustment_pct: number
+  outcome_status:
+    | 'pending'
+    | 'hit'
+    | 'partial'
+    | 'miss'
+    | 'unscorable'
+    | 'not_triggered'
+  trigger_values: Record<string, number | null>
+  outcome_values: Record<string, unknown>
+}
+
+/** 个人经验卡，展示规则从模糊直觉到可测研究的演化。 */
+export interface MarketExperienceCard {
+  experience_id: string
+  title: string
+  version: number
+  maturity: ExperienceMaturity
+  applicability: ExperienceApplicability
+  horizons: ForecastHorizonKey[]
+  scope: string[]
+  horizon: string
+  raw_insight: string
+  current_rule: string
+  rule?: ExperienceRule | null
+  trigger_conditions: string[]
+  outcome_definition: string
+  historical_logic: string
+  evidence: ExperienceEvidence
+  counterexamples: string[]
+  future_factor_candidates: string[]
+  tags: string[]
+  updated_at: string
+  versions?: ExperienceVersion[]
+  maturity_events?: ExperienceMaturityEvent[]
+  recent_cases?: ExperienceCase[]
+}
+
+/** 经验卡列表响应。 */
+export interface MarketExperienceCardListResponse {
+  items: MarketExperienceCard[]
+}

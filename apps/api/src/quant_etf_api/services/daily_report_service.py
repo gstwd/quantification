@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.research.daily_report import (
     SentimentObservation,
+    build_sentiment_observations,
     calculate_sentiment,
     classify_anomaly,
     sentiment_state,
@@ -366,29 +367,7 @@ class DailyReportService:
         pcr_map: dict[date, float],
     ) -> list[SentimentObservation]:
         """把日频原始指标转换成情绪分位口径。"""
-        amount_values = [float(row["turnover_billion"] or 0) for row in stats]
-        observations: list[SentimentObservation] = []
-        for index, row in enumerate(stats):
-            day = row["trade_date"]
-            if day not in pcr_map or index < 20:
-                continue
-            prior = amount_values[max(0, index - 20) : index]
-            prior_avg = sum(prior) / len(prior) if prior else 0.0
-            activity = (amount_values[index] / prior_avg - 1) * 100 if prior_avg else 0.0
-            total = int(row["total"] or 0)
-            breadth = int(row["advances"] or 0) / total * 100 if total else 0.0
-            limit_up, limit_down = limit_map.get(day, (0, 0))
-            observations.append(
-                SentimentObservation(
-                    trade_date=day,
-                    breadth_pct=breadth,
-                    median_change_pct=float(row["median_change_pct"] or 0),
-                    limit_spread_pct=(limit_up - limit_down) / total * 100 if total else 0.0,
-                    activity_pct=activity,
-                    put_call_ratio=pcr_map[day],
-                )
-            )
-        return observations
+        return build_sentiment_observations(stats, limit_map, pcr_map)
 
     def _activity_for_date(
         self, stats: list[dict[str, Any]], target: date, field: str

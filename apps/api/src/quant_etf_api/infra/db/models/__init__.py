@@ -26,6 +26,16 @@ from .industry import (
     StockDailyCloseModel,
 )
 from .daily_report import MarketDailyReportModel
+from .market_research import (
+    MarketExperienceCardModel,
+    MarketExperienceCaseModel,
+    MarketExperiencePromotionModel,
+    MarketExperienceVersionModel,
+    MarketForecastHorizonModel,
+    MarketForecastOutcomeModel,
+    MarketForecastRevisionModel,
+    MarketForecastRunModel,
+)
 from .stock import StockDailyBasicModel, StockMoneyflowModel, StockUniverseModel
 
 __all__ = [
@@ -43,6 +53,14 @@ __all__ = [
     "MacroIndicatorModel",
     "MarketIndicatorModel",
     "MarketDailyReportModel",
+    "MarketExperienceCardModel",
+    "MarketExperienceCaseModel",
+    "MarketExperiencePromotionModel",
+    "MarketExperienceVersionModel",
+    "MarketForecastHorizonModel",
+    "MarketForecastOutcomeModel",
+    "MarketForecastRevisionModel",
+    "MarketForecastRunModel",
     "SystemAlertModel",
     "ResearchRunItemModel",
     "ResearchRunModel",

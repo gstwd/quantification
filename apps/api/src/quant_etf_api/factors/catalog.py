@@ -41,6 +41,28 @@ _SMA_PERIOD = ParameterSpec("integer", 2, 250, 20, "均线周期（交易日）"
 _RETURN_PERIOD = ParameterSpec("integer", 1, 250, 20, "收益回望交易日数")
 _RETURN_STD_PERIOD = ParameterSpec("integer", 2, 250, 20, "收益率标准差窗口（交易日）")
 _RSI_PERIOD = ParameterSpec("integer", 2, 100, 14, "RSI 周期（交易日）")
+_MACD_FAST = ParameterSpec("integer", 2, 60, 12, "MACD 快线 EMA 周期")
+_MACD_SLOW = ParameterSpec("integer", 3, 120, 26, "MACD 慢线 EMA 周期")
+_MACD_SIGNAL = ParameterSpec("integer", 2, 60, 9, "MACD DEA 平滑周期")
+_MACD_OUTPUT = ParameterSpec(
+    "choice",
+    None,
+    None,
+    "hist",
+    "MACD 输出：dif / dea / hist",
+    choices=("dif", "dea", "hist"),
+)
+_KDJ_PERIOD = ParameterSpec("integer", 2, 100, 9, "KDJ RSV 高低点窗口")
+_KDJ_K_SMOOTH = ParameterSpec("integer", 2, 20, 3, "K 值平滑周期")
+_KDJ_D_SMOOTH = ParameterSpec("integer", 2, 20, 3, "D 值平滑周期")
+_KDJ_OUTPUT = ParameterSpec(
+    "choice",
+    None,
+    None,
+    "j",
+    "KDJ 输出：k / d / j",
+    choices=("k", "d", "j"),
+)
 _ATR_PERIOD = ParameterSpec("integer", 2, 100, 14, "ATR 周期（交易日）")
 _VOLATILITY_PERIOD = ParameterSpec("integer", 2, 250, 20, "年化波动率窗口（交易日）")
 _VOLUME_RATIO_PERIOD = ParameterSpec("integer", 2, 250, 20, "成交量量比窗口（交易日）")
@@ -108,6 +130,7 @@ OHLC_DEPENDENT_TEMPLATE_IDS: frozenset[str] = frozenset(
         "donchian_high",
         "donchian_low",
         "low_amplitude_momentum",
+        "kdj",
         "monthly_ma",
         "monthly_return",
         "monthly_up_streak",
@@ -718,6 +741,7 @@ def build_default_templates() -> list[FactorTemplate]:
         low_amplitude_lookback_days,
         rsrs_lookback_days,
     )
+    from quant_etf_api.factors.builtins.oscillators import KDJComputer, MACDComputer
     from quant_etf_api.factors.builtins.price import ChangePctComputer, ClosePriceComputer
     from quant_etf_api.factors.builtins.technical import (
         ATRComputer,
@@ -794,6 +818,60 @@ def build_default_templates() -> list[FactorTemplate]:
                 "（简单平均口径，无涨跌时为 50）。"
             ),
             category="technical",
+        ),
+        build_template(
+            "macd",
+            lambda p: MACDComputer(
+                fast_period=int(p["fast_period"]),
+                slow_period=int(p["slow_period"]),
+                signal_period=int(p["signal_period"]),
+                output=str(p["output"]),
+            ),
+            parameter_schema={
+                "fast_period": _MACD_FAST,
+                "slow_period": _MACD_SLOW,
+                "signal_period": _MACD_SIGNAL,
+                "output": _MACD_OUTPUT,
+            },
+            compute_lookback_days=lambda p: period_lookback_days(
+                max(
+                    40,
+                    int(p["slow_period"]) + int(p["signal_period"]) * 3,
+                )
+            ),
+            instance_label=lambda p: (
+                f"MACD({p['fast_period']},{p['slow_period']},{p['signal_period']})"
+                f" {p['output']}"
+            ),
+            name="MACD 趋势振荡",
+            description="收盘价的 MACD DIF、DEA 或两倍柱体，可选择输出分量。",
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "kdj",
+            lambda p: KDJComputer(
+                period=int(p["period"]),
+                k_smooth=int(p["k_smooth"]),
+                d_smooth=int(p["d_smooth"]),
+                output=str(p["output"]),
+            ),
+            parameter_schema={
+                "period": _KDJ_PERIOD,
+                "k_smooth": _KDJ_K_SMOOTH,
+                "d_smooth": _KDJ_D_SMOOTH,
+                "output": _KDJ_OUTPUT,
+            },
+            compute_lookback_days=lambda p: period_lookback_days(
+                int(p["period"]) + int(p["k_smooth"]) + int(p["d_smooth"]) + 5
+            ),
+            instance_label=lambda p: (
+                f"KDJ({p['period']},{p['k_smooth']},{p['d_smooth']}) {p['output']}"
+            ),
+            name="KDJ 随机振荡",
+            description="RSV 经 K、D 简单平滑后的 K、D、J 分量，可选择输出。",
+            category="technical",
+            usage=_LEVEL_USAGE,
         ),
         build_template(
             "atr",

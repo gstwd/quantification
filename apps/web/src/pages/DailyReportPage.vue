@@ -18,7 +18,33 @@
       <span>加载 {{ selectedDate }} 日报...</span>
     </div>
     <template v-else-if="report">
-    <div class="snapshot-bar">
+    <div class="view-switch-row">
+      <div class="view-switch" role="tablist" aria-label="切换日报内容">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeView === 'report'"
+          :class="{ active: activeView === 'report' }"
+          @click="selectView('report')"
+        >
+          研究简报
+          <small>事实、新闻与核验</small>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeView === 'forecast'"
+          :class="{ active: activeView === 'forecast' }"
+          @click="selectView('forecast')"
+        >
+          个人预测
+          <small>情景、证据与复盘</small>
+        </button>
+      </div>
+      <span v-if="isDemoMode" class="demo-view-label">演示模式</span>
+    </div>
+
+    <div v-if="activeView === 'report'" class="snapshot-bar">
       <span class="snapshot-mark">已发布</span>
       <span>
         第 {{ detail?.revision_no }} 版 · {{ report.readiness_status === 'partial' ? '部分数据降级' : '数据完整' }}
@@ -47,6 +73,7 @@
       </div>
     </div>
 
+    <template v-if="activeView === 'report'">
     <header class="report-masthead">
       <div class="masthead-line">
         <span>每日量化研究简报</span>
@@ -872,6 +899,24 @@
       </article>
     </div>
     </template>
+    <div v-else-if="forecastLoading" class="page-state forecast-state">
+      <div class="loading-spinner"></div>
+      <span>加载个人预测...</span>
+    </div>
+    <PersonalForecastView
+      v-else-if="personalForecast"
+      :forecast="personalForecast"
+      :outcomes="forecastOutcomes"
+      :demo="isDemoMode"
+    />
+    <div v-else class="forecast-placeholder">
+      <strong>{{ forecastError ? '个人预测加载失败' : '尚无个人预测' }}</strong>
+      <p v-if="forecastError">{{ forecastError }}</p>
+      <p v-else>
+        日报发布后可运行 <code>$personal-market-forecast</code> 生成日、周、月、年判断。
+      </p>
+    </div>
+    </template>
   </main>
 </template>
 
@@ -887,6 +932,13 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { fetchDailyReport, fetchDailyReports } from '../api/dailyReports'
 import { getErrorMessage } from '../api/client'
+import { fetchOptionalMarketForecast } from '../api/marketForecasts'
+import PersonalForecastView from '../components/dailyReport/PersonalForecastView.vue'
+import {
+  demoDailyReport,
+  demoDailyReports,
+  demoPersonalForecast,
+} from '../demo/personalResearchDemo'
 import type {
   DailyReportClaimStatus,
   DailyReportDetail,
@@ -895,6 +947,8 @@ import type {
   DailyReportSummary,
   DailyReportTimelinePoint,
   DailyReportVerificationStatus,
+  PersonalForecastOutcome,
+  PersonalMarketForecast,
 } from '../types/api'
 import { formatCnTime, parseDateCn } from '../utils/date'
 
@@ -925,6 +979,14 @@ const availableDates = computed(() => reports.value.map(item => item.report_date
 const selectedDate = ref('')
 const detail = ref<DailyReportDetail | null>(null)
 const report = computed(() => detail.value?.content ?? null)
+const personalForecast = ref<PersonalMarketForecast | null>(null)
+const forecastOutcomes = ref<PersonalForecastOutcome[]>([])
+const forecastLoading = ref(false)
+const forecastError = ref<string | null>(null)
+const activeView = computed<'report' | 'forecast'>(() =>
+  route.query.view === 'forecast' ? 'forecast' : 'report',
+)
+const isDemoMode = computed(() => route.query.demo === '1')
 const initialLoading = ref(true)
 const detailLoading = ref(false)
 const loadError = ref<string | null>(null)
@@ -1286,11 +1348,15 @@ async function loadReport(date: string, syncQuery = true): Promise<void> {
   detailLoading.value = true
   loadError.value = null
   try {
-    detail.value = await fetchDailyReport(date)
+    detail.value =
+      isDemoMode.value && date === demoDailyReport.report_date
+        ? demoDailyReport
+        : await fetchDailyReport(date)
     selectedDate.value = date
     showAllNews.value = false
     showAllAnomalies.value = false
     showMacroDetails.value = false
+    await loadPersonalForecast(date)
     if (syncQuery) {
       await router.replace({ query: { ...route.query, date } })
     }
@@ -1303,12 +1369,46 @@ async function loadReport(date: string, syncQuery = true): Promise<void> {
 }
 
 /**
+ * 加载指定交易日的个人预测，不存在时保留空状态。
+ *
+ * @param date - YYYY-MM-DD 业务日期
+ */
+async function loadPersonalForecast(date: string): Promise<void> {
+  forecastLoading.value = true
+  forecastError.value = null
+  try {
+    if (isDemoMode.value && date === demoDailyReport.report_date) {
+      personalForecast.value = demoPersonalForecast
+      forecastOutcomes.value = []
+      return
+    }
+    const forecast = await fetchOptionalMarketForecast(date)
+    personalForecast.value = forecast?.content ?? null
+    forecastOutcomes.value = forecast?.outcomes ?? []
+  } catch (error) {
+    personalForecast.value = null
+    forecastOutcomes.value = []
+    forecastError.value = getErrorMessage(error, '个人预测加载失败')
+  } finally {
+    forecastLoading.value = false
+  }
+}
+
+/**
  * 加载已发布日期列表，并选择 URL 指定日期或最新日期。
  */
 async function loadInitial(): Promise<void> {
   initialLoading.value = true
   loadError.value = null
   try {
+    if (isDemoMode.value) {
+      reports.value = demoDailyReports
+      detail.value = demoDailyReport
+      selectedDate.value = demoDailyReport.report_date
+      personalForecast.value = demoPersonalForecast
+      forecastOutcomes.value = []
+      return
+    }
     const response = await fetchDailyReports()
     reports.value = response.items
     if (response.items.length === 0) {
@@ -1336,6 +1436,15 @@ async function loadInitial(): Promise<void> {
  */
 function selectDate(date: string): void {
   void loadReport(date)
+}
+
+/**
+ * 切换日报内容页签并同步 URL，不重新加载日报事实。
+ *
+ * @param view - 研究简报或个人预测
+ */
+function selectView(view: 'report' | 'forecast'): void {
+  void router.replace({ query: { ...route.query, view } })
 }
 
 /**
@@ -1553,6 +1662,69 @@ onMounted(() => {
   font-family: "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
 }
 
+.view-switch-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--report-line);
+}
+
+.view-switch {
+  display: flex;
+  gap: 0;
+}
+
+.view-switch button {
+  display: grid;
+  gap: 2px;
+  min-width: 176px;
+  padding: 13px 18px 12px;
+  border: 0;
+  border-top: 1px solid transparent;
+  border-right: 1px solid var(--report-line-soft);
+  background: transparent;
+  color: var(--report-muted);
+  font-family: var(--report-display);
+  font-size: 15px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.view-switch button:first-child {
+  border-left: 1px solid var(--report-line-soft);
+}
+
+.view-switch button small {
+  color: #768396;
+  font-family: "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 8px;
+  font-weight: 400;
+}
+
+.view-switch button:hover,
+.view-switch button:focus-visible {
+  color: var(--report-text);
+  outline: none;
+}
+
+.view-switch button.active {
+  border-top-color: var(--report-gold);
+  background: rgba(213, 166, 74, 0.055);
+  color: var(--report-gold);
+}
+
+.demo-view-label {
+  align-self: center;
+  margin-right: 2px;
+  padding: 2px 8px;
+  border: 1px solid rgba(126, 181, 255, 0.4);
+  color: #7eb5ff;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
 .page-state {
   display: flex;
   min-height: 420px;
@@ -1614,6 +1786,35 @@ onMounted(() => {
 .snapshot-time {
   margin-left: auto;
   white-space: nowrap;
+}
+
+.forecast-placeholder {
+  margin-top: 18px;
+  padding: 46px 30px;
+  border: 1px solid var(--report-line);
+  background: var(--report-panel);
+  text-align: center;
+}
+
+.forecast-placeholder strong {
+  font-family: var(--report-display);
+  font-size: 20px;
+}
+
+.forecast-placeholder p {
+  margin-top: 9px;
+  color: var(--report-muted);
+  font-size: 11px;
+}
+
+.forecast-placeholder code {
+  display: inline-block;
+  margin-top: 14px;
+  padding: 5px 9px;
+  border: 1px solid var(--report-line);
+  color: #7eb5ff;
+  font-family: var(--font-mono);
+  font-size: 9px;
 }
 
 .date-toolbar {
@@ -3499,6 +3700,26 @@ onMounted(() => {
 }
 
 @media (max-width: 820px) {
+  .view-switch-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .view-switch {
+    width: 100%;
+  }
+
+  .view-switch button {
+    min-width: 0;
+    flex: 1 1 0;
+  }
+
+  .demo-view-label {
+    align-self: flex-start;
+    margin: 0 0 8px;
+  }
+
   .snapshot-bar {
     align-items: flex-start;
     flex-wrap: wrap;
@@ -3717,6 +3938,11 @@ onMounted(() => {
 }
 
 @media (max-width: 560px) {
+  .view-switch button {
+    padding: 11px 12px 10px;
+    font-size: 14px;
+  }
+
   .date-tabs button {
     min-width: 0;
     flex-direction: column;
