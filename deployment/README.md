@@ -159,7 +159,7 @@ alembic upgrade head
 | `QUANT_ETF_CORS_ORIGINS` | CORS 允许来源 | `["http://localhost"]` |
 | `QUANT_ETF_LOG_FILE` | 日志文件路径 | `/var/log/quant-etf/api.log` |
 | `QUANT_ETF_SCHEDULE_ENABLED` | 启用每日全局数据同步 | `true` |
-| `QUANT_ETF_SCHEDULE_TIME` | 每日同步时间（北京时间） | `17:30` |
+| `QUANT_ETF_SCHEDULE_TIME` | 每日同步时间（北京时间） | `19:00` |
 
 常需手动补充的配置项：
 

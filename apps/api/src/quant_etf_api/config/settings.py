@@ -53,7 +53,7 @@ class Settings(BaseSettings):
         description="每日数据同步后删除早于该天数的已读站内告警（未读告警不删除）",
     )
     schedule_time: str = Field(
-        default="17:30", description="每日全局数据自动同步触发时间（HH:MM），默认收盘后 17:30"
+        default="19:00", description="每日全局数据自动同步触发时间（HH:MM），默认收盘后 19:00"
     )
 
     # 后台任务队列（按任务类别分 lane，各自绑定独立的并发预算）
