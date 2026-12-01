@@ -321,8 +321,8 @@ export function dashboardDefaultItems(): IndexChartItem[] {
 
 /** 图例区高度 */
 const LEGEND_H = 36
-/** 主图高度 */
-const MAIN_H = 340
+/** 主图高度（桌面宽度下绘图区宽高比约 2.5～3:1，接近常见行情软件主图比例） */
+const MAIN_H = 500
 /** 副图高度 */
 const PANE_H = 110
 /** 相邻 grid 间距（留给副图表头） */

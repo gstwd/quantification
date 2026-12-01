@@ -397,7 +397,7 @@ const dateRange = ref<DateRange>({ min_date: null, max_date: null })
 /** K 线日期选择器 */
 const barStartDate = ref('')
 const barEndDate = ref('')
-const activePreset = ref('近60日')
+const activePreset = ref('近半年')
 /** 自定义区间校验错误 */
 const rangeError = ref('')
 
@@ -444,7 +444,7 @@ const itemTokens = new Map<string, number>()
 const seriesCache = new Map<string, Promise<FactorRow[]>>()
 
 /** 估值图快捷切换 */
-const valuationActivePreset = ref('近60日')
+const valuationActivePreset = ref('近半年')
 
 /** 快捷按钮配置 */
 const rangePresets = [
@@ -458,7 +458,7 @@ const rangePresets = [
 /** 当前估值区间参数（由激活的快捷预设推导，供重试复用） */
 const currentValuationRange = computed(() => {
   const preset = rangePresets.find(p => p.label === valuationActivePreset.value)
-  return calcRange(preset?.days ?? 60)
+  return calcRange(preset?.days ?? 180)
 })
 
 /** 百分数文本：空值显示 —，不拼接 % */
@@ -522,14 +522,14 @@ function restoreRangeFromQuery() {
     barEndDate.value = end
     activePreset.value = ''
   } else {
-    const range = calcRange(60)
+    const range = calcRange(180)
     barStartDate.value = range.startDate ?? ''
     barEndDate.value = range.endDate ?? ''
-    activePreset.value = '近60日'
+    activePreset.value = '近半年'
   }
 
   const vPreset = rangePresets.find(p => p.label === vp)
-  valuationActivePreset.value = vPreset ? vPreset.label : '近60日'
+  valuationActivePreset.value = vPreset ? vPreset.label : '近半年'
 
   if (typeof q.ov === 'string') {
     const keys = new Set(q.ov.split(','))
@@ -795,7 +795,19 @@ function buildOverlayParts(dates: string[]): OverlayParts {
             lineStyle: seg.extension
               ? { color, width: 1, type: 'dashed', opacity: 0.45 }
               : { color, width: line.valid ? 2.5 : 1.5, type: 'solid' },
-            label: { show: isLast, formatter: name, color, fontSize: 11, position: 'end' },
+            // 标签水平右对齐到线末端、向绘图区内侧展开，避免超出右边距被裁切；
+            // 上升线标在端点下方、下降线标在端点上方，避开 K 线
+            label: {
+              show: isLast,
+              formatter: name,
+              color,
+              fontSize: 11,
+              position: 'end',
+              distance: [0, 0],
+              align: 'right',
+              verticalAlign: line.direction === 'up' ? 'top' : 'bottom',
+              padding: [4, 0],
+            },
           },
         ])
       })
@@ -1233,6 +1245,7 @@ onMounted(async () => {
 }
 .date-input:focus { border-color: var(--accent); }
 
+.chart-container { width: 100%; height: 380px; padding: 8px; }
 .chart-placeholder { padding: 60px; text-align: center; color: var(--text-muted); }
 
 .overlay-bar {
