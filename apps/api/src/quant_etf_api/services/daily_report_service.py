@@ -14,9 +14,14 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.research.daily_report import (
     SentimentObservation,
+    anomaly_score,
     build_sentiment_observations,
     calculate_sentiment,
     classify_anomaly,
+    cluster_anomalies,
+    is_index_anomaly,
+    is_stock_anomaly,
+    summarize_report_trends,
     sentiment_state,
     summarize_anomaly_history,
 )
@@ -26,13 +31,16 @@ from quant_etf_api.infra.time import CHINA_TZ, now_cn, utcnow_aware
 from quant_etf_api.schemas.daily_report import (
     DailyReportAnomalyHistory,
     DailyReportContent,
+    DailyReportWatchItem,
     DailyReportDetail,
     DailyReportFacts,
     DailyReportListResponse,
     DailyReportSnapshot,
     DailyReportSummary,
+    DailyReportTrendsResponse,
 )
 from quant_etf_api.services.data_management_service import DataManagementService
+from quant_etf_api.services.market_feature_service import MarketFeatureService
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +144,9 @@ class DailyReportService:
             )
 
         warnings = self._readiness_warnings(report_date)
+        main_net = self._main_net(report_date)
+        if main_net is None:
+            warnings.append(f"{report_date} 缺少资金流向数据，主力净流入为空")
         readiness_status = "partial" if warnings else "ready"
         observations = self._build_sentiment_observations(stock_stats, limit_map, pcr_map)
         sentiment_value = calculate_sentiment(observations, report_date)
@@ -152,7 +163,7 @@ class DailyReportService:
             "turnover_vs_20d_pct": self._activity_for_date(
                 stock_stats, report_date, "turnover_billion"
             ),
-            "main_net_inflow_billion": self._main_net(report_date),
+            "main_net_inflow_billion": main_net,
             "breadth": {
                 "total": int(target_stats["total"]),
                 "advances": int(target_stats["advances"]),
@@ -185,9 +196,14 @@ class DailyReportService:
             warnings.append(str(structure["warning"]))
         if warnings:
             readiness_status = "partial"
-        stock_anomalies = self._stock_anomalies(report_date, timeline_dates, index_by_code)
-        index_anomalies = self._index_anomalies(report_date, index_by_code)
+        stock_anomalies, anomaly_clusters = self._stock_anomalies(
+            report_date, timeline_dates, index_by_code
+        )
+        index_anomalies = self._index_anomalies(report_date, timeline_dates, index_by_code)
         macro_items = self._macro_items()
+        watch_review = self._watch_review(
+            report_date, timeline_dates, stock_stats, limit_map, pcr_map
+        )
         facts_payload = {
             "report_date": report_date.isoformat(),
             "next_trade_date": next_trade_date.isoformat(),
@@ -211,13 +227,15 @@ class DailyReportService:
             "style_pairs": self._style_pairs(report_date, index_by_code),
             "macro_items": macro_items,
             "warnings": list(dict.fromkeys(warnings)),
+            "watch_review": watch_review,
+            "anomaly_clusters": anomaly_clusters,
         }
         facts = DailyReportFacts.model_validate(facts_payload)
         facts_json = facts.model_dump(mode="json")
         fact_hash = _sha256_json(facts_json)
         draft = {
             **facts_json,
-            "schema_version": "daily_report_v1",
+            "schema_version": "daily_report_v2",
             "title": "待填写标题",
             "subtitle": "待填写副标题",
             "generated_at": utcnow_aware().isoformat(),
@@ -236,6 +254,101 @@ class DailyReportService:
             draft=draft,
         )
 
+    def _watch_review(
+        self,
+        report_date: date,
+        timeline_dates: list[date],
+        stock_stats: list[dict[str, Any]],
+        limit_map: dict[date, tuple[int, int]],
+        pcr_map: dict[date, float],
+    ) -> list[dict[str, Any]]:
+        """用报告日数据判定上一交易日已发布日报的观察项。
+
+        全市场特征直接由快照已加载的数据计算，不重复执行全市场聚合；
+        上一份日报再发修订后，本日快照的事实哈希会随之变化。
+        """
+        if len(timeline_dates) < 2:
+            return []
+        source_date = timeline_dates[-2]
+        previous = self._repo.latest_published(source_date)
+        if previous is None:
+            return []
+        items = [
+            DailyReportWatchItem.model_validate(item)
+            for item in (previous.content_json or {}).get("watch_items") or []
+        ]
+        if not items:
+            return []
+        features = MarketFeatureService(self._db)
+        market_rows: dict[date, dict[str, float | None]] | None = None
+        if any(
+            condition.feature.source == "market"
+            for item in items
+            for rule in (item.confirm_rule, item.invalidate_rule)
+            if rule is not None
+            for condition in rule.conditions
+        ):
+            flows = {
+                row["trade_date"]: float(row["main_net_billion"] or 0)
+                for row in self._repo.moneyflow_daily(report_date, report_date)
+            }
+            market_rows = MarketFeatureService.market_feature_rows(
+                stock_stats,
+                limit_map,
+                pcr_map,
+                flows,
+                self._repo.market_indicators_range(report_date, report_date),
+            )
+
+        def judge(rule: Any) -> tuple[bool | None, dict[str, float | None]]:
+            if rule is None:
+                return None, {}
+            days = [
+                day
+                for day in features.evaluate_rule_days(
+                    rule, report_date, report_date, market_rows=market_rows
+                )
+                if day.trade_date == report_date
+            ]
+            if not days:
+                return None, {}
+            return days[0].matched, days[0].values
+
+        result: list[dict[str, Any]] = []
+        for item in items:
+            if item.confirm_rule is None and item.invalidate_rule is None:
+                status = "manual"
+                confirm, invalidate, values = None, None, {}
+            else:
+                confirm, confirm_values = judge(item.confirm_rule)
+                invalidate, invalidate_values = judge(item.invalidate_rule)
+                values = {**confirm_values, **invalidate_values}
+                if confirm and invalidate:
+                    status = "both"
+                elif confirm:
+                    status = "confirmed"
+                elif invalidate:
+                    status = "invalidated"
+                elif confirm is None and invalidate is None:
+                    status = "unscorable"
+                else:
+                    status = "pending"
+            result.append(
+                {
+                    "key": item.key,
+                    "label": item.label,
+                    "source_report_date": source_date.isoformat(),
+                    "status": status,
+                    "confirm_matched": confirm,
+                    "invalidate_matched": invalidate,
+                    "values": {
+                        key: (None if value is None else round(float(value), 4))
+                        for key, value in values.items()
+                    },
+                }
+            )
+        return result
+
     def validate_content(self, content: DailyReportContent) -> DailyReportFacts:
         """重新生成事实并确认内容中的事实块未被改写。
 
@@ -248,6 +361,18 @@ class DailyReportService:
         Raises:
             DailyReportBlockedError: 事实过期、不可发布或直接冲突时抛出。
         """
+        for item in content.watch_items:
+            for rule in (item.confirm_rule, item.invalidate_rule):
+                if rule is None:
+                    continue
+                for condition in rule.conditions:
+                    problem = MarketFeatureService.validate_feature_ref(
+                        condition.feature.model_dump(mode="json")
+                    )
+                    if problem:
+                        raise DailyReportBlockedError(
+                            f"观察项 {item.label} 的条件无法判定：{problem}"
+                        )
         expected = self.build_snapshot(content.report_date).facts
         content_payload = content.model_dump(mode="json")
         provided = DailyReportFacts.model_validate(
@@ -321,6 +446,31 @@ class DailyReportService:
         row = self._repo.latest_published(report_date, revision_no)
         return self._to_detail(row) if row is not None else None
 
+    def trends(self, end_date: date | None = None, days: int = 60) -> DailyReportTrendsResponse:
+        """汇总截至 ``end_date`` 最近 ``days`` 个交易日的已发布日报事实块（只读）。
+
+        Args:
+            end_date: 截止交易日；为空时取最新已发布日报日。
+            days: 回看交易日数。
+
+        Returns:
+            跨日视图；没有已发布日报时各列表为空。
+        """
+        end = end_date or self._repo.latest_published_date()
+        if end is None:
+            raise LookupError("没有已发布日报")
+        window = self._repo.trading_dates(end, days)
+        facts = self._repo.published_fact_snapshots(window[0], end) if window else {}
+        summary = summarize_report_trends(window, facts)
+        return DailyReportTrendsResponse.model_validate(
+            {
+                "end_date": end,
+                "window_trade_days": len(window),
+                "covered_reports": sum(1 for day in window if day in facts),
+                **summary,
+            }
+        )
+
     def list_reports_cli(self, limit: int = 30) -> list[dict[str, Any]]:
         """返回 CLI 可直接序列化的摘要列表。"""
         return [item.model_dump(mode="json") for item in self.list_reports(limit).items]
@@ -383,10 +533,12 @@ class DailyReportService:
         avg = sum(prior) / len(prior)
         return round((float(stats[index][field] or 0) / avg - 1) * 100, 2) if avg else 0.0
 
-    def _main_net(self, report_date: date) -> float:
-        """读取目标日主力净流入。"""
+    def _main_net(self, report_date: date) -> float | None:
+        """读取目标日主力净流入；没有资金流向数据时返回 None。"""
         rows = self._repo.moneyflow_daily(report_date, report_date)
-        return round(float(rows[0]["main_net_billion"]), 2) if rows else 0.0
+        if not rows or rows[0]["main_net_billion"] is None:
+            return None
+        return round(float(rows[0]["main_net_billion"]), 2)
 
     def _index_snapshot(
         self,
@@ -514,8 +666,12 @@ class DailyReportService:
         report_date: date,
         dates: list[date],
         index_by_code: dict[str, dict[date, dict[str, Any]]],
-    ) -> list[dict[str, Any]]:
-        """筛选个股单日、多日及相对行业异动。"""
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """筛选个股单日、多日及相对行业异动，并按行业 / 主题聚合过门槛的候选。
+
+        Returns:
+            (按异动强度排序的前 6 只, 行业 / 主题聚集)。
+        """
         rows = self._repo.stock_rows(dates[0], report_date)
         by_stock: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in rows:
@@ -571,6 +727,8 @@ class DailyReportService:
                 reference_name = "中证1000"
                 reference_pct = float(index_by_code["000852"][report_date]["change_pct"])
             relative = pct_1d - reference_pct
+            if not is_stock_anomaly(pct_1d, pct_5d):
+                continue
             label = classify_anomaly(pct_1d, pct_5d, relative)
             candidates.append(
                 {
@@ -598,14 +756,12 @@ class DailyReportService:
                 }
             )
         candidates.sort(
-            key=lambda item: max(
-                abs(item["change_1d_pct"]),
-                abs(item["change_5d_pct"]) / 2,
-            )
-            + abs(item["relative_pct"]) / 2,
+            key=lambda item: anomaly_score(
+                item["change_1d_pct"], item["change_5d_pct"], item["relative_pct"]
+            ),
             reverse=True,
         )
-        return candidates[:6]
+        return candidates[:6], cluster_anomalies(candidates)
 
     def _target_industry_returns(self, report_date: date) -> dict[str, float]:
         """读取目标日申万行业涨跌幅。"""
@@ -733,21 +889,32 @@ class DailyReportService:
     def _index_anomalies(
         self,
         report_date: date,
+        timeline_dates: list[date],
         index_by_code: dict[str, dict[date, dict[str, Any]]],
     ) -> list[dict[str, Any]]:
-        """生成最多三个指数异动。"""
-        names = self._repo.index_names(["000688", "931160", "H30269"])
+        """从启用的基准指数池中筛选过门槛的指数异动，按异动强度取前 5，可以为空。"""
+        codes = [code for code in self._repo.active_benchmark_codes() if code != "000300"]
+        if not codes:
+            return []
+        rows_by_code: dict[str, dict[date, dict[str, Any]]] = defaultdict(dict)
+        for row in self._repo.index_daily(codes, timeline_dates[0], report_date):
+            rows_by_code[str(row["index_code"])][row["trade_date"]] = row
+        names = self._repo.index_names(codes)
         reference = float(index_by_code["000300"][report_date]["change_pct"])
         candidates = []
-        for code in ("000688", "931160", "H30269"):
-            rows = index_by_code.get(code, {})
+        for code in codes:
+            rows = rows_by_code.get(code, {})
             if report_date not in rows or len(rows) < 6:
                 continue
             dates = sorted(rows)[-6:]
             current = rows[report_date]
+            if current.get("change_pct") is None or not rows[dates[0]].get("close_price"):
+                continue
             day = float(current["change_pct"])
             five = (float(current["close_price"]) / float(rows[dates[0]]["close_price"]) - 1) * 100
             relative = day - reference
+            if not is_index_anomaly(day, five, relative):
+                continue
             label = classify_anomaly(day, five, relative)
             candidates.append(
                 {
@@ -770,8 +937,13 @@ class DailyReportService:
                     ),
                 }
             )
-        candidates.sort(key=lambda item: abs(item["change_1d_pct"]), reverse=True)
-        return candidates[:3]
+        candidates.sort(
+            key=lambda item: anomaly_score(
+                item["change_1d_pct"], item["change_5d_pct"], item["relative_pct"]
+            ),
+            reverse=True,
+        )
+        return candidates[:5]
 
     def _macro_items(self) -> list[dict[str, Any]]:
         """生成最近发布期的四个宏观背景指标。"""
@@ -883,7 +1055,7 @@ class DailyReportService:
         )
 
     def _to_detail(self, row: MarketDailyReportModel) -> DailyReportDetail:
-        """ORM 行转详情并重新通过 Pydantic 校验，附带个股异动累计统计。"""
+        """ORM 行转详情并重新通过 Pydantic 校验，附带异动累计统计。"""
         content = DailyReportContent.model_validate(row.content_json)
         return DailyReportDetail(
             **self._to_summary(row).model_dump(),
@@ -892,18 +1064,20 @@ class DailyReportService:
         )
 
     def _anomaly_history(self, content: DailyReportContent) -> list[DailyReportAnomalyHistory]:
-        """统计当日个股异动在最近交易日已发布日报中的上榜次数与连续天数。
+        """统计当日个股与指数异动在最近交易日已发布日报中的上榜次数与连续天数。
 
         只读已发布日报的事实块，不重算历史行情；窗口内缺少日报的交易日不计入覆盖数，
         并会中断连续天数。
         """
-        codes = [item.code for item in content.stock_anomalies]
+        codes = [item.code for item in content.stock_anomalies] + [
+            item.code for item in content.index_anomalies
+        ]
         if not codes:
             return []
         window = self._repo.trading_dates(content.report_date, _ANOMALY_HISTORY_WINDOW)
         if not window or window[-1] != content.report_date:
             window = [*[day for day in window if day < content.report_date], content.report_date]
-        listed = self._repo.published_stock_anomaly_codes(window[0], content.report_date)
+        listed = self._repo.published_anomaly_codes(window[0], content.report_date)
         # 查看历史修订时，以该修订自身的上榜名单作为报告日口径。
         listed[content.report_date] = set(codes)
         covered = sum(1 for day in window if day in listed)

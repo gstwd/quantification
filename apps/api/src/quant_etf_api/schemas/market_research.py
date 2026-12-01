@@ -42,6 +42,18 @@ class ExperienceCondition(_StrictModel):
     threshold: float
 
 
+class StructuredRule(_StrictModel):
+    """可确定性判定的条件组，复用经验卡的特征条件。
+
+    用于日报观察项的确认 / 反证条件与预测周期的推翻条件；按交易日逐日判定，
+    缺失特征按不满足处理。
+    """
+
+    index_code: str = "000300"
+    logic: TriggerLogic = "all"
+    conditions: list[ExperienceCondition] = Field(min_length=1, max_length=10)
+
+
 class ExperienceTrigger(_StrictModel):
     """经验规则触发窗口。"""
 
@@ -311,6 +323,10 @@ class ForecastHorizonContent(_StrictModel):
     base_probability_pct: float = Field(ge=0, le=100)
     experience_adjustment_pct: float = Field(ge=-20, le=20)
     direction_probability_pct: float = Field(ge=0, le=100)
+    reference_base_rate_pct: float | None = Field(default=None, ge=0, le=100)
+    """context 中主指数同方向的历史无条件频率，原样照抄；存量预测为空。"""
+    base_rate_deviation_note: str | None = None
+    """技术基础概率偏离历史基率超过阈值时的理由。"""
     conflict_flag: bool = False
     headline: str
     detail: str
@@ -319,6 +335,8 @@ class ForecastHorizonContent(_StrictModel):
     indicators: list[ForecastIndicator]
     experience_snapshots: list[ForecastExperienceSnapshot]
     invalidations: list[str] = Field(min_length=1)
+    invalidation_rules: list[StructuredRule] = Field(default_factory=list)
+    """可自动判定的推翻条件；任一条件组在周期内某日成立即判为推翻。"""
     resolution_rules: list[ForecastResolutionRule] = Field(min_length=1)
     revision_action: RevisionAction
     chain_id: str
@@ -420,8 +438,23 @@ class MarketForecastContent(_StrictModel):
         return self
 
 
+class ForecastRuleResultView(_StrictModel):
+    """一条结算规则的判定结果；``passed`` 为空表示所需数据缺失。"""
+
+    metric: str
+    operator: str
+    threshold: float
+    benchmark_index_code: str | None = None
+    value: float | None = None
+    passed: bool | None = None
+
+
 class ForecastOutcomeView(_StrictModel):
-    """预测周期结算响应。"""
+    """预测周期结算响应。
+
+    ``caliber`` 为 ``forecast_resolution_v1`` 的存量结算只有方向、区间与方向 Brier，
+    v2 字段为空。
+    """
 
     horizon_id: str
     horizon_key: ForecastHorizon
@@ -435,6 +468,66 @@ class ForecastOutcomeView(_StrictModel):
     range_hit: bool | None
     brier_score: float | None
     resolved_at: UtcDatetime
+    caliber: str = "forecast_resolution_v1"
+    realized_direction: ForecastDirection | None = None
+    rules_hit: Literal["all", "partial", "none"] | None = None
+    rule_results: list[ForecastRuleResultView] = Field(default_factory=list)
+    base_brier_score: float | None = None
+    multiclass_brier_score: float | None = None
+    climatology_brier_score: float | None = None
+
+
+class ForecastWaitingItem(_StrictModel):
+    """已到期但行情未覆盖完整的周期，暂不结算。"""
+
+    horizon_id: str
+    horizon_key: ForecastHorizon
+    target_end_date: date
+    missing_dates: list[date]
+
+
+class ForecastResolveResponse(_StrictModel):
+    """一次结算的结果：已结算周期与等待数据的周期。"""
+
+    resolved: list[ForecastOutcomeView]
+    waiting: list[ForecastWaitingItem]
+
+
+class ForecastCalibrationBucket(_StrictModel):
+    """校准分档：该档预测概率均值与实际方向命中率。"""
+
+    low_pct: float
+    high_pct: float
+    count: int
+    mean_probability_pct: float
+    hit_rate_pct: float
+
+
+class ForecastScorecardRow(_StrictModel):
+    """单个周期 × 结算口径的成绩汇总。"""
+
+    horizon_key: ForecastHorizon
+    caliber: str
+    resolved: int
+    scored: int
+    unscorable: int
+    invalidated: int
+    direction_hit_rate_pct: float | None
+    rules_all_hit_rate_pct: float | None
+    mean_brier: float | None
+    mean_base_brier: float | None
+    mean_multiclass_brier: float | None
+    mean_climatology_brier: float | None
+    experience_gain: float | None
+    calibration: list[ForecastCalibrationBucket]
+
+
+class ForecastScorecardResponse(_StrictModel):
+    """个人预测成绩单。"""
+
+    rows: list[ForecastScorecardRow]
+    neutral_band_pct: dict[ForecastHorizon, float]
+    current_caliber: str
 
 
 class MarketForecastSummary(_StrictModel):
@@ -450,12 +543,22 @@ class MarketForecastSummary(_StrictModel):
     published_at: UtcDatetime
 
 
+class ForecastInvalidationView(_StrictModel):
+    """结构化推翻条件的触发记录。"""
+
+    horizon_key: ForecastHorizon
+    invalidated_on: date
+    rule_index: int
+    values: dict[str, float | None]
+
+
 class MarketForecastDetail(MarketForecastSummary):
     """预测详情。"""
 
     content: MarketForecastContent
     revisions: list[ForecastRevision]
     outcomes: list[ForecastOutcomeView]
+    invalidations: list[ForecastInvalidationView] = Field(default_factory=list)
 
 
 class MarketForecastListResponse(_StrictModel):
@@ -498,6 +601,30 @@ class ExperienceEvaluation(_StrictModel):
     suggested_max_adjustment_pct: float
 
 
+class BaseRateCellView(_StrictModel):
+    """一组历史样本在给定周期后的方向频率（%），区间按有效样本计算。"""
+
+    dimension: str
+    bucket: str
+    samples: int
+    effective_samples: float
+    rates_pct: dict[ForecastDirection, float]
+    wilson_low_pct: dict[ForecastDirection, float]
+    wilson_high_pct: dict[ForecastDirection, float]
+
+
+class HorizonBaseRates(_StrictModel):
+    """单指数单周期的历史基率：无条件频率与当前状态所在桶的条件频率。"""
+
+    index_code: str
+    horizon_key: ForecastHorizon
+    neutral_band_pct: float
+    sample_start: date
+    sample_end: date
+    unconditional: BaseRateCellView
+    conditional: list[BaseRateCellView]
+
+
 class MarketForecastContext(_StrictModel):
     """CLI 输出的只读预测上下文。"""
 
@@ -516,3 +643,6 @@ class MarketForecastContext(_StrictModel):
     experience_evaluations: list[ExperienceEvaluation]
     prior_horizons: list[dict[str, Any]]
     warnings: list[str]
+    base_rates: list[HorizonBaseRates] = Field(default_factory=list)
+    feature_catalog: list[ExperienceFeatureRef] = Field(default_factory=list)
+    """可在 ``invalidation_rules`` 中引用的标准特征；正式因子模板也可按 source=factor 引用。"""

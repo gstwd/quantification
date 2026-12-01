@@ -172,6 +172,86 @@ def sentiment_state(score: float) -> tuple[str, str]:
     return "boiling", "沸点"
 
 
+STOCK_ANOMALY_MIN_1D_PCT = 5.0
+STOCK_ANOMALY_MIN_5D_PCT = 15.0
+INDEX_ANOMALY_MIN_1D_PCT = 2.0
+INDEX_ANOMALY_MIN_RELATIVE_PP = 1.5
+INDEX_ANOMALY_MIN_5D_PCT = 5.0
+ANOMALY_CLUSTER_MIN_COUNT = 3
+ANOMALY_CLUSTER_LIMIT = 5
+
+
+def anomaly_score(change_1d_pct: float, change_5d_pct: float, relative_pct: float) -> float:
+    """异动强度：单日与半个五日幅度取大者，加上一半相对超额。"""
+    return max(abs(change_1d_pct), abs(change_5d_pct) / 2) + abs(relative_pct) / 2
+
+
+def is_stock_anomaly(change_1d_pct: float, change_5d_pct: float) -> bool:
+    """个股入选门槛：单日 ≥5% 或五日 ≥15%（按绝对值）。"""
+    return (
+        abs(change_1d_pct) >= STOCK_ANOMALY_MIN_1D_PCT
+        or abs(change_5d_pct) >= STOCK_ANOMALY_MIN_5D_PCT
+    )
+
+
+def is_index_anomaly(change_1d_pct: float, change_5d_pct: float, relative_pct: float) -> bool:
+    """指数入选门槛：单日 ≥2%、相对沪深300 ≥1.5pp 或五日 ≥5%（按绝对值）。"""
+    return (
+        abs(change_1d_pct) >= INDEX_ANOMALY_MIN_1D_PCT
+        or abs(relative_pct) >= INDEX_ANOMALY_MIN_RELATIVE_PP
+        or abs(change_5d_pct) >= INDEX_ANOMALY_MIN_5D_PCT
+    )
+
+
+def cluster_anomalies(items: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """把过门槛的个股异动按行业与主题聚合。
+
+    每只股票计入所属行业与全部主题；只保留只数不少于 ``ANOMALY_CLUSTER_MIN_COUNT`` 的组，
+    按只数、平均单日涨跌幅绝对值降序取前 ``ANOMALY_CLUSTER_LIMIT`` 组。代表个股按异动强度取前 3。
+
+    Args:
+        items: 含 name、industry、themes、change_1d_pct、change_5d_pct、relative_pct 的个股异动。
+
+    Returns:
+        聚集组列表。
+    """
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for item in items:
+        if item.get("industry"):
+            groups.setdefault(("industry", str(item["industry"])), []).append(item)
+        for theme in item.get("themes") or []:
+            groups.setdefault(("theme", str(theme)), []).append(item)
+    result: list[dict[str, Any]] = []
+    for (dimension, name), members in groups.items():
+        if len(members) < ANOMALY_CLUSTER_MIN_COUNT:
+            continue
+        ranked = sorted(
+            members,
+            key=lambda row: anomaly_score(
+                float(row["change_1d_pct"]), float(row["change_5d_pct"]), float(row["relative_pct"])
+            ),
+            reverse=True,
+        )
+        result.append(
+            {
+                "dimension": dimension,
+                "name": name,
+                "count": len(members),
+                "up_count": sum(1 for row in members if float(row["change_1d_pct"]) > 0),
+                "down_count": sum(1 for row in members if float(row["change_1d_pct"]) < 0),
+                "avg_change_1d_pct": round(
+                    sum(float(row["change_1d_pct"]) for row in members) / len(members), 2
+                ),
+                "avg_change_5d_pct": round(
+                    sum(float(row["change_5d_pct"]) for row in members) / len(members), 2
+                ),
+                "sample_names": [str(row["name"]) for row in ranked[:3]],
+            }
+        )
+    result.sort(key=lambda row: (-row["count"], -abs(row["avg_change_1d_pct"]), row["name"]))
+    return result[:ANOMALY_CLUSTER_LIMIT]
+
+
 def classify_anomaly(change_1d_pct: float, change_5d_pct: float, relative_pct: float) -> str:
     """按可解释规则给个股或指数异动命名。
 
@@ -245,3 +325,98 @@ def summarize_anomaly_history(
             )
         )
     return result
+
+
+def summarize_report_trends(
+    trade_dates: list[date],
+    facts_by_date: Mapping[date, Mapping[str, Any]],
+    *,
+    leaderboard_limit: int = 15,
+) -> dict[str, Any]:
+    """把一段交易日内已发布日报的事实块汇总成跨日视图。
+
+    连续上榜按交易日计算，缺少日报的交易日中断连续；观察项兑现只统计带
+    ``watch_review`` 的 v2 事实块。
+
+    Args:
+        trade_dates: 升序交易日窗口。
+        facts_by_date: 交易日 → 已发布日报事实块（缺报日不在其中）。
+        leaderboard_limit: 反复异动榜条数。
+
+    Returns:
+        含 daily、recurring_anomalies、watch_review_counts、cluster_frequency 的字典。
+    """
+    daily: list[dict[str, Any]] = []
+    listed: dict[str, list[date]] = {}
+    latest: dict[str, Mapping[str, Any]] = {}
+    review_counts: dict[str, int] = {}
+    clusters: dict[tuple[str, str], list[int]] = {}
+    for day in trade_dates:
+        facts = facts_by_date.get(day)
+        if facts is None:
+            continue
+        snapshot = facts.get("market_snapshot") or {}
+        breadth = snapshot.get("breadth") or {}
+        daily.append(
+            {
+                "trade_date": day,
+                "sentiment_score": (facts.get("sentiment") or {}).get("score"),
+                "advance_ratio_pct": breadth.get("advance_ratio_pct"),
+                "turnover_billion": snapshot.get("turnover_billion"),
+                "limit_up": breadth.get("limit_up"),
+                "limit_down": breadth.get("limit_down"),
+                "stock_anomalies": len(facts.get("stock_anomalies") or []),
+            }
+        )
+        for item in [*(facts.get("stock_anomalies") or []), *(facts.get("index_anomalies") or [])]:
+            code = str(item.get("code"))
+            listed.setdefault(code, []).append(day)
+            latest[code] = item
+        for item in facts.get("watch_review") or []:
+            status = str(item.get("status"))
+            review_counts[status] = review_counts.get(status, 0) + 1
+        for item in facts.get("anomaly_clusters") or []:
+            key = (str(item.get("dimension")), str(item.get("name")))
+            clusters.setdefault(key, []).append(int(item.get("count") or 0))
+    position = {day: index for index, day in enumerate(trade_dates)}
+    recurring: list[dict[str, Any]] = []
+    for code, days in listed.items():
+        longest = run = 0
+        previous: int | None = None
+        for day in days:
+            index = position[day]
+            run = run + 1 if previous is not None and index == previous + 1 else 1
+            longest = max(longest, run)
+            previous = index
+        item = latest[code]
+        recurring.append(
+            {
+                "code": code,
+                "name": str(item.get("name") or code),
+                "asset_type": str(item.get("asset_type") or "stock"),
+                "appearances": len(days),
+                "longest_streak": longest,
+                "last_seen": days[-1],
+                "last_label": str(item.get("anomaly_label") or ""),
+                "last_change_5d_pct": item.get("change_5d_pct"),
+            }
+        )
+    recurring.sort(key=lambda row: (-row["appearances"], -row["longest_streak"], row["code"]))
+    frequency = [
+        {
+            "dimension": dimension,
+            "name": name,
+            "days": len(counts),
+            "avg_count": round(sum(counts) / len(counts), 1),
+        }
+        for (dimension, name), counts in clusters.items()
+    ]
+    frequency.sort(key=lambda row: (-row["days"], -row["avg_count"], row["name"]))
+    return {
+        "daily": daily,
+        "recurring_anomalies": [row for row in recurring if row["appearances"] >= 2][
+            :leaderboard_limit
+        ],
+        "watch_review_counts": review_counts,
+        "cluster_frequency": frequency[:10],
+    }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -16,11 +16,23 @@ from quant_etf_api.domain.research.market_experience import (
     outcome_value,
 )
 from quant_etf_api.domain.research.market_forecast import (
-    ExperienceAdjustment,
+    BASE_RATE_DEVIATION_LIMIT_PCT,
+    DATA_GRACE_TRADE_DAYS,
     HORIZON_DAYS,
+    LEGACY_RESOLUTION_CALIBER,
+    NEUTRAL_BAND_PCT,
+    RESOLUTION_CALIBER,
+    BaseRateDimension,
+    ExperienceAdjustment,
+    ForecastOutcomeMetrics,
+    ResolutionRule,
+    ScoredOutcome,
     clamp_probability,
+    compute_base_rates,
+    evaluate_resolution_rules,
     resolve_forecast_outcome,
     return_metrics,
+    summarize_scorecard,
     validate_experience_adjustments,
 )
 from quant_etf_api.infra.db.models.market_research import (
@@ -39,9 +51,16 @@ from quant_etf_api.infra.db.repositories.market_research import (
 from quant_etf_api.infra.time import utcnow_aware
 from quant_etf_api.schemas.market_research import (
     ExperienceEvaluation,
+    ExperienceFeatureRef,
     ExperienceRuleV1,
-    ForecastRevision,
+    ForecastInvalidationView,
     ForecastOutcomeView,
+    ForecastResolveResponse,
+    ForecastRevision,
+    ForecastScorecardResponse,
+    ForecastScorecardRow,
+    ForecastWaitingItem,
+    HorizonBaseRates,
     MarketForecastContent,
     MarketForecastContext,
     MarketForecastDetail,
@@ -49,6 +68,7 @@ from quant_etf_api.schemas.market_research import (
     MarketForecastHistoryResponse,
     MarketForecastListResponse,
     MarketForecastSummary,
+    StructuredRule,
 )
 from quant_etf_api.services.market_experience_service import MarketExperienceService
 from quant_etf_api.services.market_feature_service import MarketFeatureService
@@ -97,6 +117,38 @@ _STANDARD_FEATURE_REFS: list[dict[str, Any]] = [
     {"source": "factor", "key": "volatility", "params": {"period": 20}},
     {"source": "factor", "key": "volume_ratio", "params": {"period": 20}},
 ]
+
+_BASE_RATE_START = date(2016, 1, 1)
+_BASE_RATE_REFS: dict[str, dict[str, Any]] = {
+    "trend": {
+        "source": "factor",
+        "key": "trend_regime",
+        "params": {"period": 60, "output": "trend_strength"},
+    },
+    "rsi": {"source": "factor", "key": "rsi", "params": {"period": 14}},
+    "volatility": {"source": "factor", "key": "volatility", "params": {"period": 20}},
+}
+_BASE_RATE_DIMENSIONS: tuple[BaseRateDimension, ...] = (
+    BaseRateDimension(
+        name="trend_strength_60",
+        label="60日趋势",
+        feature_key=MarketFeatureService.feature_key(_BASE_RATE_REFS["trend"]),
+        bucket_labels=("偏弱", "中性", "偏强"),
+    ),
+    BaseRateDimension(
+        name="rsi_14",
+        label="RSI14 ",
+        feature_key=MarketFeatureService.feature_key(_BASE_RATE_REFS["rsi"]),
+        edges=(30.0, 70.0),
+        bucket_labels=("<30", "30–70", ">70"),
+    ),
+    BaseRateDimension(
+        name="volatility_20",
+        label="20日波动",
+        feature_key=MarketFeatureService.feature_key(_BASE_RATE_REFS["volatility"]),
+        bucket_labels=("偏低", "中等", "偏高"),
+    ),
+)
 
 
 class MarketForecastError(ValueError):
@@ -185,9 +237,11 @@ class MarketForecastService:
             for item in details
         ]
         library_hash = self._sha256_json(library_payload)
+        base_rates = self._base_rates(as_of_trade_date)
         feature_payload = {
             "features": features,
             "target_end_dates": {key: value.isoformat() for key, value in future_dates.items()},
+            "base_rates": [item.model_dump(mode="json") for item in base_rates],
         }
         return MarketForecastContext(
             as_of_trade_date=report.report_date,
@@ -205,6 +259,10 @@ class MarketForecastService:
             experience_evaluations=evaluations,
             prior_horizons=prior,
             warnings=list((report.content_json or {}).get("warnings") or []),
+            base_rates=base_rates,
+            feature_catalog=[
+                ExperienceFeatureRef.model_validate(item) for item in _STANDARD_FEATURE_REFS
+            ],
         )
 
     def validate_content(self, content: MarketForecastContent) -> MarketForecastContext:
@@ -252,6 +310,14 @@ class MarketForecastService:
             net = validate_experience_adjustments(adjustments)
             if abs(net - horizon.experience_adjustment_pct) > 0.01:
                 raise MarketForecastError(f"{horizon.label} 经验净调整与经验快照不一致")
+            self._check_base_rate(horizon, context)
+            for rule in horizon.invalidation_rules:
+                for condition in rule.conditions:
+                    problem = MarketFeatureService.validate_feature_ref(
+                        condition.feature.model_dump(mode="json")
+                    )
+                    if problem:
+                        raise MarketForecastError(f"{horizon.label} 推翻条件无法判定：{problem}")
             expected_probability = clamp_probability(horizon.base_probability_pct + net)
             if abs(expected_probability - horizon.direction_probability_pct) > 0.01:
                 raise MarketForecastError(f"{horizon.label} 方向概率与经验调整不一致")
@@ -287,6 +353,84 @@ class MarketForecastService:
             if revision.target_date != horizon.target_end_date:
                 raise MarketForecastError(f"{horizon.label} 判断链目标日期不一致")
         return context
+
+    def _base_rates(self, as_of_trade_date: date) -> list[HorizonBaseRates]:
+        """计算四个核心指数在各周期的历史基率（只用指数与因子特征）。"""
+        result: list[HorizonBaseRates] = []
+        for code in _CORE_INDEX_CODES:
+            dates, rows, closes = self._features.build_feature_series(
+                index_code=code,
+                start_date=_BASE_RATE_START,
+                end_date=as_of_trade_date,
+                feature_refs=list(_BASE_RATE_REFS.values()),
+                include_market_features=False,
+            )
+            if not dates or dates[-1] != as_of_trade_date:
+                continue
+            for horizon_key in HORIZON_DAYS:
+                rates = compute_base_rates(
+                    dates,
+                    closes,
+                    rows,
+                    horizon_key=horizon_key,
+                    current_row=rows[-1],
+                    dimensions=_BASE_RATE_DIMENSIONS,
+                )
+                if rates is None:
+                    continue
+                result.append(
+                    HorizonBaseRates.model_validate(
+                        {
+                            "index_code": code,
+                            "horizon_key": horizon_key,
+                            "neutral_band_pct": NEUTRAL_BAND_PCT[horizon_key],
+                            "sample_start": rates.sample_start,
+                            "sample_end": rates.sample_end,
+                            "unconditional": rates.unconditional.__dict__,
+                            "conditional": [item.__dict__ for item in rates.conditional],
+                        }
+                    )
+                )
+        return result
+
+    @staticmethod
+    def _check_base_rate(horizon: Any, context: MarketForecastContext) -> None:
+        """校验周期引用的历史基率与偏离说明。
+
+        主指数有基率时，``reference_base_rate_pct`` 必须原样等于同方向无条件频率；
+        技术基础概率偏离超过阈值时必须写明理由。
+        """
+        rates = next(
+            (
+                item
+                for item in context.base_rates
+                if item.index_code == horizon.primary_index_code
+                and item.horizon_key == horizon.key
+            ),
+            None,
+        )
+        if rates is None:
+            if horizon.reference_base_rate_pct is not None:
+                raise MarketForecastError(
+                    f"{horizon.label} 的主指数没有历史基率，reference_base_rate_pct 应为空"
+                )
+            return
+        expected = rates.unconditional.rates_pct[horizon.direction]
+        if horizon.reference_base_rate_pct is None or abs(
+            horizon.reference_base_rate_pct - expected
+        ) > 0.01:
+            raise MarketForecastError(
+                f"{horizon.label} 的 reference_base_rate_pct 必须等于 context 中"
+                f" {horizon.primary_index_code} 同方向无条件频率 {expected}"
+            )
+        deviation = abs(horizon.base_probability_pct - expected)
+        if deviation > BASE_RATE_DEVIATION_LIMIT_PCT and not (
+            horizon.base_rate_deviation_note or ""
+        ).strip():
+            raise MarketForecastError(
+                f"{horizon.label} 技术基础概率偏离历史基率 {deviation:.1f}pp，"
+                f"超过 {BASE_RATE_DEVIATION_LIMIT_PCT:.0f}pp，必须填写 base_rate_deviation_note"
+            )
 
     def publish(self, content: MarketForecastContent) -> MarketForecastDetail:
         """校验后发布不可变预测修订。"""
@@ -390,64 +534,61 @@ class MarketForecastService:
             raise MarketForecastError("预测发布后无法读取")
         return detail
 
-    def resolve(self, as_of_trade_date: date) -> list[ForecastOutcomeView]:
-        """结算截至指定交易日已到期的预测周期。"""
-        results: list[ForecastOutcomeView] = []
+    def resolve(self, as_of_trade_date: date) -> ForecastResolveResponse:
+        """按 ``forecast_resolution_v2`` 结算截至指定交易日已到期的预测周期。
+
+        行情必须覆盖周期内每个交易日才结算；缺失时保持待结算，到期超过
+        ``DATA_GRACE_TRADE_DAYS`` 个交易日仍缺失则记为 unscorable。
+        """
+        self._apply_invalidations(as_of_trade_date)
+        resolved: list[ForecastOutcomeView] = []
+        waiting: list[ForecastWaitingItem] = []
         for horizon in self._repo.list_due_horizons(as_of_trade_date):
             content = horizon.content_json or {}
             primary = str(content.get("primary_index_code") or "000300")
-            rows = self._bars.find_by_code_date_range(
-                primary, horizon.target_start_date, horizon.target_end_date
-            )
-            bars = {
-                item.trade_date: float(item.close_price)
-                for item in rows
-                if item.close_price is not None
-            }
-            ordered = sorted(bars)
-            if not ordered or ordered[0] > horizon.target_start_date:
-                metrics = {
-                    "end_return_pct": None,
-                    "max_return_pct": None,
-                    "min_return_pct": None,
-                    "max_drawdown_pct": None,
-                    "relative_return_pct": None,
-                }
-            else:
-                close_values = [bars[item] for item in ordered]
-                metrics = return_metrics(
-                    close_values,
-                    start_index=0,
-                    horizon_days=len(close_values) - 1,
+            expected = [
+                horizon.target_start_date,
+                *self._daily_repo.future_trading_dates(
+                    horizon.target_start_date, HORIZON_DAYS[horizon.horizon_key]
+                ),
+            ]
+            closes = self._closes_on(primary, expected)
+            missing = [day for day, value in zip(expected, closes) if value is None]
+            if missing and not self._grace_expired(horizon.target_end_date, as_of_trade_date):
+                waiting.append(
+                    ForecastWaitingItem(
+                        horizon_id=horizon.horizon_id,
+                        horizon_key=horizon.horizon_key,
+                        target_end_date=horizon.target_end_date,
+                        missing_dates=missing,
+                    )
                 )
-            outcome = resolve_forecast_outcome(
-                direction=horizon.direction,
-                direction_probability_pct=horizon.direction_probability_pct,
-                expected_return_low_pct=content.get("expected_return_low_pct"),
-                expected_return_high_pct=content.get("expected_return_high_pct"),
-                metrics=metrics,
-                invalidated=horizon.status == "invalidated",
+                continue
+            outcome, metrics = self._score_horizon(horizon, content, expected, closes, missing)
+            resolved_at = utcnow_aware()
+            metrics_json = self._outcome_metrics_json(outcome, metrics)
+            self._repo.add_outcome(
+                MarketForecastOutcomeModel(
+                    outcome_id=f"mfo_{uuid4().hex[:12]}",
+                    horizon_id=horizon.horizon_id,
+                    result_status=outcome.result_status,
+                    actual_return_pct=outcome.actual_return_pct,
+                    max_return_pct=outcome.max_return_pct,
+                    min_return_pct=outcome.min_return_pct,
+                    max_drawdown_pct=outcome.max_drawdown_pct,
+                    relative_return_pct=outcome.relative_return_pct,
+                    direction_hit=outcome.direction_hit,
+                    range_hit=outcome.range_hit,
+                    brier_score=outcome.brier_score,
+                    metrics_json=metrics_json,
+                    resolved_at=resolved_at,
+                )
             )
-            row = MarketForecastOutcomeModel(
-                outcome_id=f"mfo_{uuid4().hex[:12]}",
-                horizon_id=horizon.horizon_id,
-                result_status=outcome.result_status,
-                actual_return_pct=outcome.actual_return_pct,
-                max_return_pct=outcome.max_return_pct,
-                min_return_pct=outcome.min_return_pct,
-                max_drawdown_pct=outcome.max_drawdown_pct,
-                relative_return_pct=outcome.relative_return_pct,
-                direction_hit=outcome.direction_hit,
-                range_hit=outcome.range_hit,
-                brier_score=outcome.brier_score,
-                metrics_json={key: value for key, value in metrics.items()},
-            )
-            self._repo.add_outcome(row)
             horizon.status = outcome.result_status
             self._resolve_experience_cases(horizon)
             self._db.flush()
-            results.append(
-                ForecastOutcomeView(
+            resolved.append(
+                self._outcome_view(
                     horizon_id=horizon.horizon_id,
                     horizon_key=horizon.horizon_key,
                     result_status=outcome.result_status,
@@ -459,11 +600,224 @@ class MarketForecastService:
                     direction_hit=outcome.direction_hit,
                     range_hit=outcome.range_hit,
                     brier_score=outcome.brier_score,
-                    resolved_at=utcnow_aware(),
+                    resolved_at=resolved_at,
+                    metrics_json=metrics_json,
                 )
             )
         self._repo.commit()
-        return results
+        return ForecastResolveResponse(resolved=resolved, waiting=waiting)
+
+    def _apply_invalidations(self, as_of_trade_date: date) -> None:
+        """逐日判定未结束周期的结构化推翻条件，首次成立即把周期标为推翻。
+
+        判定区间为基准日次日至 ``min(as_of, 截止日)``；多条条件组取最早成立的一条。
+        全市场特征只在有条件引用时整段计算一次，供全部周期共用。
+        """
+        horizons = [
+            item
+            for item in self._repo.list_open_horizons(as_of_trade_date)
+            if (item.content_json or {}).get("invalidation_rules")
+        ]
+        if not horizons:
+            return
+        parsed = {
+            item.horizon_id: [
+                StructuredRule.model_validate(rule)
+                for rule in item.content_json["invalidation_rules"]
+            ]
+            for item in horizons
+        }
+        market_rows = None
+        if any(
+            condition.feature.source == "market"
+            for rules in parsed.values()
+            for rule in rules
+            for condition in rule.conditions
+        ):
+            earliest = min(item.target_start_date for item in horizons)
+            market_rows = self._features.load_market_rows(
+                earliest - timedelta(days=450), as_of_trade_date
+            )
+        for horizon in horizons:
+            window_end = min(as_of_trade_date, horizon.target_end_date)
+            first: tuple[date, int, dict[str, float | None]] | None = None
+            for index, rule in enumerate(parsed[horizon.horizon_id]):
+                days = self._features.evaluate_rule_days(
+                    rule,
+                    horizon.target_start_date + timedelta(days=1),
+                    window_end,
+                    market_rows=market_rows,
+                )
+                hit = next((day for day in days if day.matched), None)
+                if hit is not None and (first is None or hit.trade_date < first[0]):
+                    first = (hit.trade_date, index, hit.values)
+            if first is None:
+                continue
+            horizon.status = "invalidated"
+            horizon.invalidated_on = first[0]
+            horizon.invalidation_json = {"rule_index": first[1], "values": first[2]}
+        self._db.flush()
+
+    def scorecard(self, horizon_key: str | None = None) -> ForecastScorecardResponse:
+        """按周期 × 结算口径汇总已发布预测的成绩。"""
+        rows = [
+            ScoredOutcome(
+                horizon_key=horizon.horizon_key,
+                caliber=str(
+                    (outcome.metrics_json or {}).get("resolution_caliber")
+                    or LEGACY_RESOLUTION_CALIBER
+                ),
+                result_status=outcome.result_status,
+                direction_hit=outcome.direction_hit,
+                rules_hit=(outcome.metrics_json or {}).get("rules_hit"),
+                direction_probability_pct=horizon.direction_probability_pct,
+                brier_score=outcome.brier_score,
+                base_brier_score=(outcome.metrics_json or {}).get("base_brier_score"),
+                multiclass_brier_score=(outcome.metrics_json or {}).get(
+                    "multiclass_brier_score"
+                ),
+                climatology_brier_score=(outcome.metrics_json or {}).get(
+                    "climatology_brier_score"
+                ),
+            )
+            for outcome, horizon in self._repo.list_scored_outcomes(horizon_key)
+        ]
+        return ForecastScorecardResponse(
+            rows=[ForecastScorecardRow.model_validate(item) for item in summarize_scorecard(rows)],
+            neutral_band_pct=dict(NEUTRAL_BAND_PCT),
+            current_caliber=RESOLUTION_CALIBER,
+        )
+
+    def _closes_on(self, index_code: str, dates: list[date]) -> list[float | None]:
+        """按给定交易日读取收盘价，缺失位置为 None。"""
+        if not dates:
+            return []
+        rows = self._bars.find_by_code_date_range(index_code, dates[0], dates[-1])
+        bars = {
+            item.trade_date: float(item.close_price)
+            for item in rows
+            if item.close_price is not None
+        }
+        return [bars.get(day) for day in dates]
+
+    def _grace_expired(self, target_end_date: date, as_of_trade_date: date) -> bool:
+        """到期后是否已超过等待行情的宽限交易日数。"""
+        after = self._daily_repo.future_trading_dates(target_end_date, DATA_GRACE_TRADE_DAYS)
+        return len(after) == DATA_GRACE_TRADE_DAYS and after[-1] <= as_of_trade_date
+
+    def _score_horizon(
+        self,
+        horizon: MarketForecastHorizonModel,
+        content: dict[str, Any],
+        expected: list[date],
+        closes: list[float | None],
+        missing: list[date],
+    ) -> tuple[ForecastOutcomeMetrics, dict[str, float | None]]:
+        """计算单个周期的收益指标、规则判定与分数。"""
+        empty: dict[str, float | None] = {
+            "end_return_pct": None,
+            "max_return_pct": None,
+            "min_return_pct": None,
+            "max_drawdown_pct": None,
+            "relative_return_pct": None,
+        }
+        metrics = (
+            dict(empty)
+            if missing
+            else return_metrics(
+                [float(item) for item in closes if item is not None],
+                start_index=0,
+                horizon_days=len(expected) - 1,
+            )
+        )
+        rules = [
+            ResolutionRule(
+                metric=str(item["metric"]),
+                operator=item["operator"],
+                threshold=float(item["threshold"]),
+                benchmark_index_code=item.get("benchmark_index_code"),
+            )
+            for item in content.get("resolution_rules") or []
+        ]
+        default_benchmark = content.get("benchmark_index_code")
+        benchmark_codes = {
+            rule.benchmark_index_code or default_benchmark
+            for rule in rules
+            if rule.metric == "relative_return_pct"
+        }
+        if default_benchmark:
+            benchmark_codes.add(default_benchmark)
+        relative_by_benchmark: dict[str, float | None] = {}
+        end_return = metrics.get("end_return_pct")
+        for code in sorted(item for item in benchmark_codes if item):
+            bench = self._closes_on(code, expected)
+            if end_return is None or any(item is None for item in bench) or not bench[0]:
+                relative_by_benchmark[code] = None
+                continue
+            bench_return = (float(bench[-1]) / float(bench[0]) - 1.0) * 100.0  # type: ignore[arg-type]
+            relative_by_benchmark[code] = round(end_return - bench_return, 4)
+        if default_benchmark:
+            metrics["relative_return_pct"] = relative_by_benchmark.get(default_benchmark)
+        outcome = resolve_forecast_outcome(
+            horizon_key=horizon.horizon_key,
+            direction=horizon.direction,
+            direction_probability_pct=horizon.direction_probability_pct,
+            base_probability_pct=horizon.base_probability_pct,
+            expected_return_low_pct=content.get("expected_return_low_pct"),
+            expected_return_high_pct=content.get("expected_return_high_pct"),
+            metrics=metrics,
+            rule_results=evaluate_resolution_rules(
+                rules, metrics, relative_by_benchmark, default_benchmark
+            ),
+            scenarios=[
+                (str(item.get("direction")), float(item.get("probability_pct") or 0))
+                for item in content.get("scenarios") or []
+            ],
+            reference_probability_pct=content.get("reference_base_rate_pct"),
+            invalidated=horizon.status == "invalidated",
+        )
+        return outcome, metrics
+
+    @staticmethod
+    def _outcome_metrics_json(
+        outcome: ForecastOutcomeMetrics, metrics: dict[str, float | None]
+    ) -> dict[str, Any]:
+        """组装写入 ``metrics_json`` 的 v2 结算扩展字段。"""
+        return {
+            **metrics,
+            "resolution_caliber": RESOLUTION_CALIBER,
+            "realized_direction": outcome.realized_direction,
+            "rules_hit": outcome.rules_hit,
+            "rule_results": [
+                {
+                    "metric": item.metric,
+                    "operator": item.operator,
+                    "threshold": item.threshold,
+                    "benchmark_index_code": item.benchmark_index_code,
+                    "value": item.value,
+                    "passed": item.passed,
+                }
+                for item in outcome.rule_results
+            ],
+            "base_brier_score": outcome.base_brier_score,
+            "multiclass_brier_score": outcome.multiclass_brier_score,
+            "climatology_brier_score": outcome.climatology_brier_score,
+        }
+
+    @staticmethod
+    def _outcome_view(*, metrics_json: dict[str, Any], **fields: Any) -> ForecastOutcomeView:
+        """结算行转响应；存量结算按 v1 口径缺省扩展字段。"""
+        extra = metrics_json or {}
+        return ForecastOutcomeView(
+            **fields,
+            caliber=str(extra.get("resolution_caliber") or LEGACY_RESOLUTION_CALIBER),
+            realized_direction=extra.get("realized_direction"),
+            rules_hit=extra.get("rules_hit"),
+            rule_results=extra.get("rule_results") or [],
+            base_brier_score=extra.get("base_brier_score"),
+            multiclass_brier_score=extra.get("multiclass_brier_score"),
+            climatology_brier_score=extra.get("climatology_brier_score"),
+        )
 
     def list_forecasts(self, limit: int = 30) -> MarketForecastListResponse:
         """返回预测列表摘要。"""
@@ -482,7 +836,8 @@ class MarketForecastService:
             return None
         content = MarketForecastContent.model_validate(row.content_json)
         outcomes = [
-            ForecastOutcomeView(
+            self._outcome_view(
+                metrics_json=item.metrics_json,
                 horizon_id=item.horizon_id,
                 horizon_key=self._horizon_key(item.horizon_id),
                 result_status=item.result_status,
@@ -500,11 +855,22 @@ class MarketForecastService:
         ]
         revisions = self._full_revision_chain(row)
         content = content.model_copy(update={"revisions": revisions})
+        invalidations = [
+            ForecastInvalidationView(
+                horizon_key=item.horizon_key,
+                invalidated_on=item.invalidated_on,
+                rule_index=int((item.invalidation_json or {}).get("rule_index", 0)),
+                values=(item.invalidation_json or {}).get("values") or {},
+            )
+            for item in self._repo.list_horizons(row.forecast_id)
+            if item.invalidated_on is not None
+        ]
         return MarketForecastDetail(
             **self._to_summary(row).model_dump(),
             content=content,
             revisions=revisions,
             outcomes=outcomes,
+            invalidations=invalidations,
         )
 
     def history(

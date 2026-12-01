@@ -37,10 +37,15 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Mark
 
 - 起止日期、主指数和可选基准指数
 - 方向、技术基础概率、经验净调整、最终方向概率
+- `reference_base_rate_pct`：context `base_rates` 中主指数同周期同方向的无条件频率，原样照抄；
+  主指数没有基率时为 null
+- `base_rate_deviation_note`：技术基础概率偏离基率超过 15pp 时必填
 - 3–5 个互斥情景，概率合计100%
 - 当前技术指标及其来源
 - 全部未退休经验卡的快照
-- 至少一个推翻条件
+- 至少一个推翻条件（文字），可选 `invalidation_rules`：结构化条件组
+  `{index_code, logic: all|any, conditions: [{feature: {source, key, params}, operator, threshold}]}`，
+  特征必须能被解析（`feature_catalog` 中的标准特征或正式因子模板），否则校验失败
 - 至少一个确定性结算规则
 - `revision_action / chain_id / previous_horizon_id`
 
@@ -86,3 +91,14 @@ triggered = true
 - “长期估值不贵”只能作为长期条件，不能直接推导次日反弹。
 - 使用经验卡时说明它改变的是哪个周期、哪个情景及多少百分点。
 - 判断链的推翻节点保留原判断，不删除、不重写历史。
+
+## 结算口径 `forecast_resolution_v2`
+
+- 行情必须覆盖周期内每个交易日才结算；缺失时保持待结算，到期超过 10 个交易日仍缺失记 unscorable。
+- 实际方向按周期中性带判定：次日 ±0.4%、一周 ±1%、一月 ±2%、一年 ±8%（沪深300 2016 年以来约 35% / 34% / 34% / 23% 的样本落在中性带内）。
+- 方向命中且 `resolution_rules` 全部成立记 hit，只中其一记 partial，都不中记 miss。
+- `invalidation_rules` 在到期前成立的周期记 invalidated，但方向、规则与分数照常计算。
+- 分数：最终概率 Brier、基础概率 Brier（两者之差即经验增益）、情景三分类 Brier、
+  以历史基率为预测的 Brier（基线）。
+- 存量结算没有 `resolution_caliber`，按 `forecast_resolution_v1`（中性带一律 ±1%，只看方向）解释，
+  成绩单按口径分开统计。

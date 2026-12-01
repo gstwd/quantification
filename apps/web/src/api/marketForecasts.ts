@@ -2,6 +2,8 @@ import axios from 'axios'
 
 import { apiClient } from './client'
 import type {
+  ForecastHorizonKey,
+  ForecastScorecardResponse,
   PersonalMarketForecastDetail,
   PersonalMarketForecastListResponse,
 } from '../types/api'
@@ -46,4 +48,19 @@ export async function fetchOptionalMarketForecast(
     if (axios.isAxiosError(error) && error.response?.status === 404) return null
     throw error
   }
+}
+
+/**
+ * 获取个人预测成绩单（按周期与结算口径汇总）。
+ *
+ * @param horizon - 可选，只看某个周期
+ * @returns 成绩单
+ */
+export async function fetchForecastScorecard(
+  horizon?: ForecastHorizonKey,
+): Promise<ForecastScorecardResponse> {
+  const { data } = await apiClient.get<ForecastScorecardResponse>('/market-forecasts/scorecard', {
+    params: horizon ? { horizon } : undefined,
+  })
+  return data
 }

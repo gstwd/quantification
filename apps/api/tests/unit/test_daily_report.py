@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -168,6 +168,7 @@ class TestDailyReportSchema:
         paths = app.openapi()["paths"]
         assert set(paths["/api/daily-reports"]) == {"get"}
         assert set(paths["/api/daily-reports/{report_date}"]) == {"get"}
+        assert set(paths["/api/daily-reports/trends"]) == {"get"}
 
 
 class TestDailyReportCalculations:
@@ -312,7 +313,7 @@ class TestAnomalyHistory:
         service = DailyReportService(MagicMock())
         service._repo = MagicMock()
         service._repo.trading_dates.return_value = days
-        service._repo.published_stock_anomaly_codes.return_value = {
+        service._repo.published_anomaly_codes.return_value = {
             days[0]: {"000001"},
             days[1]: {"000001", "000002"},
             content.report_date: {"999999"},
@@ -343,3 +344,167 @@ class TestAnomalyHistory:
         assert by_code["000002"].consecutive_days == 2
         assert by_code["000001"].covered_reports == 3
         assert by_code["000001"].window_trade_days == 3
+
+
+def _rule(key: str, operator: str, threshold: float) -> dict[str, Any]:
+    """构造单条件的结构化规则。"""
+    return {
+        "conditions": [
+            {
+                "feature": {"source": "market", "key": key},
+                "operator": operator,
+                "threshold": threshold,
+            }
+        ]
+    }
+
+
+class TestWatchReview:
+    """观察项结构化条件与次日回顾。"""
+
+    def test_v1_content_without_new_fields_still_validates(self) -> None:
+        """存量 v1 日报没有 watch_review 与结构化条件，仍能通过校验。"""
+        content = DailyReportContent.model_validate(_content_payload())
+        assert content.schema_version == "daily_report_v1"
+        assert content.watch_review == []
+        assert content.watch_items[0].confirm_rule is None
+
+    def test_review_judges_previous_report_rules(self) -> None:
+        """上一份日报的结构化观察项按报告日特征判定，无规则的记 manual。"""
+        from quant_etf_api.services.market_feature_service import RuleDay
+
+        previous_payload = _content_payload()
+        previous_payload["watch_items"] = [
+            {
+                **previous_payload["watch_items"][0],
+                "confirm_rule": _rule("advance_ratio_pct", "gt", 55),
+                "invalidate_rule": _rule("advance_ratio_pct", "lt", 45),
+            },
+            {**previous_payload["watch_items"][0], "key": "text-only", "label": "纯文本"},
+        ]
+        previous = MagicMock()
+        previous.content_json = previous_payload
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.latest_published.return_value = previous
+        service._repo.moneyflow_daily.return_value = []
+        service._repo.market_indicators_range.return_value = {}
+        report_date = date(2026, 11, 30)
+
+        def evaluate(rule: Any, start: date, end: date, market_rows: Any = None) -> list[Any]:
+            threshold = rule.conditions[0].threshold
+            matched = threshold == 55
+            return [RuleDay(report_date, matched, {"market.advance_ratio_pct": 60.0})]
+
+        with patch(
+            "quant_etf_api.services.daily_report_service.MarketFeatureService.evaluate_rule_days",
+            side_effect=evaluate,
+            autospec=False,
+        ), patch(
+            "quant_etf_api.services.daily_report_service.MarketFeatureService.market_feature_rows",
+            return_value={},
+        ):
+            review = service._watch_review(
+                report_date, [date(2026, 11, 27), report_date], [], {}, {}
+            )
+        assert review[0]["status"] == "confirmed"
+        assert review[0]["confirm_matched"] is True
+        assert review[0]["invalidate_matched"] is False
+        assert review[0]["source_report_date"] == "2026-11-27"
+        assert review[1]["status"] == "manual"
+
+    def test_no_previous_report_yields_empty_review(self) -> None:
+        """上一交易日没有已发布日报时不生成回顾。"""
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.latest_published.return_value = None
+        assert service._watch_review(
+            date(2026, 11, 30), [date(2026, 11, 27), date(2026, 11, 30)], [], {}, {}
+        ) == []
+
+
+class TestAnomalyRadarV2:
+    """异动门槛与行业 / 主题聚集。"""
+
+    def test_thresholds(self) -> None:
+        """个股与指数门槛按绝对值判断，平静行情可以没有异动。"""
+        from quant_etf_api.domain.research.daily_report import (
+            is_index_anomaly,
+            is_stock_anomaly,
+        )
+
+        assert is_stock_anomaly(-5.0, 1.0)
+        assert is_stock_anomaly(1.0, 15.0)
+        assert not is_stock_anomaly(4.9, 14.9)
+        assert is_index_anomaly(0.5, 1.0, -1.6)
+        assert not is_index_anomaly(1.9, 4.9, 1.4)
+
+    def test_clusters_keep_groups_with_three_or_more(self) -> None:
+        """行业与主题分别聚合，只保留只数不少于 3 的组。"""
+        from quant_etf_api.domain.research.daily_report import cluster_anomalies
+
+        def stock(name: str, industry: str | None, themes: list[str], c1: float) -> dict[str, Any]:
+            return {
+                "name": name,
+                "industry": industry,
+                "themes": themes,
+                "change_1d_pct": c1,
+                "change_5d_pct": c1 * 2,
+                "relative_pct": c1 - 1,
+            }
+
+        items = [
+            stock("A", "电子", ["AI"], 9.0),
+            stock("B", "电子", ["AI"], 6.0),
+            stock("C", "电子", [], -5.0),
+            stock("D", "机械", ["AI"], 7.0),
+            stock("E", "机械", [], 5.0),
+        ]
+        clusters = cluster_anomalies(items)
+        assert [(item["dimension"], item["name"], item["count"]) for item in clusters] == [
+            ("theme", "AI", 3),
+            ("industry", "电子", 3),
+        ]
+        electronics = clusters[1]
+        assert electronics["up_count"] == 2
+        assert electronics["down_count"] == 1
+        assert electronics["sample_names"] == ["A", "B", "C"]
+        assert cluster_anomalies([]) == []
+
+
+class TestReportTrends:
+    """跨日视图汇总。"""
+
+    def test_streak_breaks_on_missing_report_and_counts_reviews(self) -> None:
+        """缺报日中断最长连续；观察项回顾按状态计数；只出现一次的不进榜。"""
+        from quant_etf_api.domain.research.daily_report import summarize_report_trends
+
+        days = [date(2026, 11, d) for d in (23, 24, 25, 26, 27)]
+
+        def facts(codes: list[str], reviews: list[str] | None = None) -> dict[str, Any]:
+            return {
+                "sentiment": {"score": 50.0},
+                "market_snapshot": {"turnover_billion": 1.0, "breadth": {"advance_ratio_pct": 50.0}},
+                "stock_anomalies": [
+                    {"code": code, "name": code, "asset_type": "stock", "anomaly_label": "x"}
+                    for code in codes
+                ],
+                "index_anomalies": [],
+                "watch_review": [{"status": status} for status in reviews or []],
+            }
+
+        result = summarize_report_trends(
+            days,
+            {
+                days[0]: facts(["A", "B"]),
+                days[1]: facts(["A"], ["confirmed"]),
+                days[3]: facts(["A"], ["pending", "confirmed"]),
+                days[4]: facts(["A", "C"]),
+            },
+        )
+        board = {row["code"]: row for row in result["recurring_anomalies"]}
+        assert board["A"]["appearances"] == 4
+        assert board["A"]["longest_streak"] == 2
+        assert "B" not in board and "C" not in board
+        assert result["watch_review_counts"] == {"confirmed": 2, "pending": 1}
+        assert len(result["daily"]) == 4

@@ -1025,6 +1025,11 @@ def _build_personal_forecast_group(subparsers: argparse._SubParsersAction) -> No
     p = sub.add_parser("resolve", help="确定性结算已到期预测")
     p.add_argument("--date", type=date.fromisoformat, required=True)
 
+    p = sub.add_parser("scorecard", help="只读查看预测成绩单（按周期与结算口径汇总）")
+    p.add_argument(
+        "--horizon", choices=["next_day", "next_week", "next_month", "next_year"]
+    )
+
     p = sub.add_parser("validate", help="校验预测内容与当前上下文")
     p.add_argument("--file", required=True)
 
@@ -3027,15 +3032,10 @@ def _run_personal_forecast(args: argparse.Namespace) -> None:
             _write_json_output(result.model_dump(mode="json"), args.output)
             return
         if args.subcommand == "resolve":
-            _emit(
-                {
-                    "items": [
-                        item.model_dump(mode="json")
-                        for item in service.resolve(args.date)
-                    ]
-                },
-                True,
-            )
+            _emit(service.resolve(args.date).model_dump(mode="json"), True)
+            return
+        if args.subcommand == "scorecard":
+            _emit(service.scorecard(args.horizon).model_dump(mode="json"), True)
             return
         if args.subcommand == "validate":
             content = MarketForecastContent.model_validate(_read_json_file(args.file))

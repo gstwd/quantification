@@ -5,9 +5,9 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 
@@ -15,11 +15,58 @@ from quant_etf_api.domain.research.daily_report import (
     build_sentiment_observations,
     calculate_sentiment,
 )
+from quant_etf_api.domain.research.market_experience import (
+    ExperienceCondition,
+    match_conditions,
+)
 from quant_etf_api.factors.catalog import get_factor_template_registry
 from quant_etf_api.factors.compute import FactorComputeService
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.index_valuation import IndexValuationRepository
+
+
+if TYPE_CHECKING:
+    from quant_etf_api.schemas.market_research import StructuredRule
+
+MARKET_FEATURE_KEYS: frozenset[str] = frozenset(
+    {
+        "sentiment_score",
+        "advance_ratio_pct",
+        "median_change_pct",
+        "turnover_billion",
+        "turnover_vs_20d_pct",
+        "limit_up",
+        "limit_down",
+        "main_net_inflow_billion",
+        "option_pcr",
+        "if_basis",
+    }
+)
+"""``source=market`` 可引用的特征键，与 ``load_market_rows`` 输出一致。"""
+
+INDEX_FEATURE_KEYS: frozenset[str] = frozenset(
+    {
+        "close",
+        "return_1d",
+        "return_5d",
+        "return_20d",
+        "return_60d",
+        "volume_ratio_20d",
+        "valuation_percentile",
+        "rolling_low_distance_252d",
+    }
+)
+"""``source=index`` 可引用的特征键，与 ``_index_features`` 输出一致。"""
+
+
+@dataclass(frozen=True)
+class RuleDay:
+    """结构化条件组在单个交易日的判定结果。"""
+
+    trade_date: date
+    matched: bool
+    values: dict[str, float | None]
 
 
 class MarketFeatureService:
@@ -40,6 +87,7 @@ class MarketFeatureService:
         start_date: date,
         end_date: date,
         feature_refs: list[dict[str, Any]],
+        include_market_features: bool = True,
     ) -> tuple[list[date], list[dict[str, float | None]], list[float]]:
         """构建经验规则所需的有序特征序列。
 
@@ -48,6 +96,8 @@ class MarketFeatureService:
             start_date: 目标开始日期（含）。
             end_date: 目标结束日期（含）。
             feature_refs: 条件使用的特征引用，每项包含 source/key/params。
+            include_market_features: 是否计算全市场特征。全市场情绪与广度需要逐日聚合全部个股，
+                十年区间耗时以分钟计；只用指数与因子特征时传 False。
 
         Returns:
             (交易日, 特征行, 指数收盘价)。特征行长度与交易日一致。
@@ -69,7 +119,9 @@ class MarketFeatureService:
         close_dates = [
             item for item in dates if item in bars and bars[item].close_price is not None
         ]
-        market = self._market_features(warmup_start, end_date)
+        market = (
+            self.load_market_rows(warmup_start, end_date) if include_market_features else {}
+        )
         factor_values = self._factor_values(index_code, target_dates, feature_refs)
         valuations = self._valuation_repo.find_range(warmup_start, end_date, [index_code])
 
@@ -95,6 +147,79 @@ class MarketFeatureService:
         row_by_date = dict(zip(target_dates, rows))
         rows = [row_by_date[item] for item in target_dates_with_close]
         return target_dates_with_close, rows, target_closes
+
+    @staticmethod
+    def validate_feature_ref(ref: dict[str, Any]) -> str | None:
+        """检查特征引用能否被解析。
+
+        Args:
+            ref: 包含 source/key/params 的特征引用。
+
+        Returns:
+            不可解析时的原因；可解析时为 None。
+        """
+        source = str(ref.get("source"))
+        key = str(ref.get("key"))
+        if source == "market":
+            return None if key in MARKET_FEATURE_KEYS else f"未知全市场特征：{key}"
+        if source == "index":
+            return None if key in INDEX_FEATURE_KEYS else f"未知指数特征：{key}"
+        if source == "factor":
+            try:
+                get_factor_template_registry().resolve_params(key, dict(ref.get("params") or {}))
+            except Exception as exc:  # noqa: BLE001 - 注册表对未知模板与非法参数抛出多种异常
+                return f"因子 {key} 无法解析：{exc}"
+            return None
+        return f"未知特征来源：{source}"
+
+    def evaluate_rule_days(
+        self,
+        rule: StructuredRule,
+        start_date: date,
+        end_date: date,
+        market_rows: dict[date, dict[str, float | None]] | None = None,
+    ) -> list[RuleDay]:
+        """逐交易日判定结构化条件组。
+
+        只有条件引用全市场特征、且调用方没有传入 ``market_rows`` 时，才查询全市场特征
+        （逐日聚合全部个股，耗时较长）。
+
+        Args:
+            rule: 条件组。
+            start_date: 起始交易日（含）。
+            end_date: 截止交易日（含）。
+            market_rows: 调用方已算好的全市场特征行（见 ``market_feature_rows``）。
+
+        Returns:
+            按日期升序的每日判定结果；指数在区间内没有行情时为空。
+        """
+        refs = [item.feature.model_dump(mode="json") for item in rule.conditions]
+        conditions = [
+            ExperienceCondition(
+                feature=self.feature_key(ref),
+                operator=item.operator,
+                threshold=item.threshold,
+            )
+            for ref, item in zip(refs, rule.conditions)
+        ]
+        needs_market = any(ref["source"] == "market" for ref in refs)
+        dates, rows, _closes = self.build_feature_series(
+            index_code=rule.index_code,
+            start_date=start_date,
+            end_date=end_date,
+            feature_refs=refs,
+            include_market_features=needs_market and market_rows is None,
+        )
+        if market_rows is not None:
+            rows = [{**market_rows.get(day, {}), **row} for day, row in zip(dates, rows)]
+        return [
+            RuleDay(
+                trade_date=day,
+                matched=match_conditions(conditions, rule.logic, row),
+                values={item.feature: row.get(item.feature) for item in conditions},
+            )
+            for day, row in zip(dates, rows)
+        ]
 
     @staticmethod
     def feature_key(ref: dict[str, Any]) -> str:
@@ -138,18 +263,45 @@ class MarketFeatureService:
                 result[code] = rows[-1]
         return result
 
-    def _market_features(
+    def load_market_rows(
         self, start_date: date, end_date: date
     ) -> dict[date, dict[str, float | None]]:
         """构建全市场情绪、广度和资金特征。"""
-        stats = self._daily_repo.stock_market_daily(start_date, end_date)
-        limit_map = self._daily_repo.limit_daily(start_date, end_date)
-        pcr_map = self._daily_repo.pcr_daily(start_date, end_date)
         flows = {
             row["trade_date"]: float(row["main_net_billion"] or 0)
             for row in self._daily_repo.moneyflow_daily(start_date, end_date)
         }
-        indicators = self._daily_repo.market_indicators_range(start_date, end_date)
+        return self.market_feature_rows(
+            self._daily_repo.stock_market_daily(start_date, end_date),
+            self._daily_repo.limit_daily(start_date, end_date),
+            self._daily_repo.pcr_daily(start_date, end_date),
+            flows,
+            self._daily_repo.market_indicators_range(start_date, end_date),
+        )
+
+    @classmethod
+    def market_feature_rows(
+        cls,
+        stats: list[dict[str, Any]],
+        limit_map: dict[date, tuple[int, int]],
+        pcr_map: dict[date, float],
+        flows: dict[date, float],
+        indicators: dict[date, dict[str, dict[str, Any]]],
+    ) -> dict[date, dict[str, float | None]]:
+        """由已加载的全市场日度数据计算全市场特征行。
+
+        日报快照已为同一区间加载了广度、涨跌停与 PCR，可直接传入，避免重复执行耗时的全市场聚合。
+
+        Args:
+            stats: ``stock_market_daily`` 输出（按日期升序）。
+            limit_map: 交易日 → (涨停数, 跌停数)。
+            pcr_map: 交易日 → 期权 PCR。
+            flows: 交易日 → 主力净流入（亿元）。
+            indicators: ``market_indicators_range`` 输出。
+
+        Returns:
+            交易日 → 全市场特征。
+        """
         observations = build_sentiment_observations(stats, limit_map, pcr_map)
         observation_dates = {item.trade_date for item in observations}
         observation_date_values = [item.trade_date for item in observations]
@@ -178,7 +330,7 @@ class MarketFeatureService:
                     None if main_net is None else round(float(main_net), 4)
                 ),
                 "market.option_pcr": pcr_map.get(day),
-                "market.if_basis": self._indicator_value(indicators, day, "fut_if_basis"),
+                "market.if_basis": cls._indicator_value(indicators, day, "fut_if_basis"),
                 "market.sentiment_score": (
                     calculate_sentiment(
                         observations[: bisect.bisect_right(observation_date_values, day)],

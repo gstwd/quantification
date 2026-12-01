@@ -249,6 +249,12 @@ class MarketForecastHorizonModel(Base):
         String(24), nullable=False, comment="pending / resolved / invalidated / unscorable"
     )
     content_json: Mapped[dict] = mapped_column(JSONB, nullable=False, comment="周期完整内容")
+    invalidated_on: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="结构化推翻条件首次触发的交易日"
+    )
+    invalidation_json: Mapped[dict | None] = mapped_column(
+        JSONB, nullable=True, comment="推翻触发的规则序号与特征值"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow_aware, nullable=False, comment="创建时间（UTC）"
     )

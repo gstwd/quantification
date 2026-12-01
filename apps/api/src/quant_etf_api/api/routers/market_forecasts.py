@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.api.deps import get_db
 from quant_etf_api.schemas.market_research import (
+    ForecastScorecardResponse,
     MarketForecastDetail,
     MarketForecastHistoryResponse,
     MarketForecastListResponse,
@@ -28,6 +29,15 @@ def list_market_forecasts(
 ) -> MarketForecastListResponse:
     """返回个人市场预测列表。"""
     return MarketForecastService(db).list_forecasts(limit)
+
+
+@router.get("/market-forecasts/scorecard", response_model=ForecastScorecardResponse)
+def get_market_forecast_scorecard(
+    horizon: str | None = Query(default=None, pattern="^(next_day|next_week|next_month|next_year)$"),
+    db: Session = Depends(get_db),
+) -> ForecastScorecardResponse:
+    """返回按周期与结算口径汇总的个人预测成绩单。"""
+    return MarketForecastService(db).scorecard(horizon)
 
 
 @router.get(

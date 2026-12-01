@@ -1,5 +1,9 @@
 import { apiClient } from './client'
-import type { DailyReportDetail, DailyReportListResponse } from '../types/api'
+import type {
+  DailyReportDetail,
+  DailyReportListResponse,
+  DailyReportTrendsResponse,
+} from '../types/api'
 
 /**
  * 获取已发布日报摘要列表。
@@ -27,6 +31,23 @@ export async function fetchDailyReport(
 ): Promise<DailyReportDetail> {
   const { data } = await apiClient.get<DailyReportDetail>(`/daily-reports/${reportDate}`, {
     params: revision == null ? undefined : { revision },
+  })
+  return data
+}
+
+/**
+ * 获取只读跨日视图（汇总已发布日报事实块）。
+ *
+ * @param end - 截止交易日 YYYY-MM-DD；缺省为最新已发布日报日
+ * @param days - 回看交易日数
+ * @returns 跨日视图
+ */
+export async function fetchDailyReportTrends(
+  end?: string,
+  days = 60,
+): Promise<DailyReportTrendsResponse> {
+  const { data } = await apiClient.get<DailyReportTrendsResponse>('/daily-reports/trends', {
+    params: { days, ...(end ? { end } : {}) },
   })
   return data
 }

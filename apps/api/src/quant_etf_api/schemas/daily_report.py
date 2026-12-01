@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from quant_etf_api.schemas.market_research import StructuredRule
 from quant_etf_api.schemas.types import UtcDatetime
 
 
@@ -53,7 +54,8 @@ class DailyReportMarketSnapshot(_StrictModel):
     indices: list[DailyReportIndexSnapshot]
     turnover_billion: float = Field(ge=0)
     turnover_vs_20d_pct: float
-    main_net_inflow_billion: float
+    main_net_inflow_billion: float | None
+    """主力净流入；报告日缺少资金流向数据时为空，并在 warnings 中说明。"""
     breadth: DailyReportMarketBreadth
 
 
@@ -123,6 +125,19 @@ class DailyReportAnomaly(_StrictModel):
     analysis: str
 
 
+class DailyReportAnomalyCluster(_StrictModel):
+    """过门槛个股异动按行业或主题的聚集。"""
+
+    dimension: Literal["industry", "theme"]
+    name: str
+    count: int = Field(ge=1)
+    up_count: int = Field(ge=0)
+    down_count: int = Field(ge=0)
+    avg_change_1d_pct: float
+    avg_change_5d_pct: float
+    sample_names: list[str]
+
+
 class DailyReportIndustryMove(_StrictModel):
     """行业或主题的涨跌快照。"""
 
@@ -169,6 +184,22 @@ class DailyReportWatchItem(_StrictModel):
     confirm_condition: str
     invalidate_condition: str
     affected_sectors: list[str] = Field(min_length=1)
+    confirm_rule: StructuredRule | None = None
+    """可自动判定的确认条件；下一交易日快照据此生成观察项回顾。"""
+    invalidate_rule: StructuredRule | None = None
+    """可自动判定的反证条件。"""
+
+
+class DailyReportWatchReview(_StrictModel):
+    """上一份日报观察项在本报告日的兑现情况（事实块，由快照确定性生成）。"""
+
+    key: str
+    label: str
+    source_report_date: date
+    status: Literal["confirmed", "invalidated", "both", "pending", "unscorable", "manual"]
+    confirm_matched: bool | None = None
+    invalidate_matched: bool | None = None
+    values: dict[str, float | None] = Field(default_factory=dict)
 
 
 class DailyReportCalendarItem(_StrictModel):
@@ -251,12 +282,14 @@ class DailyReportFacts(_StrictModel):
     style_pairs: list[DailyReportStylePair]
     macro_items: list[DailyReportMacroItem]
     warnings: list[str]
+    watch_review: list[DailyReportWatchReview] = Field(default_factory=list)
+    anomaly_clusters: list[DailyReportAnomalyCluster] = Field(default_factory=list)
 
 
 class DailyReportContent(DailyReportFacts):
     """可直接发布和由页面渲染的完整日报。"""
 
-    schema_version: Literal["daily_report_v1"] = "daily_report_v1"
+    schema_version: Literal["daily_report_v1", "daily_report_v2"] = "daily_report_v2"
     title: str
     subtitle: str
     generated_at: UtcDatetime
@@ -307,7 +340,7 @@ class DailyReportSummary(_StrictModel):
 
 
 class DailyReportAnomalyHistory(_StrictModel):
-    """个股异动在最近交易日已发布日报中的上榜统计；读取时派生，不属于日报内容。"""
+    """个股或指数异动在最近交易日已发布日报中的上榜统计；读取时派生，不属于日报内容。"""
 
     code: str
     window_trade_days: int = Field(ge=1)
@@ -322,6 +355,52 @@ class DailyReportDetail(DailyReportSummary):
 
     content: DailyReportContent
     anomaly_history: list[DailyReportAnomalyHistory] = Field(default_factory=list)
+
+
+class DailyReportTrendPoint(_StrictModel):
+    """跨日视图中的单日市场指标（来自已发布日报事实块）。"""
+
+    trade_date: date
+    sentiment_score: float | None = None
+    advance_ratio_pct: float | None = None
+    turnover_billion: float | None = None
+    limit_up: int | None = None
+    limit_down: int | None = None
+    stock_anomalies: int = 0
+
+
+class DailyReportRecurringAnomaly(_StrictModel):
+    """窗口内反复上榜的个股或指数。"""
+
+    code: str
+    name: str
+    asset_type: Literal["stock", "index"]
+    appearances: int
+    longest_streak: int
+    last_seen: date
+    last_label: str
+    last_change_5d_pct: float | None = None
+
+
+class DailyReportClusterFrequency(_StrictModel):
+    """窗口内异动聚集出现的天数。"""
+
+    dimension: Literal["industry", "theme"]
+    name: str
+    days: int
+    avg_count: float
+
+
+class DailyReportTrendsResponse(_StrictModel):
+    """只读跨日视图：只汇总已发布日报的事实块，不重算历史。"""
+
+    end_date: date
+    window_trade_days: int
+    covered_reports: int
+    daily: list[DailyReportTrendPoint]
+    recurring_anomalies: list[DailyReportRecurringAnomaly]
+    watch_review_counts: dict[str, int]
+    cluster_frequency: list[DailyReportClusterFrequency]
 
 
 class DailyReportListResponse(_StrictModel):

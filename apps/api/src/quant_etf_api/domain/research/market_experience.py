@@ -234,6 +234,25 @@ def condition_matches(
     return compare(feature_value, condition.operator, condition.threshold)
 
 
+def match_conditions(
+    conditions: Sequence[ExperienceCondition],
+    logic: TriggerLogic,
+    row: Mapping[str, float | None],
+) -> bool:
+    """按 all / any 判断单日条件组是否成立；缺失特征按不满足处理。
+
+    Args:
+        conditions: 条件列表。
+        logic: all 或 any。
+        row: 当日特征。
+
+    Returns:
+        条件组是否成立。
+    """
+    values = [condition_matches(item, row.get(item.feature)) for item in conditions]
+    return all(values) if logic == "all" else any(values)
+
+
 def evaluate_trigger_series(
     rows: Sequence[Mapping[str, float | None]],
     trigger: ExperienceTrigger,

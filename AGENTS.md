@@ -88,6 +88,7 @@ python -m quant_etf_api.cli personal-forecast context --date <交易日> --outpu
 python -m quant_etf_api.cli personal-forecast validate --file <预测文件>
 python -m quant_etf_api.cli personal-forecast publish --file <预测文件>
 python -m quant_etf_api.cli personal-forecast resolve --date <交易日>
+python -m quant_etf_api.cli personal-forecast scorecard
 ```
 
 使用 CLI 或 API 的完整参数和默认值前先运行 `--help` 或读取当前 schema；不要凭文档记忆猜参数。
@@ -171,12 +172,13 @@ HTTP → api/routers → services → engine
 - 页面 `/daily-report` 和 API `/api/daily-reports` 只读已发布版本，不触发新闻抓取、数据同步、生成任务或重算历史事实。
 - `quant-postgres` MCP 只供开发审计和临时研究，不是日报运行依赖；不恢复已下线的新闻库、舆情分析、独立调度器或后台任务。
 - 日报是研究信息，不生成交易建议、预测概率或自动交易信号；收盘后新闻只能进入下一交易日观察。
+- 日报内容版本为 `daily_report_v2`：观察项可带结构化 `confirm_rule` / `invalidate_rule`，下一交易日快照用当日数据判定成事实块 `watch_review`；异动按门槛筛选（指数取自启用基准指数池），`anomaly_clusters` 汇总行业 / 主题聚集。存量 v1 日报只读，与 v2 异动口径不可直接比较。
 
 ### 个人市场预测与经验卡
 
 - 个人预测由 Codex skill `.agents/skills/personal-market-forecast/` 在日报发布后显式生成；不自动触发，不写回日报事实块。经验卡由 `.agents/skills/market-experience-card/` 创建、分析、版本化和人工晋升。
 - `market_forecast_run` 保存不可变预测修订；`market_forecast_horizon` 按日、周、月、年保存独立判断。每周期必须有自己的情景、方向概率、确认/推翻条件和结算规则。
-- 判断链按周期维护；`initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 从原始指数日线确定性结算，缺数据记 `unscorable`。
+- 判断链按周期维护；`initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 按 `forecast_resolution_v2` 从原始指数日线确定性结算：周期内行情不全时等待，到期超过 10 个交易日仍缺失记 `unscorable`；方向用分周期中性带，同时执行结算规则；结构化 `invalidation_rules` 逐日判定，推翻的周期到期照常计分。存量结算按 v1 口径保留，成绩单按口径分开统计。
 - 全部未退休经验卡都写入每次预测快照。`observing` 强制 0 权重；`candidate` 单卡最多 ±5pp；`validated` 单卡最多 ±10pp；每周期经验净调整最多 ±20pp。未触发、周期不匹配或不适用的经验不参与调整。
 - 经验规则使用受限 DSL，只引用日报市场特征、指数特征或正式因子；不执行任意代码。历史发现期为 2016–2023，内部留出为 2024–2025，2026 起为前瞻验证，三个区间分开统计。
 - 新经验只能以 `observing` 创建。升级 `candidate` 至少需要20个独立事件和8个内部留出事件；升级 `validated` 至少需要50个独立事件、10个内部留出和20个当前语义版本后的前瞻事件，且命中率相对基准的90% Wilson 下限为正。最终晋升、降级、退休必须人工确认。

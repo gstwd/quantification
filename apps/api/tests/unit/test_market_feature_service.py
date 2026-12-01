@@ -44,7 +44,7 @@ def test_sentiment_score_only_uses_history_through_target_date() -> None:
 
     service = object.__new__(MarketFeatureService)
     service._daily_repo = daily_repo
-    features = service._market_features(stats[0]["trade_date"], stats[-1]["trade_date"])
+    features = service.load_market_rows(stats[0]["trade_date"], stats[-1]["trade_date"])
 
     observations = build_sentiment_observations(stats, limit_map, pcr_map)
     target_date = stats[30]["trade_date"]
@@ -78,7 +78,7 @@ def test_market_feature_hash_ignores_float_aggregate_noise() -> None:
 
         service = object.__new__(MarketFeatureService)
         service._daily_repo = daily_repo
-        features = service._market_features(day, day)
+        features = service.load_market_rows(day, day)
         row = features[day]
         return (
             MarketFeatureService.feature_snapshot_hash({"000300": row}),

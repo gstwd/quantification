@@ -233,22 +233,68 @@ class MarketForecastRepository:
         )
 
     def list_due_horizons(self, as_of_trade_date: date) -> list[MarketForecastHorizonModel]:
-        """读取已到期但尚未结算的周期。"""
+        """读取已发布预测中已到期但尚未结算的周期（含到期前已被推翻的周期）。
+
+        被新修订取代的预测不结算，避免同一基准日的判断在成绩单里重复计数。
+        """
         return (
             self._db.query(MarketForecastHorizonModel)
+            .join(
+                MarketForecastRunModel,
+                MarketForecastRunModel.forecast_id == MarketForecastHorizonModel.forecast_id,
+            )
             .outerjoin(
                 MarketForecastOutcomeModel,
                 MarketForecastOutcomeModel.horizon_id
                 == MarketForecastHorizonModel.horizon_id,
             )
             .filter(
+                MarketForecastRunModel.status == "published",
                 MarketForecastHorizonModel.target_end_date <= as_of_trade_date,
-                MarketForecastHorizonModel.status == "pending",
+                MarketForecastHorizonModel.status.in_(("pending", "invalidated")),
                 MarketForecastOutcomeModel.outcome_id.is_(None),
             )
             .order_by(MarketForecastHorizonModel.target_end_date)
             .all()
         )
+
+    def list_open_horizons(self, as_of_trade_date: date) -> list[MarketForecastHorizonModel]:
+        """读取已发布预测中已开始、尚未推翻也未结算的周期，用于逐日判定推翻条件。"""
+        return (
+            self._db.query(MarketForecastHorizonModel)
+            .join(
+                MarketForecastRunModel,
+                MarketForecastRunModel.forecast_id == MarketForecastHorizonModel.forecast_id,
+            )
+            .filter(
+                MarketForecastRunModel.status == "published",
+                MarketForecastHorizonModel.status == "pending",
+                MarketForecastHorizonModel.target_start_date < as_of_trade_date,
+            )
+            .order_by(MarketForecastHorizonModel.target_start_date)
+            .all()
+        )
+
+    def list_scored_outcomes(
+        self,
+        horizon_key: str | None = None,
+    ) -> list[tuple[MarketForecastOutcomeModel, MarketForecastHorizonModel]]:
+        """读取已发布预测的全部结算结果及其周期，供成绩单统计。"""
+        query = (
+            self._db.query(MarketForecastOutcomeModel, MarketForecastHorizonModel)
+            .join(
+                MarketForecastHorizonModel,
+                MarketForecastHorizonModel.horizon_id == MarketForecastOutcomeModel.horizon_id,
+            )
+            .join(
+                MarketForecastRunModel,
+                MarketForecastRunModel.forecast_id == MarketForecastHorizonModel.forecast_id,
+            )
+            .filter(MarketForecastRunModel.status == "published")
+        )
+        if horizon_key is not None:
+            query = query.filter(MarketForecastHorizonModel.horizon_key == horizon_key)
+        return query.order_by(MarketForecastHorizonModel.target_end_date).all()
 
     def get_horizon(self, horizon_id: str) -> MarketForecastHorizonModel | None:
         """按 ID 读取预测周期。"""

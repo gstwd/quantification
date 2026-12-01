@@ -29,6 +29,12 @@
           技术基础 {{ selectedHorizon.base_probability_pct.toFixed(0) }}% ·
           经验调整 {{ signed(selectedHorizon.experience_adjustment_pct) }}pp
         </p>
+        <p v-if="selectedHorizon.reference_base_rate_pct != null" class="base-rate-line">
+          历史基率 {{ selectedHorizon.reference_base_rate_pct.toFixed(0) }}%
+          <span v-if="selectedHorizon.base_rate_deviation_note">
+            · 偏离理由：{{ selectedHorizon.base_rate_deviation_note }}
+          </span>
+        </p>
       </div>
     </header>
 
@@ -223,16 +229,35 @@
             <p>{{ selectedHorizon.confirmation }}</p>
           </div>
           <div class="condition-block invalidate">
-            <span>推翻条件</span>
+            <span>
+              推翻条件
+              <small v-if="selectedHorizon.invalidation_rules?.length" class="auto-tag">
+                {{ selectedHorizon.invalidation_rules.length }} 组可自动判定
+              </small>
+            </span>
             <ul>
               <li v-for="item in selectedHorizon.invalidations" :key="item">{{ item }}</li>
             </ul>
+            <p v-if="selectedInvalidation" class="invalidation-hit">
+              {{ selectedInvalidation.invalidated_on }} 第 {{ selectedInvalidation.rule_index + 1 }} 组条件成立，已推翻
+            </p>
           </div>
           <div class="resolution-list">
             <span>结算规则</span>
-            <code v-for="rule in selectedHorizon.resolution_rules" :key="`${rule.metric}-${rule.threshold}`">
-              {{ resolutionLabel(rule) }}
+            <code
+              v-for="(rule, index) in selectedHorizon.resolution_rules"
+              :key="`${rule.metric}-${rule.threshold}`"
+              :class="ruleResultClass(index)"
+            >
+              {{ resolutionLabel(rule) }}{{ ruleResultText(index) }}
             </code>
+          </div>
+          <div v-if="selectedOutcome?.realized_direction" class="outcome-summary">
+            实际{{ directionLabel(selectedOutcome.realized_direction) }}
+            <template v-if="selectedOutcome.actual_return_pct != null">
+              （期末 {{ signed(selectedOutcome.actual_return_pct) }}%）
+            </template>
+            · Brier {{ selectedOutcome.brier_score?.toFixed(3) ?? '—' }}
           </div>
         </section>
 
@@ -287,6 +312,8 @@
       </aside>
     </div>
 
+    <ForecastScorecard :demo="demo" />
+
     <footer class="forecast-footnote">
       <strong>边界</strong>
       <p>
@@ -306,8 +333,11 @@
 
 import { computed, ref } from 'vue'
 
+import ForecastScorecard from './ForecastScorecard.vue'
+
 import type {
   BroadIndexPreference,
+  ForecastInvalidation,
   ExperienceMaturity,
   ExperienceMaturityEvent,
   ForecastHorizonContent,
@@ -324,10 +354,12 @@ const props = withDefaults(
   defineProps<{
     forecast: PersonalMarketForecast
     outcomes?: PersonalForecastOutcome[]
+    invalidations?: ForecastInvalidation[]
     demo?: boolean
   }>(),
   {
     outcomes: () => [],
+    invalidations: () => [],
     demo: false,
   },
 )
@@ -340,6 +372,9 @@ const selectedHorizon = computed<ForecastHorizonContent>(
 )
 const selectedOutcome = computed(() =>
   props.outcomes.find(item => item.horizon_key === selectedHorizon.value.key),
+)
+const selectedInvalidation = computed(() =>
+  props.invalidations.find(item => item.horizon_key === selectedHorizon.value.key),
 )
 const selectedRevisions = computed(() =>
   props.forecast.revisions.filter(item => item.horizon === selectedHorizon.value.key),
@@ -403,6 +438,25 @@ function signed(value: number): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(1)}`
 }
 
+/** 当前周期第 index 条结算规则的判定结果（仅 v2 结算有）。 */
+function ruleResult(index: number): boolean | null | undefined {
+  return selectedOutcome.value?.rule_results[index]?.passed
+}
+
+function ruleResultClass(index: number): string {
+  const passed = ruleResult(index)
+  if (passed === true) return 'rule-pass'
+  if (passed === false) return 'rule-fail'
+  return ''
+}
+
+function ruleResultText(index: number): string {
+  const passed = ruleResult(index)
+  if (passed === true) return ' ✓'
+  if (passed === false) return ' ✗'
+  return ''
+}
+
 function resolutionLabel(rule: ForecastResolutionRule): string {
   const operators = { gt: '>', gte: '≥', lt: '<', lte: '≤', eq: '=', neq: '≠' }
   const metric = {
@@ -417,6 +471,41 @@ function resolutionLabel(rule: ForecastResolutionRule): string {
 </script>
 
 <style scoped>
+.auto-tag {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--report-line);
+  color: var(--report-muted);
+  font-size: 8px;
+}
+
+.invalidation-hit {
+  margin-top: 6px;
+  color: #e07a6d;
+  font-size: 10px;
+}
+
+.base-rate-line {
+  margin-top: 4px;
+  color: var(--report-muted);
+  font-size: 10px;
+}
+
+.rule-pass {
+  color: var(--report-gold);
+}
+
+.rule-fail {
+  color: #e07a6d;
+}
+
+.outcome-summary {
+  margin-top: 10px;
+  color: var(--report-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 .forecast-shell {
   --forecast-ice: #7eb5ff;
   --forecast-panel: #101a2b;

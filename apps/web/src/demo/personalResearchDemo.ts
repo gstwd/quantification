@@ -34,7 +34,7 @@ export const demoDailyReport: DailyReportDetail = {
   readiness_status: 'ready',
   published_at: '2026-11-27T09:10:00+00:00',
   content: {
-    schema_version: 'daily_report_v1',
+    schema_version: 'daily_report_v2',
     report_date: DEMO_REPORT_DATE,
     next_trade_date: '2026-11-30',
     readiness_status: 'ready',
@@ -148,7 +148,7 @@ export const demoDailyReport: DailyReportDetail = {
       '风格集中度过高时，中证1000的相对强势也可能出现快速回吐。',
     ],
     watch_items: [
-      { key: 'breadth-follow-through', label: '上涨广度能否守住', current_state: '80.17%，处于近一年高位。', confirm_condition: '11月30日上涨家数占比维持 55% 以上。', invalidate_condition: '上涨家数占比跌破 45%，同时成交额低于 1.5 万亿元。', affected_sectors: ['A股整体', '小盘成长'] },
+      { key: 'breadth-follow-through', label: '上涨广度能否守住', current_state: '80.17%，处于近一年高位。', confirm_condition: '11月30日上涨家数占比维持 55% 以上。', invalidate_condition: '上涨家数占比跌破 45%，同时成交额低于 1.5 万亿元。', affected_sectors: ['A股整体', '小盘成长'], confirm_rule: { index_code: '000300', logic: 'all', conditions: [{ feature: { source: 'market', key: 'advance_ratio_pct', params: {} }, operator: 'gt', threshold: 55 }] }, invalidate_rule: { index_code: '000300', logic: 'all', conditions: [{ feature: { source: 'market', key: 'advance_ratio_pct', params: {} }, operator: 'lt', threshold: 45 }] } },
       { key: 'csi1000-relative', label: '中证1000相对强势', current_state: '单日跑赢沪深300 1.06pp，五日跑赢 2.12pp。', confirm_condition: '相对收益继续扩大且换手不过度拥挤。', invalidate_condition: '中证1000相对收益转负并伴随放量回落。', affected_sectors: ['中证1000', '成长'] },
     ],
     calendar_items: [
@@ -156,6 +156,14 @@ export const demoDailyReport: DailyReportDetail = {
       { date: '2026-11-30', timing: '尾盘', category: '观察', title: '强弱风格收盘确认', implication: '若中证1000仍领先且广度未显著收缩，扩散结构延续。', source_url: null },
     ],
     warnings: [],
+    watch_review: [
+      { key: 'breadth-follow-through', label: '上涨广度能否守住', source_report_date: '2026-11-26', status: 'confirmed', confirm_matched: true, invalidate_matched: false, values: { 'market.advance_ratio_pct': 80.17 } },
+      { key: 'csi1000-relative', label: '中证1000相对强势', source_report_date: '2026-11-26', status: 'manual', confirm_matched: null, invalidate_matched: null, values: {} },
+    ],
+    anomaly_clusters: [
+      { dimension: 'industry', name: '电子', count: 7, up_count: 7, down_count: 0, avg_change_1d_pct: 7.82, avg_change_5d_pct: 15.4, sample_names: ['科技成长样本', '算力样本', '存储样本'] },
+      { dimension: 'theme', name: 'AI 硬件', count: 5, up_count: 5, down_count: 0, avg_change_1d_pct: 8.1, avg_change_5d_pct: 17.2, sample_names: ['科技成长样本', '算力样本'] },
+    ],
   },
   anomaly_history: [
     { code: 'DEMO01', window_trade_days: 20, covered_reports: 18, appearances: 4, consecutive_days: 3, first_seen_date: '2026-11-12' },
@@ -1042,6 +1050,8 @@ function buildDemoPersonalForecast(): PersonalMarketForecast {
       base_probability_pct: demoForecastBaseProbability[seed.key],
       experience_adjustment_pct: adjustment,
       direction_probability_pct: demoForecastDirectionProbability[seed.key],
+      reference_base_rate_pct: null,
+      base_rate_deviation_note: null,
       conflict_flag: false,
       headline: seed.headline,
       detail: seed.detail,

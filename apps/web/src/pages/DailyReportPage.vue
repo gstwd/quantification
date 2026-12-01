@@ -40,6 +40,16 @@
           个人预测
           <small>情景、证据与复盘</small>
         </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeView === 'trends'"
+          :class="{ active: activeView === 'trends' }"
+          @click="selectView('trends')"
+        >
+          近期
+          <small>情绪、反复异动与兑现</small>
+        </button>
       </div>
       <span v-if="isDemoMode" class="demo-view-label">演示模式</span>
     </div>
@@ -528,9 +538,13 @@
               </div>
               <div>
                 <span>主力净流入</span>
-                <strong :class="changeClass(report.market_snapshot.main_net_inflow_billion)">
+                <strong
+                  v-if="report.market_snapshot.main_net_inflow_billion != null"
+                  :class="changeClass(report.market_snapshot.main_net_inflow_billion)"
+                >
                   {{ formatSignedNumber(report.market_snapshot.main_net_inflow_billion, 2) }} 亿元
                 </strong>
+                <strong v-else class="text-flat">数据缺失</strong>
               </div>
             </div>
           </div>
@@ -559,16 +573,29 @@
             <span>单日冲击 × 五日趋势 × 成交验证</span>
           </div>
 
-          <div class="index-anomalies">
+          <p
+            v-if="report.index_anomalies.length === 0 && report.schema_version === 'daily_report_v2'"
+            class="anomaly-empty"
+          >
+            基准指数池中没有过门槛的指数异动（单日 ≥2%、相对沪深300 ≥1.5pp 或五日 ≥5%）。
+          </p>
+          <div v-else class="index-anomalies">
             <article
               v-for="item in report.index_anomalies"
               :key="item.code"
               class="index-anomaly"
+              :class="{ 'is-recurring': isRecurringAnomaly(item.code) }"
             >
               <div class="anomaly-title-row">
                 <div>
                   <span>{{ item.name }}</span>
                   <small>{{ item.code }}</small>
+                  <small
+                    v-if="anomalyHistoryByCode.get(item.code)"
+                    class="anomaly-streak"
+                    :class="{ recurring: isRecurringAnomaly(item.code) }"
+                    :title="anomalyHistoryTitle(item.code)"
+                  >{{ anomalyHistoryText(item.code) }}</small>
                 </div>
                 <em>{{ item.anomaly_label }}</em>
               </div>
@@ -646,6 +673,28 @@
           >
             {{ showAllAnomalies ? '收起异动列表' : `查看全部 ${report.stock_anomalies.length} 只个股异动` }}
           </button>
+
+          <div v-if="report.anomaly_clusters?.length" class="anomaly-clusters">
+            <div class="subsection-heading">
+              <h3>异动聚集</h3>
+              <span>过门槛个股按行业 / 主题汇总，至少 3 只</span>
+            </div>
+            <article
+              v-for="cluster in report.anomaly_clusters"
+              :key="`${cluster.dimension}-${cluster.name}`"
+              class="cluster-row"
+            >
+              <div>
+                <strong>{{ cluster.name }}</strong>
+                <small>{{ cluster.dimension === 'industry' ? '行业' : '主题' }}</small>
+              </div>
+              <span>{{ cluster.count }} 只 · 涨 {{ cluster.up_count }} / 跌 {{ cluster.down_count }}</span>
+              <span :class="changeClass(cluster.avg_change_1d_pct)">
+                均 {{ formatSignedPct(cluster.avg_change_1d_pct) }} · 五日 {{ formatSignedPct(cluster.avg_change_5d_pct) }}
+              </span>
+              <small>{{ cluster.sample_names.join('、') }}</small>
+            </article>
+          </div>
         </section>
 
         <section id="structure" class="report-section">
@@ -657,7 +706,7 @@
           <div class="structure-grid">
             <div class="industry-panel">
               <div class="subsection-heading">
-                <h3>{{ report.report_date === '2026-11-27' ? '主题表现' : '行业表现' }}</h3>
+                <h3>{{ report.industry_leaders[0]?.basis === 'theme_index' ? '主题表现' : '行业表现' }}</h3>
                 <span>当日涨跌幅</span>
               </div>
               <div class="industry-columns">
@@ -858,6 +907,20 @@
             </aside>
           </div>
 
+          <div v-if="report.watch_review?.length" class="watch-block">
+            <div class="subsection-heading">
+              <h3>上一交易日观察项回顾</h3>
+              <span>{{ report.watch_review[0].source_report_date }} 日报的条件，按本报告日数据判定</span>
+            </div>
+            <div class="watch-list">
+              <article v-for="item in report.watch_review" :key="item.key" class="review-row">
+                <h4>{{ item.label }}</h4>
+                <em :class="`review-${item.status}`">{{ watchReviewLabel(item.status) }}</em>
+                <span class="review-values">{{ featureValuesText(item.values) }}</span>
+              </article>
+            </div>
+          </div>
+
           <div class="watch-block">
             <div class="subsection-heading">
               <h3>下一交易日验证条件</h3>
@@ -875,8 +938,14 @@
                 </div>
                 <p class="watch-current">{{ item.current_state }}</p>
                 <div class="watch-conditions">
-                  <p><span>确认</span>{{ item.confirm_condition }}</p>
-                  <p><span>反证</span>{{ item.invalidate_condition }}</p>
+                  <p>
+                    <span>确认</span>{{ item.confirm_condition }}
+                    <small v-if="item.confirm_rule" class="auto-tag">可自动判定</small>
+                  </p>
+                  <p>
+                    <span>反证</span>{{ item.invalidate_condition }}
+                    <small v-if="item.invalidate_rule" class="auto-tag">可自动判定</small>
+                  </p>
                 </div>
               </article>
             </div>
@@ -910,6 +979,11 @@
       </article>
     </div>
     </template>
+    <DailyReportTrendsView
+      v-else-if="activeView === 'trends'"
+      :end-date="selectedDate"
+      :demo="isDemoMode"
+    />
     <div v-else-if="forecastLoading" class="page-state forecast-state">
       <div class="loading-spinner"></div>
       <span>加载个人预测...</span>
@@ -918,6 +992,7 @@
       v-else-if="personalForecast"
       :forecast="personalForecast"
       :outcomes="forecastOutcomes"
+      :invalidations="forecastInvalidations"
       :demo="isDemoMode"
     />
     <div v-else class="forecast-placeholder">
@@ -944,6 +1019,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchDailyReport, fetchDailyReports } from '../api/dailyReports'
 import { getErrorMessage } from '../api/client'
 import { fetchOptionalMarketForecast } from '../api/marketForecasts'
+import DailyReportTrendsView from '../components/dailyReport/DailyReportTrendsView.vue'
 import PersonalForecastView from '../components/dailyReport/PersonalForecastView.vue'
 import {
   demoDailyReport,
@@ -953,6 +1029,8 @@ import {
 import type {
   DailyReportClaimStatus,
   DailyReportDetail,
+  DailyReportWatchReview,
+  ForecastInvalidation,
   DailyReportImpact,
   DailyReportImpactHorizon,
   DailyReportSummary,
@@ -992,10 +1070,11 @@ const detail = ref<DailyReportDetail | null>(null)
 const report = computed(() => detail.value?.content ?? null)
 const personalForecast = ref<PersonalMarketForecast | null>(null)
 const forecastOutcomes = ref<PersonalForecastOutcome[]>([])
+const forecastInvalidations = ref<ForecastInvalidation[]>([])
 const forecastLoading = ref(false)
 const forecastError = ref<string | null>(null)
-const activeView = computed<'report' | 'forecast'>(() =>
-  route.query.view === 'forecast' ? 'forecast' : 'report',
+const activeView = computed<'report' | 'forecast' | 'trends'>(() =>
+  route.query.view === 'forecast' || route.query.view === 'trends' ? route.query.view : 'report',
 )
 const isDemoMode = computed(() => route.query.demo === '1')
 const initialLoading = ref(true)
@@ -1022,6 +1101,24 @@ const visibleNews = computed(() =>
       : report.value.news_items.slice(0, 3)
     : [],
 )
+
+function watchReviewLabel(status: DailyReportWatchReview['status']): string {
+  return {
+    confirmed: '已确认',
+    invalidated: '已反证',
+    both: '确认与反证同时成立',
+    pending: '均未触发',
+    unscorable: '数据缺失',
+    manual: '文字条件，需人工复核',
+  }[status]
+}
+
+/** 把特征值映射渲染成“键 值”列表，键只保留最后一段名称。 */
+function featureValuesText(values: Record<string, number | null>): string {
+  return Object.entries(values)
+    .map(([key, value]) => `${key.split('.').slice(0, 2).join('.')} ${value == null ? '—' : value.toFixed(2)}`)
+    .join(' · ')
+}
 
 /** 个股代码 → 最近交易日已发布日报中的上榜统计。 */
 const anomalyHistoryByCode = computed(
@@ -1426,14 +1523,17 @@ async function loadPersonalForecast(date: string): Promise<void> {
     if (isDemoMode.value && date === demoDailyReport.report_date) {
       personalForecast.value = demoPersonalForecast
       forecastOutcomes.value = []
+      forecastInvalidations.value = []
       return
     }
     const forecast = await fetchOptionalMarketForecast(date)
     personalForecast.value = forecast?.content ?? null
     forecastOutcomes.value = forecast?.outcomes ?? []
+    forecastInvalidations.value = forecast?.invalidations ?? []
   } catch (error) {
     personalForecast.value = null
     forecastOutcomes.value = []
+    forecastInvalidations.value = []
     forecastError.value = getErrorMessage(error, '个人预测加载失败')
   } finally {
     forecastLoading.value = false
@@ -1453,6 +1553,7 @@ async function loadInitial(): Promise<void> {
       selectedDate.value = demoDailyReport.report_date
       personalForecast.value = demoPersonalForecast
       forecastOutcomes.value = []
+      forecastInvalidations.value = []
       return
     }
     const response = await fetchDailyReports()
@@ -1487,9 +1588,9 @@ function selectDate(date: string): void {
 /**
  * 切换日报内容页签并同步 URL，不重新加载日报事实。
  *
- * @param view - 研究简报或个人预测
+ * @param view - 研究简报、个人预测或跨日视图
  */
-function selectView(view: 'report' | 'forecast'): void {
+function selectView(view: 'report' | 'forecast' | 'trends'): void {
   void router.replace({ query: { ...route.query, view } })
 }
 
@@ -3058,6 +3159,52 @@ onMounted(() => {
   font-weight: 600;
 }
 
+.index-anomaly.is-recurring {
+  box-shadow: inset 2px 0 0 var(--report-gold);
+}
+
+.anomaly-title-row .anomaly-streak {
+  display: block;
+  width: auto;
+}
+
+.anomaly-empty {
+  padding: 14px 0;
+  border-top: 1px solid var(--report-line);
+  border-bottom: 1px solid var(--report-line);
+  color: var(--report-muted);
+  font-size: 10px;
+}
+
+.anomaly-clusters {
+  margin-top: 26px;
+}
+
+.cluster-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) 150px 180px minmax(0, 1.2fr);
+  gap: 14px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--report-line-soft);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cluster-row strong {
+  font-size: 12px;
+}
+
+.cluster-row small {
+  margin-left: 6px;
+  color: var(--report-muted);
+  font-size: 8px;
+}
+
+.cluster-row > small {
+  margin-left: 0;
+}
+
 .stock-anomaly-row.is-recurring {
   box-shadow: inset 2px 0 0 var(--report-gold);
   padding-left: 8px;
@@ -3649,6 +3796,53 @@ onMounted(() => {
   color: var(--report-gold);
 }
 
+.auto-tag {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--report-line);
+  color: var(--report-muted);
+  font-size: 8px;
+}
+
+.review-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.7fr) 150px minmax(0, 1.6fr);
+  gap: 18px;
+  align-items: baseline;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--report-line-soft);
+}
+
+.review-row h4 {
+  font-size: 12px;
+}
+
+.review-row em {
+  font-size: 10px;
+  font-style: normal;
+}
+
+.review-confirmed {
+  color: var(--report-gold);
+}
+
+.review-invalidated,
+.review-both {
+  color: var(--fall);
+}
+
+.review-pending,
+.review-unscorable,
+.review-manual {
+  color: var(--report-muted);
+}
+
+.review-values {
+  color: var(--report-muted);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
 .watch-conditions p:last-child span {
   color: var(--fall);
 }
@@ -3990,6 +4184,18 @@ onMounted(() => {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
+  .review-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .cluster-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .review-values {
+    grid-column: 1 / -1;
+  }
+
   .watch-conditions {
     grid-column: 1 / -1;
   }
@@ -4180,6 +4386,16 @@ onMounted(() => {
 
   .watch-row {
     grid-template-columns: 1fr;
+  }
+
+  .review-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .cluster-row {
+    grid-template-columns: 1fr;
+    gap: 3px;
   }
 
   .watch-conditions {

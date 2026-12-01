@@ -2032,7 +2032,8 @@ export interface DailyReportMarketSnapshot {
   indices: DailyReportIndexSnapshot[]
   turnover_billion: number
   turnover_vs_20d_pct: number
-  main_net_inflow_billion: number
+  /** 报告日缺少资金流向数据时为空。 */
+  main_net_inflow_billion: number | null
   breadth: DailyReportMarketBreadth
 }
 
@@ -2100,6 +2101,18 @@ export interface DailyReportAnomaly {
   analysis: string
 }
 
+/** 过门槛个股异动按行业或主题的聚集。 */
+export interface DailyReportAnomalyCluster {
+  dimension: 'industry' | 'theme'
+  name: string
+  count: number
+  up_count: number
+  down_count: number
+  avg_change_1d_pct: number
+  avg_change_5d_pct: number
+  sample_names: string[]
+}
+
 /** 行业或主题的涨跌快照。 */
 export interface DailyReportIndustryMove {
   code: string
@@ -2143,6 +2156,28 @@ export interface DailyReportWatchItem {
   confirm_condition: string
   invalidate_condition: string
   affected_sectors: string[]
+  /** 可自动判定的确认条件；下一交易日快照据此生成回顾。 */
+  confirm_rule?: StructuredRule | null
+  /** 可自动判定的反证条件。 */
+  invalidate_rule?: StructuredRule | null
+}
+
+/** 可确定性判定的条件组，复用经验卡的特征条件。 */
+export interface StructuredRule {
+  index_code: string
+  logic: 'all' | 'any'
+  conditions: ExperienceRuleCondition[]
+}
+
+/** 上一份日报观察项在本报告日的兑现情况。 */
+export interface DailyReportWatchReview {
+  key: string
+  label: string
+  source_report_date: string
+  status: 'confirmed' | 'invalidated' | 'both' | 'pending' | 'unscorable' | 'manual'
+  confirm_matched: boolean | null
+  invalidate_matched: boolean | null
+  values: Record<string, number | null>
 }
 
 /** 已知日期或明确发布窗口的市场日程。 */
@@ -2191,7 +2226,7 @@ export interface DailyReportInsightPoint {
 
 /** 可供 CLI、数据库、API 和页面复用的日报内容契约。 */
 export interface DailyReportContent {
-  schema_version: 'daily_report_v1'
+  schema_version: 'daily_report_v1' | 'daily_report_v2'
   report_date: string
   next_trade_date: string
   readiness_status: 'ready' | 'partial'
@@ -2220,6 +2255,10 @@ export interface DailyReportContent {
   risks: string[]
   /** 仅记录会改变当日解读边界的真实数据问题。 */
   warnings: string[]
+  /** 上一份日报观察项回顾；存量 v1 日报没有该字段。 */
+  watch_review?: DailyReportWatchReview[]
+  /** 异动行业 / 主题聚集；存量 v1 日报没有该字段。 */
+  anomaly_clusters?: DailyReportAnomalyCluster[]
 }
 
 /** 已发布日报摘要。 */
@@ -2252,6 +2291,48 @@ export interface DailyReportAnomalyHistory {
 export interface DailyReportDetail extends DailyReportSummary {
   content: DailyReportContent
   anomaly_history: DailyReportAnomalyHistory[]
+}
+
+/** 跨日视图中的单日市场指标。 */
+export interface DailyReportTrendPoint {
+  trade_date: string
+  sentiment_score: number | null
+  advance_ratio_pct: number | null
+  turnover_billion: number | null
+  limit_up: number | null
+  limit_down: number | null
+  stock_anomalies: number
+}
+
+/** 窗口内反复上榜的个股或指数。 */
+export interface DailyReportRecurringAnomaly {
+  code: string
+  name: string
+  asset_type: 'stock' | 'index'
+  appearances: number
+  longest_streak: number
+  last_seen: string
+  last_label: string
+  last_change_5d_pct: number | null
+}
+
+/** 窗口内异动聚集出现的天数。 */
+export interface DailyReportClusterFrequency {
+  dimension: 'industry' | 'theme'
+  name: string
+  days: number
+  avg_count: number
+}
+
+/** 只读跨日视图。 */
+export interface DailyReportTrendsResponse {
+  end_date: string
+  window_trade_days: number
+  covered_reports: number
+  daily: DailyReportTrendPoint[]
+  recurring_anomalies: DailyReportRecurringAnomaly[]
+  watch_review_counts: Partial<Record<DailyReportWatchReview['status'], number>>
+  cluster_frequency: DailyReportClusterFrequency[]
 }
 
 /** 日报列表响应。 */
@@ -2312,6 +2393,10 @@ export interface ForecastHorizonView {
   base_probability_pct: number
   experience_adjustment_pct: number
   direction_probability_pct: number
+  /** 主指数同方向的历史无条件频率；存量预测为空。 */
+  reference_base_rate_pct: number | null
+  /** 技术基础概率偏离历史基率超过阈值时的理由。 */
+  base_rate_deviation_note: string | null
   conflict_flag: boolean
   headline: string
   detail: string
@@ -2320,6 +2405,8 @@ export interface ForecastHorizonView {
   indicators: ForecastIndicator[]
   experience_snapshots: ForecastExperienceSnapshot[]
   invalidations: string[]
+  /** 可自动判定的推翻条件；存量预测没有该字段。 */
+  invalidation_rules?: StructuredRule[]
   resolution_rules: ForecastResolutionRule[]
   revision_action: ForecastRevisionAction
   chain_id: string
@@ -2471,6 +2558,62 @@ export interface PersonalForecastOutcome {
   range_hit: boolean | null
   brier_score: number | null
   resolved_at: string
+  /** 结算口径；存量结算为 forecast_resolution_v1，v2 字段为空。 */
+  caliber: string
+  realized_direction: PersonalForecastDirection | null
+  rules_hit: 'all' | 'partial' | 'none' | null
+  rule_results: ForecastRuleResult[]
+  /** 经验调整前技术基础概率的 Brier 分数。 */
+  base_brier_score: number | null
+  /** 情景三分类分布的 Brier 分数（0 最好，2 最差）。 */
+  multiclass_brier_score: number | null
+  /** 以历史基率为预测时的 Brier 分数，作对照基线。 */
+  climatology_brier_score: number | null
+}
+
+/** 单条结算规则的判定结果；passed 为 null 表示数据缺失。 */
+export interface ForecastRuleResult {
+  metric: string
+  operator: string
+  threshold: number
+  benchmark_index_code: string | null
+  value: number | null
+  passed: boolean | null
+}
+
+/** 校准分档：该档预测概率均值与实际方向命中率。 */
+export interface ForecastCalibrationBucket {
+  low_pct: number
+  high_pct: number
+  count: number
+  mean_probability_pct: number
+  hit_rate_pct: number
+}
+
+/** 单个周期 × 结算口径的成绩汇总。 */
+export interface ForecastScorecardRow {
+  horizon_key: ForecastHorizonKey
+  caliber: string
+  resolved: number
+  scored: number
+  unscorable: number
+  invalidated: number
+  direction_hit_rate_pct: number | null
+  rules_all_hit_rate_pct: number | null
+  mean_brier: number | null
+  mean_base_brier: number | null
+  mean_multiclass_brier: number | null
+  mean_climatology_brier: number | null
+  /** 基础 Brier − 最终 Brier；正值表示经验调整让概率更准。 */
+  experience_gain: number | null
+  calibration: ForecastCalibrationBucket[]
+}
+
+/** 个人预测成绩单。 */
+export interface ForecastScorecardResponse {
+  rows: ForecastScorecardRow[]
+  neutral_band_pct: Record<ForecastHorizonKey, number>
+  current_caliber: string
 }
 
 /** 个人预测详情。 */
@@ -2478,6 +2621,15 @@ export interface PersonalMarketForecastDetail extends PersonalMarketForecastSumm
   content: PersonalMarketForecast
   revisions: ForecastRevision[]
   outcomes: PersonalForecastOutcome[]
+  invalidations: ForecastInvalidation[]
+}
+
+/** 结构化推翻条件的触发记录。 */
+export interface ForecastInvalidation {
+  horizon_key: ForecastHorizonKey
+  invalidated_on: string
+  rule_index: number
+  values: Record<string, number | null>
 }
 
 /** 个人预测列表响应。 */

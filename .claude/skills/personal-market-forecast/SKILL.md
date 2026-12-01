@@ -37,6 +37,13 @@ description: >
 11. 判断必须可证伪，不允许使用“可能涨也可能跌”式回避。允许中等强度方向概率，但必须明确
    基准情景和失效条件。
 12. 只研究 A 股指数和宽基。不得输出个股名单、买卖动作、目标仓位比例或收益承诺。
+13. 技术基础概率从 context `base_rates` 出发：取主指数、本周期、所选方向的无条件频率，
+    原样写入 `reference_base_rate_pct`；`base_probability_pct` 偏离它超过 15pp 时必须写
+    `base_rate_deviation_note`。条件频率（趋势、RSI、波动分桶）只作参考，窗口重叠，样本量看
+    `effective_samples`。主指数没有基率时 `reference_base_rate_pct` 留空。
+14. 推翻条件除文字外，尽量写成 `invalidation_rules`（特征取 context `feature_catalog`
+    或正式因子）。`resolve` 逐日判定，首次成立即把周期标为推翻，到期后照常计分，
+    推翻不能用来回避计分。
 
 ## 工作流
 
@@ -61,6 +68,10 @@ description: >
    ```bash
    python -m quant_etf_api.cli personal-forecast resolve --date <L>
    ```
+
+   输出的 `resolved` 是本次结算结果，`waiting` 是行情尚未覆盖完整的到期周期：向用户说明缺哪几天，
+   不要自行同步数据；到期超过 10 个交易日仍缺数据的周期会记为 unscorable。
+   复盘整体表现时运行 `personal-forecast scorecard`（只读）。
 
 4. 生成只读上下文：
 

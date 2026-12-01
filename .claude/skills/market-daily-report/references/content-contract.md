@@ -49,8 +49,13 @@ CLI `snapshot` 输出：
 - 顶层：`schema_version`、`report_date`、`next_trade_date`、`readiness_status`、
   `title`、`subtitle`、`generated_at`、`data_cutoff`、`executive_summary`、`market_regime`。
 - 事实块：`market_snapshot`、`timeline`、`sentiment`、`market_signals`、
-  `stock_anomalies`、`index_anomalies`、`structure_basis`、`industry_leaders`、
-  `industry_laggards`、`style_pairs`、`macro_items`、`warnings`。
+  `stock_anomalies`、`index_anomalies`、`anomaly_clusters`、`structure_basis`、
+  `industry_leaders`、`industry_laggards`、`style_pairs`、`macro_items`、`warnings`、
+  `watch_review`。
+- `schema_version` 为 `daily_report_v2`（snapshot 草稿已填好）；存量 `daily_report_v1` 日报只读。
+- 异动口径：个股需单日 ≥5% 或五日 ≥15% 才入选，取前 6；指数从启用的基准指数池中筛选，
+  单日 ≥2%、相对沪深300 ≥1.5pp 或五日 ≥5% 即入选，取前 5，可以为空。
+- `market_snapshot.main_net_inflow_billion` 在缺少资金流向数据时为 null，并带 warning。
 - 编辑块：`news_items`、`claim_checks`、`interpretation`、`risks`、
   `watch_items`、`calendar_items`。
 
@@ -84,8 +89,32 @@ CLI `snapshot` 输出：
   "current_state": "上涨占比 96.28%，成交额 2.00 万亿元",
   "confirm_condition": "成交额高于 1.6 万亿元且上涨占比保持 55% 以上",
   "invalidate_condition": "成交额跌破 1.3 万亿元且上涨占比低于 45%",
-  "affected_sectors": ["A股整体", "小盘成长"]
+  "affected_sectors": ["A股整体", "小盘成长"],
+  "confirm_rule": {
+    "index_code": "000300",
+    "logic": "all",
+    "conditions": [
+      {"feature": {"source": "market", "key": "turnover_billion"}, "operator": "gt", "threshold": 16000},
+      {"feature": {"source": "market", "key": "advance_ratio_pct"}, "operator": "gt", "threshold": 55}
+    ]
+  },
+  "invalidate_rule": {
+    "index_code": "000300",
+    "logic": "all",
+    "conditions": [
+      {"feature": {"source": "market", "key": "turnover_billion"}, "operator": "lt", "threshold": 13000},
+      {"feature": {"source": "market", "key": "advance_ratio_pct"}, "operator": "lt", "threshold": 45}
+    ]
+  }
 }
 ```
+
+`confirm_rule` / `invalidate_rule` 可省略（只写文字条件时次日回顾记 `manual`）。可用特征：
+`source=market` 的 `sentiment_score`、`advance_ratio_pct`、`median_change_pct`、`turnover_billion`
+（亿元）、`turnover_vs_20d_pct`、`limit_up`、`limit_down`、`main_net_inflow_billion`、`option_pcr`、
+`if_basis`；`source=index` 的 `close`、`return_1d|5d|20d|60d`、`volume_ratio_20d`、
+`valuation_percentile`、`rolling_low_distance_252d`（按 `index_code` 计算）；`source=factor` 的正式
+因子模板。无法解析的特征在 `validate` 时被拒绝。下一交易日的快照用当日数据判定，结果写入事实块
+`watch_review`；上一份日报再发修订后，下一日快照的事实哈希会随之变化。
 
 事件日期使用北京时间业务日期。时间戳使用带时区的 ISO 8601。

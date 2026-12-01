@@ -160,6 +160,16 @@ class DailyReportRepository:
         )
         return [dict(row.__dict__) for row in rows]
 
+    def active_benchmark_codes(self) -> list[str]:
+        """读取用户维护的启用基准指数代码。"""
+        rows = (
+            self._db.query(BenchmarkIndexModel.index_code)
+            .filter(BenchmarkIndexModel.is_active.is_(True))
+            .order_by(BenchmarkIndexModel.index_code)
+            .all()
+        )
+        return [row[0] for row in rows]
+
     def index_names(self, index_codes: list[str]) -> dict[str, str]:
         """读取指数中文名。"""
         rows = (
@@ -367,14 +377,18 @@ class DailyReportRepository:
             query = query.filter(MarketDailyReportModel.status == "published")
         return query.one_or_none()
 
-    def published_stock_anomaly_codes(
+    def published_anomaly_codes(
         self, start_date: date, end_date: date
     ) -> dict[date, set[str]]:
-        """读取区间内各交易日已发布日报事实块中的个股异动代码。"""
+        """读取区间内各交易日已发布日报事实块中的个股与指数异动代码。
+
+        存量 v1 日报的指数异动固定为三只主题指数，其上榜次数偏高，页面按口径提示。
+        """
         rows = (
             self._db.query(
                 MarketDailyReportModel.report_date,
                 MarketDailyReportModel.fact_snapshot_json["stock_anomalies"],
+                MarketDailyReportModel.fact_snapshot_json["index_anomalies"],
             )
             .filter(
                 MarketDailyReportModel.status == "published",
@@ -384,11 +398,39 @@ class DailyReportRepository:
             .all()
         )
         result: dict[date, set[str]] = {}
-        for report_date, anomalies in rows:
+        for report_date, stocks, indices in rows:
             result[report_date] = {
-                str(item["code"]) for item in (anomalies or []) if isinstance(item, dict)
+                str(item["code"])
+                for item in [*(stocks or []), *(indices or [])]
+                if isinstance(item, dict)
             }
         return result
+
+    def published_fact_snapshots(
+        self, start_date: date, end_date: date
+    ) -> dict[date, dict[str, Any]]:
+        """读取区间内各交易日已发布日报的事实块。"""
+        rows = (
+            self._db.query(
+                MarketDailyReportModel.report_date,
+                MarketDailyReportModel.fact_snapshot_json,
+            )
+            .filter(
+                MarketDailyReportModel.status == "published",
+                MarketDailyReportModel.report_date >= start_date,
+                MarketDailyReportModel.report_date <= end_date,
+            )
+            .all()
+        )
+        return {row[0]: dict(row[1] or {}) for row in rows}
+
+    def latest_published_date(self) -> date | None:
+        """读取最新已发布日报的交易日。"""
+        return (
+            self._db.query(func.max(MarketDailyReportModel.report_date))
+            .filter(MarketDailyReportModel.status == "published")
+            .scalar()
+        )
 
     def list_reports(self, limit: int) -> list[MarketDailyReportModel]:
         """按日期倒序读取已发布日报摘要行。"""
