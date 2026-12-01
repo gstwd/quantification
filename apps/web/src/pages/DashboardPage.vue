@@ -186,6 +186,11 @@
       </div>
     </section>
 
+    <!-- 大盘走势：上证指数 K 线 + 常用指标 -->
+    <section class="section animate-in stagger-3">
+      <IndexKlinePanel index-code="000001" title="上证指数" />
+    </section>
+
     <!-- 最近运行 -->
     <section v-if="systemStatus" class="section animate-in stagger-4">
       <div class="section-header">
@@ -251,6 +256,7 @@ import { fetchSystemStatus } from '../api/runs'
 import { fetchStarredSummary } from '../api/strategies'
 import { useStrategyStore } from '../stores/strategies'
 import HelpTip from '../components/HelpTip.vue'
+import IndexKlinePanel from '../components/market/IndexKlinePanel.vue'
 import { getIndicator } from '../utils/indicatorDescriptions'
 
 const systemStatus = ref<SystemStatusResponse | null>(null)

@@ -305,6 +305,20 @@ export function defaultItems(): IndexChartItem[] {
   return [{ uid: nextItemUid(), source: 'volume', factorId: VOLUME_ITEM_ID, placement: 'pane', params: {} }]
 }
 
+/**
+ * 总览页大盘 K 线的默认布局：主图多均线，副图成交量、MACD、KDJ。
+ *
+ * @returns 展示项列表
+ */
+export function dashboardDefaultItems(): IndexChartItem[] {
+  return [
+    { uid: nextItemUid(), source: 'preset', factorId: 'sma', placement: 'overlay', params: {} },
+    { uid: nextItemUid(), source: 'volume', factorId: VOLUME_ITEM_ID, placement: 'pane', params: {} },
+    { uid: nextItemUid(), source: 'preset', factorId: 'macd', placement: 'pane', params: {} },
+    { uid: nextItemUid(), source: 'preset', factorId: 'kdj', placement: 'pane', params: {} },
+  ]
+}
+
 /** 图例区高度 */
 const LEGEND_H = 36
 /** 主图高度 */
