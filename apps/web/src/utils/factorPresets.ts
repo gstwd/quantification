@@ -1785,3 +1785,12 @@ export function hasStructureOverlay(factorId: string): boolean {
 export function getIndicatorPreset(factorId: string): IndicatorPreset | null {
   return PRESETS[factorId] ?? null
 }
+
+/**
+ * 列出全部已登记专属展示的因子模板 ID（按登记顺序）。
+ *
+ * @returns 模板 ID 列表
+ */
+export function listIndicatorPresetIds(): string[] {
+  return Object.keys(PRESETS)
+}

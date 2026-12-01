@@ -140,6 +140,13 @@
             <button class="retry-btn" @click="loadOverlay()">重试</button>
           </span>
         </div>
+        <div class="overlay-bar">
+          <span class="overlay-title">指标</span>
+          <IndicatorPicker :specs="factorSpecs" :specs-error="specsError" @add="addItem" />
+          <span class="text-muted">
+            可叠加到 K 线或作为副图并列；副图表头可调参数、切换叠加、排序与删除，悬浮时间线全图同步
+          </span>
+        </div>
         <div v-if="barsError && bars.length > 0" class="inline-error">
           本次加载失败，仍显示上一次数据
           <button class="retry-btn" @click="loadBars()">重试</button>
@@ -153,7 +160,26 @@
         <div v-else-if="bars.length === 0" class="chart-placeholder">
           暂无行情数据，请到<router-link to="/data-management">数据管理页</router-link>执行同步
         </div>
-        <div v-else ref="chartEl" class="chart-container"></div>
+        <IndexMultiPaneChart
+          v-else
+          :bars="bars"
+          :items="itemViews"
+          :main-extras="overlayParts"
+          @remove="removeItem"
+          @toggle="togglePlacement"
+          @edit="editingUid = $event"
+          @retry="retryItem"
+          @move="moveItem"
+        />
+        <IndicatorParamsDialog
+          v-if="editingItem"
+          :title="editingTitle"
+          :spec="specMap.get(editingItem.factorId)"
+          :params="editingItem.params"
+          :locked="lockedParamNames(editingItem, specMap.get(editingItem.factorId))"
+          @save="saveParams"
+          @close="editingUid = null"
+        />
         <div v-if="overlay && bars.length > 0" class="overlay-summary">
           <div class="summary-row">
             <span class="summary-key">截至 {{ overlay.as_of }}</span>
@@ -227,20 +253,41 @@ import {
   fetchPreviousTradingDay,
 } from '../api/market_data'
 import { fetchDataSetDetail } from '../api/dataManagement'
+import { fetchFactorSpecs, fetchFactorTimeSeries } from '../api/factors'
 import { getErrorMessage } from '../api/client'
 import type {
   DailyBar,
   DataPartitionHealth,
   DateRange,
+  FactorParameterValue,
+  FactorRow,
+  FactorSpec,
   IndexSummary,
   IndexValuation,
   OverlayLine,
   TechnicalOverlay,
 } from '../types/api'
 import HelpTip from '../components/HelpTip.vue'
+import IndexMultiPaneChart from '../components/market/IndexMultiPaneChart.vue'
+import IndicatorParamsDialog from '../components/market/IndicatorParamsDialog.vue'
+import IndicatorPicker from '../components/market/IndicatorPicker.vue'
 import { getIndicator } from '../utils/indicatorDescriptions'
 import { formatCnTime, shiftDateCn, todayCn } from '../utils/date'
 import { useChart } from '../composables/useChart'
+import type { PresetParams } from '../utils/factorPresets'
+import { buildIndicatorContext } from '../utils/indicatorSeries'
+import {
+  canTogglePlacement,
+  decodeItems,
+  defaultItems,
+  defaultPlacement,
+  encodeItems,
+  lockedParamNames,
+  nextItemUid,
+  resolveItemDef,
+  type ChartItemView,
+  type IndexChartItem,
+} from '../utils/indexChartItems'
 
 /** 获取指标描述的快捷方法 */
 function mktHelp(key: string): string {
@@ -261,10 +308,8 @@ const valuationError = ref(false)
 const loading = ref(true)
 const indexName = ref(props.indexCode)
 
-const chartEl = ref<HTMLElement | null>(null)
 const valuationChartEl = ref<HTMLElement | null>(null)
 /** 图表实例由 useChart 管理：容器重建时重新初始化，尺寸变化自动 resize，卸载时释放 */
-const klineChart = useChart(chartEl)
 const valuationChart = useChart(valuationChartEl)
 
 /** 页头最新快照（独立于图表区间，一次性拉取后保持不变） */
@@ -378,6 +423,26 @@ const overlay = ref<TechnicalOverlay | null>(null)
 const overlayLoading = ref(false)
 const overlayError = ref('')
 
+/** 因子模板元数据（指标选择与参数表单使用；加载失败时只能添加成交量与专属指标） */
+const factorSpecs = ref<FactorSpec[]>([])
+const specsError = ref('')
+/** K 线图展示项（同步到 URL query 的 ind） */
+const chartItems = ref<IndexChartItem[]>(defaultItems())
+
+/** 展示项的数据与加载状态 */
+interface ItemData {
+  series: Record<string, FactorRow[]>
+  loading: boolean
+  error: string
+}
+const itemData = ref<Record<string, ItemData>>({})
+/** 正在编辑参数的展示项 */
+const editingUid = ref<string | null>(null)
+/** 每个展示项最近一次请求的序号，丢弃过期响应 */
+const itemTokens = new Map<string, number>()
+/** 时间序列请求去重缓存：相同指数、区间、模板与参数只请求一次 */
+const seriesCache = new Map<string, Promise<FactorRow[]>>()
+
 /** 估值图快捷切换 */
 const valuationActivePreset = ref('近60日')
 
@@ -434,6 +499,7 @@ function syncRangeQuery() {
   query.span = String(overlaySpan.value)
   query.tw = String(overlayTrendWindow.value)
   query.lw = String(overlayLevelWindow.value)
+  query.ind = encodeItems(chartItems.value)
   router.replace({ query })
 }
 
@@ -474,6 +540,7 @@ function restoreRangeFromQuery() {
   overlaySpan.value = pickOption(q.span, spanOptions, 5)
   overlayTrendWindow.value = pickOption(q.tw, trendWindowOptions, 120)
   overlayLevelWindow.value = pickOption(q.lw, levelWindowOptions, 250)
+  chartItems.value = decodeItems(q.ind, specMap.value) ?? defaultItems()
 }
 
 /** 从 query 取值并限制在下拉选项内，非法值回落缺省 */
@@ -520,7 +587,7 @@ async function loadOverlay() {
 /** 加载 K 线并按新区间重算叠加 */
 async function loadChart() {
   await loadBars()
-  await loadOverlay()
+  await Promise.all([loadOverlay(), loadAllItems()])
 }
 
 /** 趋势线摘要文本 */
@@ -796,55 +863,6 @@ function buildOverlayParts(dates: string[]): OverlayParts {
   return parts
 }
 
-/** 渲染 K 线图（首次初始化并挂载尺寸监听，后续增量更新数据） */
-async function renderKlineChart() {
-  if (!chartEl.value || bars.value.length === 0) return
-  const dates = bars.value.map(b => b.trade_date)
-  const candleData = bars.value.map(b => [b.open_price, b.close_price, b.low_price, b.high_price])
-  const volumes = bars.value.map(b => ({
-    value: b.volume ?? 0,
-    itemStyle: {
-      // 成交量按当日涨跌着色，与 K 线颜色保持一致
-      color: (b.close_price ?? 0) >= (b.open_price ?? 0) ? 'rgba(34,197,94,0.45)' : 'rgba(239,68,68,0.45)',
-    },
-  }))
-  const parts = buildOverlayParts(dates)
-  await klineChart.render({
-    backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#1e293b', borderColor: '#334155', textStyle: { color: '#f1f5f9', fontSize: 12 } },
-    legend: { data: ['K线', '成交量', ...parts.legend], textStyle: { color: '#94a3b8' }, top: 4 },
-    grid: [
-      { left: 60, right: 20, top: 40, bottom: 100 },
-      { left: 60, right: 20, top: '72%', bottom: 60 },
-    ],
-    xAxis: [
-      { type: 'category', data: dates, axisLine: { lineStyle: { color: '#334155' } }, axisLabel: { color: '#94a3b8', fontSize: 11 }, gridIndex: 0 },
-      { type: 'category', data: dates, axisLine: { lineStyle: { color: '#334155' } }, axisLabel: { show: false }, gridIndex: 1 },
-    ],
-    yAxis: [
-      { scale: true, splitLine: { lineStyle: { color: '#334155', type: 'dashed' } }, axisLabel: { color: '#94a3b8', fontSize: 11 }, gridIndex: 0 },
-      { scale: true, splitNumber: 3, splitLine: { show: false }, axisLabel: { show: false }, gridIndex: 1 },
-    ],
-    dataZoom: [
-      { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], bottom: 10, height: 30, borderColor: '#334155', fillerColor: 'rgba(59,130,246,0.1)', handleStyle: { color: '#3b82f6' }, textStyle: { color: '#94a3b8' } },
-    ],
-    series: [
-      {
-        name: 'K线', type: 'candlestick', xAxisIndex: 0, yAxisIndex: 0, data: candleData,
-        itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
-        markLine: { symbol: 'none', silent: true, animation: false, data: parts.lines },
-        markArea: { silent: true, data: parts.zones },
-        markPoint: { symbol: 'pin', symbolSize: 36, animation: false, data: parts.events },
-      },
-      {
-        name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: volumes,
-      },
-      ...parts.series,
-    ],
-  })
-}
-
 /** 渲染 PE/PB 分位图（首次初始化并挂载尺寸监听，后续增量更新数据） */
 async function renderValuationChart() {
   if (!valuationChartEl.value || valuation.value.length === 0) return
@@ -905,16 +923,215 @@ async function renderValuationChart() {
   })
 }
 
-watch([bars, chartEl, overlay, overlayShow], () => {
-  if (!barsLoading.value && bars.value.length > 0 && chartEl.value) renderKlineChart()
-}, { flush: 'post' })
-
 watch([valuation, valuationChartEl], () => {
   if (!valuationLoading.value && valuation.value.length > 0 && valuationChartEl.value) renderValuationChart()
 }, { flush: 'post' })
 
+/** 模板 ID → 元数据 */
+const specMap = computed(() => new Map(factorSpecs.value.map(s => [s.factor_id, s])))
+
+/** 技术结构叠加片段（随叠加数据、图层开关与显示区间变化） */
+const overlayParts = computed(() => buildOverlayParts(bars.value.map(b => b.trade_date)))
+
+/** 交给多副图组件的展示项视图 */
+const itemViews = computed<ChartItemView[]>(() => chartItems.value.map((item, i) => {
+  const spec = specMap.value.get(item.factorId)
+  const def = resolveItemDef(item, spec, i)
+  const data = itemData.value[item.uid]
+  const locked = lockedParamNames(item, spec)
+  const paramNames = Object.keys(spec?.parameter_schema ?? {}).filter(name => !locked.has(name))
+  return {
+    item,
+    title: def?.title ?? '成交量',
+    def,
+    ctx: def && data && Object.keys(data.series).length > 0
+      ? buildIndicatorContext(def.preset, def.components, bars.value, data.series)
+      : null,
+    loading: data?.loading ?? false,
+    error: data?.error ?? '',
+    canToggle: canTogglePlacement(item),
+    hasParams: item.source !== 'volume' && paramNames.length > 0,
+  }
+}))
+
+/** 正在编辑参数的展示项 */
+const editingItem = computed(() => chartItems.value.find(i => i.uid === editingUid.value) ?? null)
+
+/** 参数弹层标题 */
+const editingTitle = computed(() => itemViews.value.find(v => v.item.uid === editingUid.value)?.title ?? '')
+
+/** 加载因子模板元数据（失败只提示，不阻断 K 线） */
+async function loadFactorSpecs() {
+  try {
+    factorSpecs.value = await fetchFactorSpecs()
+    specsError.value = ''
+  } catch (error) {
+    specsError.value = getErrorMessage(error, '因子列表加载失败')
+  }
+}
+
+/**
+ * 带去重的因子时间序列查询；失败的请求从缓存移除以便重试。
+ *
+ * @param factorId - 因子模板 ID
+ * @param params - 完整查询参数
+ * @param start - 起始日
+ * @param end - 截止日
+ * @returns 时间序列
+ */
+function fetchSeriesCached(
+  factorId: string,
+  params: Record<string, FactorParameterValue>,
+  start: string,
+  end: string,
+): Promise<FactorRow[]> {
+  const sorted = Object.entries(params).sort(([a], [b]) => a.localeCompare(b))
+  const key = `${props.indexCode}|${start}|${end}|${factorId}|${JSON.stringify(sorted)}`
+  let task = seriesCache.get(key)
+  if (!task) {
+    task = fetchFactorTimeSeries(factorId, props.indexCode, start, end, params)
+    task.catch(() => seriesCache.delete(key))
+    seriesCache.set(key, task)
+  }
+  return task
+}
+
+/**
+ * 加载单个展示项的数据：按当前显示区间查询各非派生分量。
+ * 分量取本模板时参数覆盖到展示项参数上，取其他模板时只用分量自带参数。
+ *
+ * @param item - 展示项
+ */
+async function loadItemData(item: IndexChartItem) {
+  const def = resolveItemDef(item, specMap.value.get(item.factorId))
+  const first = bars.value[0]
+  const last = bars.value[bars.value.length - 1]
+  if (!def || !first || !last) return
+  const uid = item.uid
+  const token = (itemTokens.get(uid) ?? 0) + 1
+  itemTokens.set(uid, token)
+  const prev = itemData.value[uid]
+  itemData.value = { ...itemData.value, [uid]: { series: prev?.series ?? {}, loading: true, error: '' } }
+  const fetched = def.components.filter(c => !c.compute)
+  let next: ItemData
+  try {
+    const rows = await Promise.all(fetched.map((component) => {
+      const factorId = component.factorId ?? item.factorId
+      const queryParams = factorId === item.factorId ? { ...def.params, ...component.params } : component.params
+      return fetchSeriesCached(factorId, queryParams, first.trade_date, last.trade_date)
+    }))
+    const series: Record<string, FactorRow[]> = {}
+    fetched.forEach((component, i) => {
+      series[component.key] = rows[i]
+    })
+    next = { series, loading: false, error: '' }
+  } catch (error) {
+    next = { series: prev?.series ?? {}, loading: false, error: getErrorMessage(error, '计算失败') }
+  }
+  // 已删除或有更新请求时丢弃本次结果
+  if (itemTokens.get(uid) !== token || !chartItems.value.some(i => i.uid === uid)) return
+  itemData.value = { ...itemData.value, [uid]: next }
+}
+
+/** 按当前显示区间重新加载全部展示项 */
+async function loadAllItems() {
+  seriesCache.clear()
+  await Promise.all(chartItems.value.map(item => loadItemData(item)))
+}
+
+/**
+ * 追加展示项。
+ *
+ * @param source - 展示项类型
+ * @param factorId - 因子模板 ID
+ */
+async function addItem(source: IndexChartItem['source'], factorId: string) {
+  const item: IndexChartItem = {
+    uid: nextItemUid(),
+    source,
+    factorId,
+    placement: defaultPlacement(source, factorId),
+    params: {},
+  }
+  chartItems.value = [...chartItems.value, item]
+  syncRangeQuery()
+  await loadItemData(item)
+}
+
+/**
+ * 删除展示项。
+ *
+ * @param uid - 展示项键
+ */
+function removeItem(uid: string) {
+  chartItems.value = chartItems.value.filter(i => i.uid !== uid)
+  const rest = { ...itemData.value }
+  delete rest[uid]
+  itemData.value = rest
+  itemTokens.delete(uid)
+  syncRangeQuery()
+}
+
+/**
+ * 在叠加主图与独立副图之间切换（只重绘，不重新请求）。
+ *
+ * @param uid - 展示项键
+ */
+function togglePlacement(uid: string) {
+  chartItems.value = chartItems.value.map(i =>
+    i.uid === uid ? { ...i, placement: i.placement === 'pane' ? 'overlay' : 'pane' } : i,
+  )
+  syncRangeQuery()
+}
+
+/**
+ * 调整副图上下顺序：与相邻的副图交换位置。
+ *
+ * @param uid - 展示项键
+ * @param delta - -1 上移，1 下移
+ */
+function moveItem(uid: string, delta: number) {
+  const list = [...chartItems.value]
+  const paneIdx = list.map((item, i) => ({ item, i })).filter(x => x.item.placement === 'pane').map(x => x.i)
+  const pos = paneIdx.findIndex(i => list[i].uid === uid)
+  const target = paneIdx[pos + delta]
+  if (pos < 0 || target === undefined) return
+  const from = paneIdx[pos]
+  ;[list[from], list[target]] = [list[target], list[from]]
+  chartItems.value = list
+  syncRangeQuery()
+}
+
+/**
+ * 保存参数并只重新加载该展示项。
+ *
+ * @param params - 与默认值不同的参数
+ */
+async function saveParams(params: PresetParams) {
+  const uid = editingUid.value
+  editingUid.value = null
+  const index = chartItems.value.findIndex(i => i.uid === uid)
+  if (index < 0) return
+  const item = { ...chartItems.value[index], params }
+  const list = [...chartItems.value]
+  list[index] = item
+  chartItems.value = list
+  syncRangeQuery()
+  await loadItemData(item)
+}
+
+/**
+ * 重试单个展示项。
+ *
+ * @param uid - 展示项键
+ */
+async function retryItem(uid: string) {
+  const item = chartItems.value.find(i => i.uid === uid)
+  if (item) await loadItemData(item)
+}
+
 onMounted(async () => {
-  await loadSnapshot()
+  await Promise.all([loadSnapshot(), loadFactorSpecs()])
   restoreRangeFromQuery()
 
   await Promise.all([loadChart(), loadValuation(currentValuationRange.value), loadDataQuality()])
@@ -1058,7 +1275,6 @@ onMounted(async () => {
   padding: 1px 8px;
 }
 .summary-note { color: var(--text-muted); font-size: 11px; }
-.chart-container { width: 100%; height: 380px; padding: 8px; }
 .chart-placeholder .retry-btn { margin-top: 10px; }
 
 .back-link {
