@@ -198,3 +198,50 @@ def classify_anomaly(change_1d_pct: float, change_5d_pct: float, relative_pct: f
     if change_1d_pct >= 9:
         return "单日跃升"
     return "相对异动"
+
+
+@dataclass(frozen=True)
+class AnomalyHistoryStat:
+    """单个代码在回看窗口内的异动雷达上榜统计。"""
+
+    code: str
+    appearances: int
+    consecutive_days: int
+    first_seen_date: date | None
+
+
+def summarize_anomaly_history(
+    codes: list[str],
+    window_dates: list[date],
+    listed_by_date: Mapping[date, set[str]],
+) -> list[AnomalyHistoryStat]:
+    """统计异动代码在最近若干交易日已发布日报中的上榜次数与连续天数。
+
+    连续天数从窗口最后一个交易日向前数，遇到未上榜或当日没有已发布日报即中断，
+    避免把日报缺失的日子当成连续异动。
+
+    Args:
+        codes: 当日需要统计的异动代码。
+        window_dates: 升序回看交易日，最后一个元素为报告日。
+        listed_by_date: 交易日 → 当日已发布日报中上榜的代码集合；缺失表示当日无日报。
+
+    Returns:
+        与 ``codes`` 顺序一致的统计结果。
+    """
+    result: list[AnomalyHistoryStat] = []
+    for code in codes:
+        hits = [day for day in window_dates if code in listed_by_date.get(day, set())]
+        consecutive = 0
+        for day in reversed(window_dates):
+            if code not in listed_by_date.get(day, set()):
+                break
+            consecutive += 1
+        result.append(
+            AnomalyHistoryStat(
+                code=code,
+                appearances=len(hits),
+                consecutive_days=consecutive,
+                first_seen_date=hits[0] if hits else None,
+            )
+        )
+    return result

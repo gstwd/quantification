@@ -2235,8 +2235,23 @@ export interface DailyReportSummary {
 }
 
 /** 已发布日报详情。 */
+/** 个股异动在最近交易日已发布日报中的上榜统计；读取时派生，不属于日报内容。 */
+export interface DailyReportAnomalyHistory {
+  code: string
+  /** 回看交易日数（含报告日）。 */
+  window_trade_days: number
+  /** 回看窗口内有已发布日报的交易日数。 */
+  covered_reports: number
+  /** 回看窗口内上榜次数（含报告日）。 */
+  appearances: number
+  /** 截至报告日的连续上榜交易日数；缺少日报的交易日会中断连续。 */
+  consecutive_days: number
+  first_seen_date: string | null
+}
+
 export interface DailyReportDetail extends DailyReportSummary {
   content: DailyReportContent
+  anomaly_history: DailyReportAnomalyHistory[]
 }
 
 /** 日报列表响应。 */

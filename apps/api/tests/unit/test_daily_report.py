@@ -15,6 +15,7 @@ from quant_etf_api.domain.research.daily_report import (
     calculate_sentiment,
     classify_anomaly,
     sentiment_state,
+    summarize_anomaly_history,
 )
 from quant_etf_api.infra.db.models.daily_report import MarketDailyReportModel
 from quant_etf_api.main import app
@@ -258,3 +259,87 @@ class TestDailyReportPublish:
         result = service.publish(content)
         assert result.report_id == "r1"
         service._repo.add.assert_not_called()
+
+
+def _stock_anomaly(code: str) -> dict[str, Any]:
+    """构造最小个股异动条目。"""
+    return {
+        "code": code,
+        "name": code,
+        "asset_type": "stock",
+        "industry": "电子",
+        "themes": [],
+        "reference_name": "电子",
+        "reference_change_pct": 1.0,
+        "relative_pct": 8.0,
+        "change_1d_pct": 9.0,
+        "change_5d_pct": 12.0,
+        "volume_ratio": 1.5,
+        "turnover_rate_pct": 6.0,
+        "anomaly_label": "趋势强化",
+        "analysis": "测试",
+    }
+
+
+class TestAnomalyHistory:
+    """验证异动雷达累计上榜次数与连续天数。"""
+
+    def test_streak_breaks_on_missing_report(self) -> None:
+        """缺少日报的交易日中断连续天数，但不影响窗口内累计次数。"""
+        days = [date(2026, 11, d) for d in (23, 24, 25, 26, 27)]
+        listed = {
+            days[0]: {"A", "B"},
+            days[1]: {"A"},
+            # days[2] 没有已发布日报
+            days[3]: {"A", "B"},
+            days[4]: {"A", "B"},
+        }
+        stats = summarize_anomaly_history(["A", "B", "C"], days, listed)
+        assert [(s.code, s.appearances, s.consecutive_days) for s in stats] == [
+            ("A", 4, 2),
+            ("B", 3, 2),
+            ("C", 0, 0),
+        ]
+        assert stats[0].first_seen_date == days[0]
+        assert stats[2].first_seen_date is None
+
+    def test_detail_attaches_history_from_published_facts(self) -> None:
+        """详情读取时按已发布事实块派生统计，报告日以当前修订名单为准。"""
+        payload = _content_payload()
+        payload["stock_anomalies"] = [_stock_anomaly("000001"), _stock_anomaly("000002")]
+        content = DailyReportContent.model_validate(payload)
+        days = [date(2026, 11, 25), date(2026, 11, 26), content.report_date]
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.trading_dates.return_value = days
+        service._repo.published_stock_anomaly_codes.return_value = {
+            days[0]: {"000001"},
+            days[1]: {"000001", "000002"},
+            content.report_date: {"999999"},
+        }
+        row = MarketDailyReportModel(
+            report_id="r1",
+            report_date=content.report_date,
+            revision_no=1,
+            status="published",
+            title=content.title,
+            market_regime=content.market_regime,
+            readiness_status=content.readiness_status,
+            generator_version="test",
+            payload_version=content.schema_version,
+            generated_at=content.generated_at,
+            data_cutoff_at=content.generated_at,
+            published_at=content.generated_at,
+            content_json=content.model_dump(mode="json"),
+            fact_snapshot_json={},
+            fact_snapshot_hash="f",
+            content_hash="c",
+        )
+        detail = service._to_detail(row)
+        by_code = {item.code: item for item in detail.anomaly_history}
+        assert by_code["000001"].appearances == 3
+        assert by_code["000001"].consecutive_days == 3
+        assert by_code["000002"].appearances == 2
+        assert by_code["000002"].consecutive_days == 2
+        assert by_code["000001"].covered_reports == 3
+        assert by_code["000001"].window_trade_days == 3

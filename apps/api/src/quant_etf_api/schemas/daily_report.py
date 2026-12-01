@@ -306,10 +306,22 @@ class DailyReportSummary(_StrictModel):
     published_at: UtcDatetime
 
 
+class DailyReportAnomalyHistory(_StrictModel):
+    """个股异动在最近交易日已发布日报中的上榜统计；读取时派生，不属于日报内容。"""
+
+    code: str
+    window_trade_days: int = Field(ge=1)
+    covered_reports: int = Field(ge=0)
+    appearances: int = Field(ge=0)
+    consecutive_days: int = Field(ge=0)
+    first_seen_date: date | None = None
+
+
 class DailyReportDetail(DailyReportSummary):
-    """日报详情：摘要元数据与完整内容。"""
+    """日报详情：摘要元数据、完整内容与读取时派生的异动累计统计。"""
 
     content: DailyReportContent
+    anomaly_history: list[DailyReportAnomalyHistory] = Field(default_factory=list)
 
 
 class DailyReportListResponse(_StrictModel):

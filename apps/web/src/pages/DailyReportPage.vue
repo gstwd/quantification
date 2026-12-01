@@ -598,11 +598,22 @@
             <span>异动判断</span>
           </div>
           <div class="stock-anomalies">
-            <article v-for="item in visibleStockAnomalies" :key="item.code" class="stock-anomaly-row">
+            <article
+              v-for="item in visibleStockAnomalies"
+              :key="item.code"
+              class="stock-anomaly-row"
+              :class="{ 'is-recurring': isRecurringAnomaly(item.code) }"
+            >
               <div class="stock-identity">
                 <strong>{{ item.name }}</strong>
                 <small>{{ item.code }}</small>
                 <em>{{ item.anomaly_label }}</em>
+                <span
+                  v-if="anomalyHistoryByCode.get(item.code)"
+                  class="anomaly-streak"
+                  :class="{ recurring: isRecurringAnomaly(item.code) }"
+                  :title="anomalyHistoryTitle(item.code)"
+                >{{ anomalyHistoryText(item.code) }}</span>
               </div>
               <div class="stock-taxonomy">
                 <span class="taxonomy-industry">{{ item.industry ?? '行业未映射' }}</span>
@@ -1011,6 +1022,41 @@ const visibleNews = computed(() =>
       : report.value.news_items.slice(0, 3)
     : [],
 )
+
+/** 个股代码 → 最近交易日已发布日报中的上榜统计。 */
+const anomalyHistoryByCode = computed(
+  () => new Map((detail.value?.anomaly_history ?? []).map((item) => [item.code, item])),
+)
+
+/** 连续上榜 ≥2 日或窗口内上榜 ≥3 次视为反复异动，需要重点关注。 */
+function isRecurringAnomaly(code: string): boolean {
+  const history = anomalyHistoryByCode.value.get(code)
+  return history !== undefined && (history.consecutive_days >= 2 || history.appearances >= 3)
+}
+
+function anomalyHistoryText(code: string): string {
+  const history = anomalyHistoryByCode.value.get(code)
+  if (!history) return ''
+  if (history.appearances <= 1) return '首次上榜'
+  // 窗口内日报不全时显示“上榜次数/覆盖日报数”，避免把缺报日误读为未异动。
+  const parts = [
+    history.covered_reports < history.window_trade_days
+      ? `${history.appearances}/${history.covered_reports} 份日报上榜`
+      : `近${history.window_trade_days}日 ${history.appearances} 次`,
+  ]
+  if (history.consecutive_days >= 2) parts.unshift(`连续 ${history.consecutive_days} 日`)
+  return parts.join(' · ')
+}
+
+function anomalyHistoryTitle(code: string): string {
+  const history = anomalyHistoryByCode.value.get(code)
+  if (!history) return ''
+  const first = history.first_seen_date ? `，窗口内首次上榜 ${history.first_seen_date}` : ''
+  return (
+    `最近 ${history.window_trade_days} 个交易日中有 ${history.covered_reports} 份已发布日报，` +
+    `该股上榜 ${history.appearances} 次${first}；缺少日报的交易日会中断连续天数。`
+  )
+}
 
 const visibleStockAnomalies = computed(() =>
   report.value
@@ -2998,6 +3044,23 @@ onMounted(() => {
 
 .stock-identity em {
   margin-left: auto;
+}
+
+.anomaly-streak {
+  width: 100%;
+  color: var(--report-muted);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.anomaly-streak.recurring {
+  color: var(--report-gold);
+  font-weight: 600;
+}
+
+.stock-anomaly-row.is-recurring {
+  box-shadow: inset 2px 0 0 var(--report-gold);
+  padding-left: 8px;
 }
 
 .stock-taxonomy {

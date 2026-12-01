@@ -367,6 +367,29 @@ class DailyReportRepository:
             query = query.filter(MarketDailyReportModel.status == "published")
         return query.one_or_none()
 
+    def published_stock_anomaly_codes(
+        self, start_date: date, end_date: date
+    ) -> dict[date, set[str]]:
+        """读取区间内各交易日已发布日报事实块中的个股异动代码。"""
+        rows = (
+            self._db.query(
+                MarketDailyReportModel.report_date,
+                MarketDailyReportModel.fact_snapshot_json["stock_anomalies"],
+            )
+            .filter(
+                MarketDailyReportModel.status == "published",
+                MarketDailyReportModel.report_date >= start_date,
+                MarketDailyReportModel.report_date <= end_date,
+            )
+            .all()
+        )
+        result: dict[date, set[str]] = {}
+        for report_date, anomalies in rows:
+            result[report_date] = {
+                str(item["code"]) for item in (anomalies or []) if isinstance(item, dict)
+            }
+        return result
+
     def list_reports(self, limit: int) -> list[MarketDailyReportModel]:
         """按日期倒序读取已发布日报摘要行。"""
         return (

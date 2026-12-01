@@ -18,11 +18,13 @@ from quant_etf_api.domain.research.daily_report import (
     calculate_sentiment,
     classify_anomaly,
     sentiment_state,
+    summarize_anomaly_history,
 )
 from quant_etf_api.infra.db.models.daily_report import MarketDailyReportModel
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
 from quant_etf_api.infra.time import CHINA_TZ, now_cn, utcnow_aware
 from quant_etf_api.schemas.daily_report import (
+    DailyReportAnomalyHistory,
     DailyReportContent,
     DailyReportDetail,
     DailyReportFacts,
@@ -39,6 +41,7 @@ _THEME_LEADER_CODES = ("000688", "931160", "930713", "399673", "930601")
 _THEME_LAG_CODES = ("H30269", "000015", "399998", "000932", "399965")
 _ANOMALY_THEME_CODES = set(_THEME_LEADER_CODES + _THEME_LAG_CODES)
 _BROAD_INDEX_NAMES = {"沪深300", "中证500", "中证1000指数", "上证50"}
+_ANOMALY_HISTORY_WINDOW = 20
 
 
 class DailyReportBlockedError(ValueError):
@@ -880,12 +883,41 @@ class DailyReportService:
         )
 
     def _to_detail(self, row: MarketDailyReportModel) -> DailyReportDetail:
-        """ORM 行转详情并重新通过 Pydantic 校验。"""
+        """ORM 行转详情并重新通过 Pydantic 校验，附带个股异动累计统计。"""
         content = DailyReportContent.model_validate(row.content_json)
         return DailyReportDetail(
             **self._to_summary(row).model_dump(),
             content=content,
+            anomaly_history=self._anomaly_history(content),
         )
+
+    def _anomaly_history(self, content: DailyReportContent) -> list[DailyReportAnomalyHistory]:
+        """统计当日个股异动在最近交易日已发布日报中的上榜次数与连续天数。
+
+        只读已发布日报的事实块，不重算历史行情；窗口内缺少日报的交易日不计入覆盖数，
+        并会中断连续天数。
+        """
+        codes = [item.code for item in content.stock_anomalies]
+        if not codes:
+            return []
+        window = self._repo.trading_dates(content.report_date, _ANOMALY_HISTORY_WINDOW)
+        if not window or window[-1] != content.report_date:
+            window = [*[day for day in window if day < content.report_date], content.report_date]
+        listed = self._repo.published_stock_anomaly_codes(window[0], content.report_date)
+        # 查看历史修订时，以该修订自身的上榜名单作为报告日口径。
+        listed[content.report_date] = set(codes)
+        covered = sum(1 for day in window if day in listed)
+        return [
+            DailyReportAnomalyHistory(
+                code=stat.code,
+                window_trade_days=len(window),
+                covered_reports=covered,
+                appearances=stat.appearances,
+                consecutive_days=stat.consecutive_days,
+                first_seen_date=stat.first_seen_date,
+            )
+            for stat in summarize_anomaly_history(codes, window, listed)
+        ]
 
 
 def _sha256_json(payload: dict[str, Any]) -> str:

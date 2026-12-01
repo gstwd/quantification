@@ -157,6 +157,11 @@ export const demoDailyReport: DailyReportDetail = {
     ],
     warnings: [],
   },
+  anomaly_history: [
+    { code: 'DEMO01', window_trade_days: 20, covered_reports: 18, appearances: 4, consecutive_days: 3, first_seen_date: '2026-11-12' },
+    { code: 'DEMO02', window_trade_days: 20, covered_reports: 18, appearances: 2, consecutive_days: 1, first_seen_date: '2026-11-19' },
+    { code: 'DEMO03', window_trade_days: 20, covered_reports: 18, appearances: 1, consecutive_days: 1, first_seen_date: '2026-11-27' },
+  ],
 }
 
 /** 日报列表中的演示摘要。 */
