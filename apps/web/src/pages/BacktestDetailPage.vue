@@ -501,10 +501,61 @@
         </div>
       </div>
 
-      <!-- 权益曲线 -->
+      <!-- 权益曲线：区间工具栏控制下方全部图表的联动缩放 -->
       <div class="chart-card">
-        <div class="chart-title">权益曲线（累计收益率 %）</div>
-        <div ref="equityChartEl" class="chart-container"></div>
+        <div class="chart-head">
+          <div class="chart-title">
+            权益曲线（累计收益率 %）
+            <HelpTip text="下方回撤、滚动指标、持仓与择时图表与本图共享十字线和缩放区间。Ctrl + 滚轮缩放，按住拖拽平移，或拖动底部滑块。区间统计按逐日毛收益复利计算。" />
+          </div>
+          <div v-if="store.dailyResults.length > 0" class="zoom-toolbar">
+            <button
+              v-for="p in zoomPresets"
+              :key="p.key"
+              type="button"
+              :class="['preset-btn', { 'preset-active': activePreset === p.key }]"
+              @click="applyPreset(p.key)"
+            >{{ p.label }}</button>
+            <select class="year-select" :value="activeYear" @change="onYearChange">
+              <option value="">按年份</option>
+              <option v-for="y in availableYears" :key="y" :value="y">{{ y }}</option>
+            </select>
+            <label class="mark-toggle">
+              <input v-model="showMarks" type="checkbox" />
+              关键点标注
+            </label>
+          </div>
+        </div>
+        <div v-if="rangeStats" class="range-stats">
+          <span class="range-dates">
+            {{ store.dailyResults[rangeStats.startIndex].trade_date }} ~
+            {{ store.dailyResults[rangeStats.endIndex].trade_date }}
+            <span class="range-muted">· {{ rangeStats.tradingDays }} 个交易日</span>
+          </span>
+          <span>
+            策略 <b :class="pctClass(rangeStats.returnPct)">{{ formatPct(rangeStats.returnPct) }}</b>
+            <span v-if="rangeStats.annualizedPct !== null" class="range-muted">
+              （年化 {{ formatPct(rangeStats.annualizedPct) }}）
+            </span>
+          </span>
+          <span v-if="rangeStats.benchmarkReturnPct !== null">
+            基准 <b :class="pctClass(rangeStats.benchmarkReturnPct)">{{ formatPct(rangeStats.benchmarkReturnPct) }}</b>
+          </span>
+          <span v-if="rangeStats.benchmarkReturnPct !== null">
+            相对基准
+            <b :class="pctClass(rangeStats.returnPct - rangeStats.benchmarkReturnPct)">
+              {{ formatPp(rangeStats.returnPct - rangeStats.benchmarkReturnPct) }}
+            </b>
+          </span>
+          <span>区间最大回撤 <b class="danger">{{ formatPct(rangeStats.maxDrawdownPct) }}</b></span>
+        </div>
+        <div ref="equityChartEl" class="chart-container chart-tall"></div>
+      </div>
+
+      <!-- 仓位变化：紧跟权益曲线，便于对照收益与持仓 -->
+      <div class="chart-card">
+        <div class="chart-title">实际持仓变化（收益窗口起点）</div>
+        <div ref="positionsChartEl" class="chart-container"></div>
       </div>
 
       <!-- 回撤曲线 -->
@@ -517,12 +568,6 @@
       <div v-if="hasRollingMetrics" class="chart-card">
         <div class="chart-title">滚动风险调整指标（252 个交易日窗口）</div>
         <div ref="rollingChartEl" class="chart-container"></div>
-      </div>
-
-      <!-- 仓位变化 -->
-      <div class="chart-card">
-        <div class="chart-title">实际持仓变化（收益窗口起点）</div>
-        <div ref="positionsChartEl" class="chart-container"></div>
       </div>
 
       <!-- 择时状态 + 代理指数趋势（合并图表） -->
@@ -549,9 +594,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import type { ECharts } from 'echarts'
 import { useChart } from '../composables/useChart'
+import { loadEcharts } from '../utils/echarts'
+import {
+  argMax,
+  computeRangeStats,
+  deepestEpisode,
+  longestEpisode,
+  scanDrawdownEpisodes,
+} from '../utils/equityAnnotations'
 import {
   backtestStatusLabel,
   executionModelLabel as labelsExecutionModel,
@@ -603,6 +657,278 @@ const drawdownChart = useChart(drawdownChartEl)
 const rollingChart = useChart(rollingChartEl)
 const positionsChart = useChart(positionsChartEl)
 const timingChart = useChart(timingChartEl)
+
+/** 联动图表分组：同组图表共享十字线、tooltip 与缩放区间 */
+const CHART_GROUP = `backtest-detail-${props.backtestId}`
+/** 各图表使用相同的 dataZoom id，connect 转发的缩放动作才能在每张图上命中 */
+const DZ_INSIDE_ID = 'dz-inside'
+const DZ_SLIDER_ID = 'dz-slider'
+/** 联动图表统一的左右留白，保证纵向排列时横轴逐日对齐 */
+const GRID_LEFT = 64
+const GRID_RIGHT = 24
+
+/** 当前缩放区间（逐日结果下标，含两端）；null 表示全区间 */
+const zoomRange = ref<{ start: number; end: number } | null>(null)
+/** 是否在图上显示关键点标注 */
+const showMarks = ref(true)
+
+/** 缩放预设 */
+interface ZoomPreset {
+  key: string
+  label: string
+  start: number
+  end: number
+}
+
+/** 策略累计收益率序列（%） */
+const cumReturnSeries = computed(() => store.dailyResults.map((r) => r.cumulative_return))
+
+/** 全部回撤段（前高 → 修复） */
+const drawdownEpisodes = computed(() => scanDrawdownEpisodes(cumReturnSeries.value))
+
+/** 最深回撤段 */
+const maxDrawdownEpisode = computed(() => deepestEpisode(drawdownEpisodes.value))
+
+/** 持续最久的回撤段 */
+const longestDrawdownEpisode = computed(() => longestEpisode(drawdownEpisodes.value))
+
+/** 当前生效的缩放区间（全区间时取首尾） */
+const effectiveRange = computed(() => {
+  const last = store.dailyResults.length - 1
+  const r = zoomRange.value
+  if (!r) return { start: 0, end: Math.max(0, last) }
+  return { start: Math.min(r.start, last), end: Math.min(r.end, last) }
+})
+
+/** 区间预设：全部 / 近 1 年 / 近 3 年 / 最大回撤期（前后各留 10% 上下文） */
+const zoomPresets = computed<ZoomPreset[]>(() => {
+  const n = store.dailyResults.length
+  if (n === 0) return []
+  const last = n - 1
+  const list: ZoomPreset[] = [{ key: 'all', label: '全部', start: 0, end: last }]
+  if (n > 252) list.push({ key: '1y', label: '近1年', start: n - 252, end: last })
+  if (n > 756) list.push({ key: '3y', label: '近3年', start: n - 756, end: last })
+  const mdd = maxDrawdownEpisode.value
+  if (mdd) {
+    const endIdx = mdd.recoveryIndex ?? last
+    const pad = Math.max(5, Math.ceil((endIdx - mdd.peakIndex) * 0.1))
+    list.push({
+      key: 'mdd',
+      label: '最大回撤期',
+      start: Math.max(0, mdd.peakIndex - pad),
+      end: Math.min(last, endIdx + pad),
+    })
+  }
+  return list
+})
+
+/** 与当前区间一致的预设 key（用于高亮） */
+const activePreset = computed(() => {
+  const r = effectiveRange.value
+  return zoomPresets.value.find((p) => p.start === r.start && p.end === r.end)?.key ?? null
+})
+
+/** 回测覆盖的年份 → 下标区间 */
+const yearRanges = computed(() => {
+  const map = new Map<string, { start: number; end: number }>()
+  store.dailyResults.forEach((r, i) => {
+    const year = r.trade_date.slice(0, 4)
+    const item = map.get(year)
+    if (item) item.end = i
+    else map.set(year, { start: i, end: i })
+  })
+  return map
+})
+
+/** 可选年份 */
+const availableYears = computed(() => Array.from(yearRanges.value.keys()))
+
+/** 与当前区间一致的年份（用于下拉回显） */
+const activeYear = computed(() => {
+  const r = effectiveRange.value
+  for (const [year, range] of yearRanges.value) {
+    if (range.start === r.start && range.end === r.end) return year
+  }
+  return ''
+})
+
+/** 当前缩放区间的收益与回撤统计 */
+const rangeStats = computed(() => {
+  if (store.dailyResults.length === 0) return null
+  const r = effectiveRange.value
+  return computeRangeStats(
+    cumReturnSeries.value,
+    hasBenchmark.value ? benchmarkCumReturns.value : null,
+    r.start,
+    r.end,
+  )
+})
+
+/**
+ * 规整缩放区间：越界截断，覆盖全区间时记为 null。
+ *
+ * @param start - 起点下标
+ * @param end - 终点下标
+ * @param n - 逐日结果条数
+ * @returns 规整后的区间
+ */
+function normalizeRange(start: number, end: number, n: number): { start: number; end: number } | null {
+  const last = n - 1
+  const s = Math.max(0, Math.min(Math.round(start), last))
+  const e = Math.max(s, Math.min(Math.round(end), last))
+  return s === 0 && e === last ? null : { start: s, end: e }
+}
+
+/**
+ * 设置缩放区间并通知图表；connect 会把动作转发给同组其他图表。
+ *
+ * @param start - 起点下标
+ * @param end - 终点下标
+ */
+function setZoom(start: number, end: number): void {
+  const n = store.dailyResults.length
+  if (n === 0) return
+  zoomRange.value = normalizeRange(start, end, n)
+  const chart = equityChart.instance() ?? drawdownChart.instance()
+  chart?.dispatchAction({ type: 'dataZoom', dataZoomId: DZ_INSIDE_ID, startValue: start, endValue: end })
+}
+
+/**
+ * 应用区间预设。
+ *
+ * @param key - 预设 key
+ */
+function applyPreset(key: string): void {
+  const preset = zoomPresets.value.find((p) => p.key === key)
+  if (preset) setZoom(preset.start, preset.end)
+}
+
+/** 年份下拉切换：空值回到全区间 */
+function onYearChange(event: Event): void {
+  const year = (event.target as HTMLSelectElement).value
+  const range = yearRanges.value.get(year)
+  if (range) setZoom(range.start, range.end)
+  else setZoom(0, store.dailyResults.length - 1)
+}
+
+/**
+ * 从图表读取当前缩放区间（鼠标缩放、拖拽滑块或联动转发后触发）。
+ *
+ * @param chart - 触发 datazoom 事件的图表
+ */
+function syncZoomFrom(chart: ECharts): void {
+  const n = store.dailyResults.length
+  if (n === 0) return
+  const option = chart.getOption() as unknown as {
+    dataZoom?: { start?: number; end?: number; startValue?: number; endValue?: number }[]
+  }
+  const dz = option.dataZoom?.[0]
+  if (!dz) return
+  const last = n - 1
+  const start = typeof dz.startValue === 'number' ? dz.startValue : ((dz.start ?? 0) / 100) * last
+  const end = typeof dz.endValue === 'number' ? dz.endValue : ((dz.end ?? 100) / 100) * last
+  zoomRange.value = normalizeRange(start, end, n)
+}
+
+/**
+ * 联动图表共用的 dataZoom 配置：保留当前缩放区间，重绘后不回到全区间。
+ *
+ * 只有权益曲线显示滑块；其他图表的滑块隐藏但保留，确保转发的缩放动作 id 可命中。
+ * 滚轮缩放需按住 Ctrl，避免长页面滚动时误触缩放。
+ *
+ * @param withSlider - 是否显示底部滑块
+ * @returns dataZoom 配置
+ */
+function zoomComponents(withSlider: boolean): Record<string, unknown>[] {
+  const r = zoomRange.value
+  const range = r ? { startValue: r.start, endValue: r.end } : { start: 0, end: 100 }
+  return [
+    {
+      type: 'inside',
+      id: DZ_INSIDE_ID,
+      xAxisIndex: 0,
+      zoomOnMouseWheel: 'ctrl',
+      moveOnMouseWheel: false,
+      minValueSpan: 5,
+      ...range,
+    },
+    {
+      type: 'slider',
+      id: DZ_SLIDER_ID,
+      xAxisIndex: 0,
+      show: withSlider,
+      height: 18,
+      bottom: 6,
+      minValueSpan: 5,
+      ...range,
+    },
+  ]
+}
+
+/**
+ * 把图表加入联动分组，并监听缩放以同步区间统计。
+ *
+ * @param chart - 图表实例（容器未挂载时为 null）
+ */
+function bindLinkedChart(chart: ECharts | null): void {
+  if (!chart) return
+  chart.group = CHART_GROUP
+  chart.off('datazoom')
+  chart.on('datazoom', () => syncZoomFrom(chart))
+}
+
+/**
+ * 关键点 markPoint 数据项。
+ *
+ * @param dates - 横轴日期
+ * @param values - 纵轴数值
+ * @param idx - 下标
+ * @param text - 标注文字
+ * @param color - 标注颜色
+ * @param position - 文字相对点的位置
+ * @returns markPoint data 项
+ */
+function keyPoint(
+  dates: string[],
+  values: number[],
+  idx: number,
+  text: string,
+  color: string,
+  position: 'top' | 'bottom',
+): Record<string, unknown> {
+  // 靠近首尾的点让文字向图内展开，避免标签被绘图区边缘裁掉
+  const edge = Math.max(5, Math.ceil(dates.length * 0.08))
+  const align = idx >= dates.length - edge ? 'right' : idx < edge ? 'left' : 'center'
+  return {
+    name: text,
+    coord: [dates[idx], values[idx]],
+    symbol: 'circle',
+    symbolSize: 8,
+    itemStyle: { color, borderColor: '#0f172a', borderWidth: 1.5 },
+    label: {
+      show: true,
+      position,
+      align,
+      distance: 6,
+      formatter: text,
+      color,
+      fontSize: 11,
+      backgroundColor: 'rgba(15,23,42,0.85)',
+      padding: [2, 5],
+      borderRadius: 3,
+    },
+  }
+}
+
+/**
+ * 带符号的百分点差。
+ *
+ * @param v - 两个百分数之差
+ * @returns 文本，如 "+3.20pp"
+ */
+function formatPp(v: number): string {
+  return (v >= 0 ? '+' : '') + v.toFixed(2) + 'pp'
+}
 
 function statusLabel(status: string): string {
   return backtestStatusLabel(status)
@@ -852,9 +1178,56 @@ async function initCharts() {
   const benchmarkCum = benchmarkCumReturns.value
   const benchmarkPricesData = benchmarkPrices.value
   const showBench = hasBenchmark.value
+  const marks = showMarks.value
+  const lastIdx = dates.length - 1
+  const mdd = maxDrawdownEpisode.value
+  const longest = longestDrawdownEpisode.value
+  /** 联动图表共用横轴：类目一致，十字线与缩放才能逐日对齐 */
+  const xAxis = {
+    type: 'category',
+    data: dates,
+    axisLabel: { color: '#94a3b8', fontSize: 11 },
+    axisLine: { lineStyle: { color: '#334155' } },
+  }
+  /** 联动十字线：竖线贯穿各图，横向标签只在当前图显示 */
+  const axisPointer = { type: 'line', label: { show: false } }
+  const linked: (ECharts | null)[] = []
 
-  // 权益曲线（含基准对比叠加）
+  // 权益曲线（含基准对比叠加与关键点标注）
   if (equityChartEl.value) {
+    const markPoints: Record<string, unknown>[] = []
+    let markAreaData: Record<string, unknown>[][] = []
+    if (marks) {
+      if (mdd) {
+        const endIdx = mdd.recoveryIndex ?? lastIdx
+        markAreaData = [[
+          {
+            name: mdd.recoveryIndex === null
+              ? `最大回撤 · 水下 ${mdd.durationDays} 日（未修复）`
+              : `最大回撤 · 水下 ${mdd.durationDays} 日`,
+            xAxis: dates[mdd.peakIndex],
+            itemStyle: { color: 'rgba(239,68,68,0.08)' },
+          },
+          { xAxis: dates[endIdx] },
+        ]]
+        markPoints.push(keyPoint(dates, cumReturns, mdd.peakIndex, `前高 ${formatPct(cumReturns[mdd.peakIndex])}`, '#f59e0b', 'top'))
+        markPoints.push(keyPoint(dates, cumReturns, mdd.troughIndex, `谷底 ${formatPct(mdd.depthPct)}`, '#ef4444', 'bottom'))
+        if (mdd.recoveryIndex !== null) {
+          markPoints.push(keyPoint(dates, cumReturns, mdd.recoveryIndex, '修复', '#22c55e', 'top'))
+        }
+      }
+      const highIdx = argMax(cumReturns)
+      const showHigh = highIdx >= 0 && highIdx !== mdd?.peakIndex && highIdx !== lastIdx
+      if (showHigh) {
+        markPoints.push(keyPoint(dates, cumReturns, highIdx, `最高 ${formatPct(cumReturns[highIdx])}`, '#60a5fa', 'top'))
+      }
+      // 最高点贴近期末时期末标签改放下方，避免两条标签重叠
+      const highNearEnd = showHigh && lastIdx - highIdx < Math.max(5, Math.ceil(dates.length * 0.08))
+      markPoints.push(keyPoint(
+        dates, cumReturns, lastIdx, `期末 ${formatPct(cumReturns[lastIdx])}`, '#3b82f6', highNearEnd ? 'bottom' : 'top',
+      ))
+    }
+
     const series: Record<string, unknown>[] = [{
       name: '策略',
       type: 'line',
@@ -863,6 +1236,20 @@ async function initCharts() {
       symbol: 'none',
       lineStyle: { color: '#3b82f6', width: 2 },
       areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: 'rgba(59,130,246,0.2)' }, { offset: 1, color: 'rgba(59,130,246,0.02)' }] } },
+      markPoint: { animation: false, data: markPoints },
+      markArea: {
+        silent: true,
+        data: markAreaData,
+        label: { show: true, position: 'insideTop', color: '#f87171', fontSize: 10, distance: 4 },
+      },
+      markLine: {
+        silent: true,
+        symbol: 'none',
+        animation: false,
+        data: [{ yAxis: 0 }],
+        lineStyle: { color: '#475569', type: 'dashed', width: 1 },
+        label: { show: false },
+      },
     }]
     if (showBench) {
       series.push({
@@ -874,34 +1261,70 @@ async function initCharts() {
         lineStyle: { color: '#f59e0b', width: 1.5, type: 'dashed' },
       })
     }
-    await equityChart.render({
+    linked.push(await equityChart.render({
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
-        formatter: (params: { seriesName: string; value: number }[]) => {
-          let tip = ''
-          for (const p of params) {
-            tip += `${p.seriesName}: ${p.value.toFixed(2)}%<br/>`
+        axisPointer,
+        formatter: (params: { dataIndex: number }[]) => {
+          const i = params[0]?.dataIndex ?? 0
+          const row = store.dailyResults[i]
+          if (!row) return ''
+          let tip = `<b>${row.trade_date}</b><br/>策略: ${formatPct(row.cumulative_return)}`
+          if (showBench) {
+            tip += `<br/>基准: ${formatPct(benchmarkCum[i])}`
+            tip += `<br/>相对基准: ${formatPp(row.cumulative_return - benchmarkCum[i])}`
           }
+          tip += `<br/>当日收益: ${formatPct(row.portfolio_return)}`
+          tip += `<br/>回撤: ${row.drawdown.toFixed(2)}%`
           return tip
         },
       },
       legend: showBench ? { data: ['策略', '基准'], textStyle: { color: '#94a3b8', fontSize: 11 }, top: 0 } : undefined,
-      grid: { left: 60, right: 20, top: showBench ? 30 : 20, bottom: 40 },
-      xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 11 }, axisLine: { lineStyle: { color: '#334155' } } },
+      grid: { left: GRID_LEFT, right: GRID_RIGHT, top: showBench ? 34 : 24, bottom: 62 },
+      xAxis,
       yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: number) => v.toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+      dataZoom: zoomComponents(true),
       series,
-    })
+    }))
   }
 
-  // 回撤曲线
+  // 回撤曲线（标注最大回撤谷底与最长回撤期）
   if (drawdownChartEl.value) {
-    await drawdownChart.render({
+    const markPoints: Record<string, unknown>[] = []
+    let markAreaData: Record<string, unknown>[][] = []
+    if (marks) {
+      if (mdd) {
+        markPoints.push(keyPoint(
+          dates, drawdowns, mdd.troughIndex,
+          `最大回撤 ${drawdowns[mdd.troughIndex].toFixed(2)}%（${dates[mdd.troughIndex]}）`,
+          '#ef4444', 'bottom',
+        ))
+      }
+      if (longest) {
+        markAreaData = [[
+          {
+            name: longest.recoveryIndex === null
+              ? `最长水下 ${longest.durationDays} 日（未修复）`
+              : `最长水下 ${longest.durationDays} 日`,
+            xAxis: dates[longest.peakIndex],
+            itemStyle: { color: 'rgba(148,163,184,0.1)' },
+          },
+          { xAxis: dates[longest.recoveryIndex ?? lastIdx] },
+        ]]
+      }
+    }
+    linked.push(await drawdownChart.render({
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', formatter: (p: { name: string; value: number }[]) => `${p[0].name}<br/>回撤: ${p[0].value.toFixed(2)}%` },
-      grid: { left: 60, right: 20, top: 20, bottom: 40 },
-      xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 11 }, axisLine: { lineStyle: { color: '#334155' } } },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer,
+        formatter: (p: { name: string; value: number }[]) => `${p[0].name}<br/>回撤: ${p[0].value.toFixed(2)}%`,
+      },
+      grid: { left: GRID_LEFT, right: GRID_RIGHT, top: 20, bottom: 40 },
+      xAxis,
       yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: number) => v.toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+      dataZoom: zoomComponents(false),
       series: [{
         type: 'line',
         data: drawdowns,
@@ -909,16 +1332,23 @@ async function initCharts() {
         symbol: 'none',
         lineStyle: { color: '#ef4444', width: 1.5 },
         areaStyle: { color: 'rgba(239,68,68,0.15)' },
+        markPoint: { animation: false, data: markPoints },
+        markArea: {
+          silent: true,
+          data: markAreaData,
+          label: { show: true, position: 'insideBottom', color: '#94a3b8', fontSize: 10, distance: 4 },
+        },
       }],
-    })
+    }))
   }
 
   // 滚动夏普/索提诺（252 个交易日窗口，样本不足处留空）
   if (rollingChartEl.value && hasRollingMetrics.value) {
-    await rollingChart.render({
+    linked.push(await rollingChart.render({
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
+        axisPointer,
         formatter: (params: { name: string; seriesName: string; value: number | null }[]) => {
           let tip = params[0]?.name ? `${params[0].name}<br/>` : ''
           for (const p of params) {
@@ -929,9 +1359,10 @@ async function initCharts() {
         },
       },
       legend: { data: ['滚动夏普', '滚动索提诺'], textStyle: { color: '#94a3b8', fontSize: 11 }, top: 0 },
-      grid: { left: 60, right: 20, top: 30, bottom: 40 },
-      xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 11 }, axisLine: { lineStyle: { color: '#334155' } } },
+      grid: { left: GRID_LEFT, right: GRID_RIGHT, top: 30, bottom: 40 },
+      xAxis,
       yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: number) => v.toFixed(1) }, splitLine: { lineStyle: { color: '#1e293b' } } },
+      dataZoom: zoomComponents(false),
       series: [
         {
           name: '滚动夏普',
@@ -940,6 +1371,36 @@ async function initCharts() {
           smooth: true,
           symbol: 'none',
           lineStyle: { color: '#3b82f6', width: 1.8 },
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            animation: false,
+            data: [{ yAxis: 0 }],
+            lineStyle: { color: '#475569', type: 'dashed', width: 1 },
+            label: { show: false },
+          },
+          markPoint: {
+            animation: false,
+            symbol: 'circle',
+            symbolSize: 7,
+            data: marks
+              ? [
+                  { type: 'max', name: '最高', label: { position: 'top' } },
+                  { type: 'min', name: '最低', label: { position: 'bottom' } },
+                ]
+              : [],
+            itemStyle: { color: '#3b82f6', borderColor: '#0f172a', borderWidth: 1.5 },
+            label: {
+              show: true,
+              color: '#60a5fa',
+              fontSize: 11,
+              distance: 6,
+              backgroundColor: 'rgba(15,23,42,0.85)',
+              padding: [2, 5],
+              borderRadius: 3,
+              formatter: (p: { name: string; value: number }) => `夏普${p.name} ${p.value.toFixed(2)}`,
+            },
+          },
         },
         {
           name: '滚动索提诺',
@@ -950,7 +1411,7 @@ async function initCharts() {
           lineStyle: { color: '#a855f7', width: 1.8 },
         },
       ],
-    })
+    }))
   }
 
   // 仓位变化堆叠面积图（使用指数名称展示）
@@ -998,10 +1459,11 @@ async function initCharts() {
       data: store.dailyResults.map((r) => r.cash_ratio ? (r.cash_ratio * 100) : (100 - (r.total_exposure ?? 0) * 100)),
     })
 
-    await positionsChart.render({
+    linked.push(await positionsChart.render({
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
+        axisPointer,
         formatter: (params: { name: string; seriesName: string; value: number }[]) => {
           let tip = params[0].name + '<br/>'
           for (const p of params) {
@@ -1011,25 +1473,35 @@ async function initCharts() {
         },
       },
       legend: { data: legendData, textStyle: { color: '#94a3b8', fontSize: 11 }, top: 0, type: 'scroll' },
-      grid: { left: 60, right: 20, top: 40, bottom: 40 },
-      xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 10, interval: Math.floor(dates.length / 8) }, axisLine: { lineStyle: { color: '#334155' } } },
+      grid: { left: GRID_LEFT, right: GRID_RIGHT, top: 40, bottom: 40 },
+      xAxis,
       yAxis: { type: 'value', max: 100, axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: number) => v + '%' }, splitLine: { lineStyle: { color: '#1e293b' } } },
+      dataZoom: zoomComponents(false),
       series,
-    })
+    }))
   }
 
   // 择时状态 + 代理指数趋势（合并图表）
-  await initTimingChart(dates, benchmarkPricesData, showBench)
+  linked.push(await initTimingChart(dates, benchmarkPricesData, showBench))
+
+  // 全部图表加入同一联动分组：十字线、tooltip 与缩放区间互相同步
+  for (const chart of linked) bindLinkedChart(chart)
+  const echarts = await loadEcharts()
+  echarts.connect(CHART_GROUP)
 }
 
-/** 构建择时状态 + 代理指数趋势合并图表（每日归一化收盘价 + regime 背景着色） */
+/**
+ * 构建择时状态 + 代理指数趋势合并图表（每日归一化收盘价 + regime 背景着色）。
+ *
+ * @returns 图表实例；无择时或无基准（降级为时间线块）时为 null
+ */
 async function initTimingChart(
   dates: string[],
   prices: number[],
   showBench: boolean,
-) {
-  if (!timingChartEl.value || regimeTimeline.value.length === 0) return
-  if (!showBench) return // 无基准数据时使用降级方案（regime 时间线块）
+): Promise<ECharts | null> {
+  if (!timingChartEl.value || regimeTimeline.value.length === 0) return null
+  if (!showBench) return null // 无基准数据时使用降级方案（regime 时间线块）
 
 
   // 构建 regime → 颜色映射
@@ -1064,10 +1536,11 @@ async function initTimingChart(
     ])
   }
 
-  await timingChart.render({
+  return timingChart.render({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
+      axisPointer: { type: 'line', label: { show: false } },
       formatter: (params: { name: string; seriesName: string; value: number; axisValue: string }[]) => {
         const date = params[0]?.axisValue ?? ''
         let tip = `<b>${date}</b><br/>`
@@ -1083,20 +1556,21 @@ async function initTimingChart(
         return tip
       },
     },
-    grid: { left: 80, right: 20, top: 20, bottom: 40 },
+    grid: { left: GRID_LEFT, right: GRID_RIGHT, top: 28, bottom: 40 },
     xAxis: {
       type: 'category',
       data: dates,
       axisLabel: { color: '#94a3b8', fontSize: 11 },
       axisLine: { lineStyle: { color: '#334155' } },
     },
+    dataZoom: zoomComponents(false),
     yAxis: {
       type: 'value',
       name: '归一化价格',
       nameLocation: 'end',
       nameRotate: 0,
       nameGap: 24,
-      nameTextStyle: { color: '#94a3b8', fontSize: 10, align: 'left' },
+      nameTextStyle: { color: '#94a3b8', fontSize: 10, align: 'center' },
       axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: number) => v.toFixed(1) },
       splitLine: { lineStyle: { color: '#1e293b' } },
       scale: true,
@@ -1118,6 +1592,13 @@ async function initTimingChart(
     ],
   })
 }
+
+/** 关键点标注开关变化时重绘（缩放区间保留） */
+watch(showMarks, () => { void initCharts() })
+
+onUnmounted(() => {
+  void loadEcharts().then((echarts) => echarts.disconnect(CHART_GROUP))
+})
 
 /** 加载基准指数列表，构建 index_code → index_name 映射 */
 async function loadIndexNames() {
@@ -1317,6 +1798,45 @@ onMounted(async () => {
 }
 .chart-title, .table-title { font-size: 13px; font-weight: 600; color: var(--text-muted); margin-bottom: 12px; }
 .chart-container { width: 100%; height: 260px; }
+.chart-tall { height: 340px; }
+
+/* 权益曲线标题行：标题 + 区间工具栏 */
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 10px;
+}
+.chart-head .chart-title { margin-bottom: 0; display: inline-flex; align-items: center; gap: 4px; }
+.zoom-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.preset-btn.preset-active { border-color: var(--accent); color: var(--accent); background: rgba(59, 130, 246, 0.12); }
+.year-select {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.mark-toggle { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; color: var(--text-muted); cursor: pointer; }
+
+/* 缩放区间统计条 */
+.range-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-sm);
+  background: rgba(148, 163, 184, 0.06);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.range-stats b { font-weight: 600; font-family: var(--font-mono); }
+.range-dates { color: var(--text); font-family: var(--font-mono); }
+.range-muted { color: var(--text-muted); font-family: inherit; }
 .chart-short { height: 180px; }
 
 .data-table { width: 100%; border-collapse: collapse; }
