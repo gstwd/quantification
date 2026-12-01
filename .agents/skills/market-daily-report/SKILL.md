@@ -27,7 +27,8 @@ description: >
 4. **不启动 API、worker 或数据同步。** `snapshot` 是只读命令；数据缺失时向用户说明并停止，
    不自行执行 `POST /api/data-management/operations`。
 5. **不修改事实块。** `market_snapshot`、`timeline`、`sentiment`、`market_signals`、
-   异动（含 `anomaly_clusters` 聚集）、行业、风格、宏观与 `watch_review`（上一交易日观察项回顾）
+   异动（含 `anomaly_clusters` 聚集）、行业、风格、宏观、`watch_review`（上一交易日观察项回顾）
+   与 `extreme_indicators`（极端技术指标）
    由 CLI 生成。只填写标题、新闻、核验、解读、风险和观察事项。
 6. **新闻必须可审计并按窗口使用。** 每条新闻必须有 http/https URL、发布方、发布时间、
    核验状态、影响方向、强度、影响时间窗和受影响市场/行业/主题。上一交易日 15:00 至
@@ -74,6 +75,8 @@ description: >
    - 写 1–3 条 `watch_items` 和 0–5 条 `calendar_items`；能量化的确认 / 反证条件同时写成
      `confirm_rule` / `invalidate_rule`（见内容契约），下一交易日快照会自动判定；
    - 解读中引用 `watch_review` 说明上一日观察项的兑现情况，`manual` 项需按文字条件人工说明；
+   - `extreme_indicators` 非空时在摘要或解读中提示（如“上证 J 值处在 2000 年以来前 1.1%”），
+     只描述状态和历史罕见程度，不写“极端之后通常上涨 / 下跌”一类条件概率；
    - 保留事实块的数值、排序、基准、时间窗和 warnings。
 6. 校验：
 

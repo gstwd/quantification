@@ -2141,6 +2141,26 @@ export interface DailyReportAnomalyCluster {
   sample_names: string[]
 }
 
+/** 处在历史尾部的指数技术指标；分位与排名相对 sample_start 起、报告日之前的交易日。 */
+export interface DailyReportExtremeIndicator {
+  index_code: string
+  index_name: string
+  key: string
+  label: string
+  value: number
+  display_value: string
+  side: 'high' | 'low'
+  /** extreme：更极端的历史占比 ≤1%；notable：≤5%。 */
+  level: 'extreme' | 'notable'
+  percentile: number
+  tail_pct: number
+  rank: number
+  sample_days: number
+  sample_start: string
+  streak_days: number
+  previous_date: string | null
+}
+
 /** 行业或主题的涨跌快照。 */
 export interface DailyReportIndustryMove {
   code: string
@@ -2287,6 +2307,8 @@ export interface DailyReportContent {
   watch_review?: DailyReportWatchReview[]
   /** 异动行业 / 主题聚集；存量 v1 日报没有该字段。 */
   anomaly_clusters?: DailyReportAnomalyCluster[]
+  /** 极端技术指标；存量日报没有该字段或为空。 */
+  extreme_indicators?: DailyReportExtremeIndicator[]
 }
 
 /** 已发布日报摘要。 */

@@ -172,7 +172,7 @@ HTTP → api/routers → services → engine
 - 页面 `/daily-report` 和 API `/api/daily-reports` 只读已发布版本，不触发新闻抓取、数据同步、生成任务或重算历史事实。
 - `quant-postgres` MCP 只供开发审计和临时研究，不是日报运行依赖；不恢复已下线的新闻库、舆情分析、独立调度器或后台任务。
 - 日报是研究信息，不生成交易建议、预测概率或自动交易信号；收盘后新闻只能进入下一交易日观察。
-- 日报内容版本为 `daily_report_v2`：观察项可带结构化 `confirm_rule` / `invalidate_rule`，下一交易日快照用当日数据判定成事实块 `watch_review`；异动按门槛筛选（指数取自启用基准指数池），`anomaly_clusters` 汇总行业 / 主题聚集。存量 v1 日报只读，与 v2 异动口径不可直接比较。
+- 日报内容版本为 `daily_report_v2`：观察项可带结构化 `confirm_rule` / `invalidate_rule`，下一交易日快照用当日数据判定成事实块 `watch_review`；异动按门槛筛选（指数取自启用基准指数池），`anomaly_clusters` 汇总行业 / 主题聚集；`extreme_indicators` 列出上证指数处在 2000 年以来历史 5% 尾部的技术指标（正式因子与日线现算、不落库，只写状态与罕见程度，不写条件概率）。存量 v1 日报只读，与 v2 异动口径不可直接比较。
 
 ### 个人市场预测与经验卡
 

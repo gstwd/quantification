@@ -25,6 +25,11 @@ from quant_etf_api.domain.research.daily_report import (
     sentiment_state,
     summarize_anomaly_history,
 )
+from quant_etf_api.domain.research.extreme_indicators import (
+    ExtremeIndicatorSpec,
+    detect_extremes,
+    up_down_streaks,
+)
 from quant_etf_api.factors.macro_period import macro_available_date
 from quant_etf_api.infra.db.models.daily_report import MarketDailyReportModel
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
@@ -51,6 +56,47 @@ _THEME_LAG_CODES = ("H30269", "000015", "399998", "000932", "399965")
 _ANOMALY_THEME_CODES = set(_THEME_LEADER_CODES + _THEME_LAG_CODES)
 _BROAD_INDEX_NAMES = {"沪深300", "中证500", "中证1000指数", "上证50"}
 _ANOMALY_HISTORY_WINDOW = 20
+_EXTREME_INDEX_CODES = ("000001",)
+# 1996 年底起才有涨跌停；样本从 2000 年起，避开早期无涨跌停阶段的极端值。
+_EXTREME_SAMPLE_START = date(2000, 1, 1)
+_EXTREME_FACTOR_REFS: tuple[tuple[str, str, dict[str, Any]], ...] = (
+    ("rsi6", "rsi", {"period": 6}),
+    ("rsi14", "rsi", {"period": 14}),
+    ("kdj_j", "kdj", {"output": "j"}),
+    ("bias20", "ma_deviation", {"period": 20}),
+    ("bias60", "ma_deviation", {"period": 60}),
+    ("bias250", "ma_deviation", {"period": 250}),
+    ("volatility20", "volatility", {"period": 20}),
+    ("drawdown250", "drawdown", {"period": 250}),
+)
+_EXTREME_STREAK_KEY = "index.up_down_streak"
+
+
+def _extreme_specs() -> tuple[ExtremeIndicatorSpec, ...]:
+    """返回日报监测的极端指标清单；因子类指标复用正式因子模板口径。"""
+    factor_key = {
+        key: MarketFeatureService.feature_key(
+            {"source": "factor", "key": template, "params": params}
+        )
+        for key, template, params in _EXTREME_FACTOR_REFS
+    }
+    return (
+        ExtremeIndicatorSpec("rsi6", "RSI6", factor_key["rsi6"], ""),
+        ExtremeIndicatorSpec("rsi14", "RSI14", factor_key["rsi14"], ""),
+        ExtremeIndicatorSpec("kdj_j", "KDJ J 值", factor_key["kdj_j"], ""),
+        ExtremeIndicatorSpec("bias20", "20 日均线乖离", factor_key["bias20"], "%"),
+        ExtremeIndicatorSpec("bias60", "60 日均线乖离", factor_key["bias60"], "%"),
+        ExtremeIndicatorSpec("bias250", "250 日均线乖离", factor_key["bias250"], "%"),
+        ExtremeIndicatorSpec("volatility20", "20 日年化波动率", factor_key["volatility20"], "%"),
+        # 回撤只有向下的极端；贴近高点时大量取 0，高侧分位没有意义。
+        ExtremeIndicatorSpec(
+            "drawdown250", "250 日回撤", factor_key["drawdown250"], "%", ("low",)
+        ),
+        ExtremeIndicatorSpec("return_1d", "单日涨跌幅", "index.return_1d", "%"),
+        ExtremeIndicatorSpec("return_20d", "20 日涨跌幅", "index.return_20d", "%"),
+        ExtremeIndicatorSpec("volume_ratio_20d", "20 日量比", "index.volume_ratio_20d", "倍"),
+        ExtremeIndicatorSpec("up_down_streak", "连涨 / 连跌", _EXTREME_STREAK_KEY, "天"),
+    )
 
 
 class DailyReportBlockedError(ValueError):
@@ -205,6 +251,10 @@ class DailyReportService:
         watch_review = self._watch_review(
             report_date, timeline_dates, stock_stats, limit_map, pcr_map
         )
+        extreme_indicators, extreme_warnings = self._extreme_indicators(report_date)
+        if extreme_warnings:
+            warnings.extend(extreme_warnings)
+            readiness_status = "partial"
         facts_payload = {
             "report_date": report_date.isoformat(),
             "next_trade_date": next_trade_date.isoformat(),
@@ -230,6 +280,7 @@ class DailyReportService:
             "warnings": list(dict.fromkeys(warnings)),
             "watch_review": watch_review,
             "anomaly_clusters": anomaly_clusters,
+            "extreme_indicators": extreme_indicators,
         }
         facts = DailyReportFacts.model_validate(facts_payload)
         facts_json = facts.model_dump(mode="json")
@@ -254,6 +305,65 @@ class DailyReportService:
             facts=facts,
             draft=draft,
         )
+
+    def _extreme_indicators(self, report_date: date) -> tuple[list[dict[str, Any]], list[str]]:
+        """判定监测指数在报告日处在历史尾部的技术指标。
+
+        因子类指标经 ``MarketFeatureService`` 用正式因子现算、不落库；
+        连涨连跌由指数收盘价现算。
+
+        Args:
+            report_date: 报告交易日。
+
+        Returns:
+            (极端指标事实, 行情缺失警告)。
+        """
+        feature_service = MarketFeatureService(self._db)
+        refs = [
+            {"source": "factor", "key": template, "params": params}
+            for _, template, params in _EXTREME_FACTOR_REFS
+        ]
+        specs = _extreme_specs()
+        names = self._repo.index_names(list(_EXTREME_INDEX_CODES))
+        items: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        for code in _EXTREME_INDEX_CODES:
+            name = names.get(code, code)
+            dates, rows, closes = feature_service.build_feature_series(
+                index_code=code,
+                start_date=_EXTREME_SAMPLE_START,
+                end_date=report_date,
+                feature_refs=refs,
+                include_market_features=False,
+            )
+            if not dates or dates[-1] != report_date:
+                warnings.append(f"{name}缺少 {report_date} 行情，极端指标未判定")
+                continue
+            for row, streak in zip(rows, up_down_streaks(closes)):
+                row[_EXTREME_STREAK_KEY] = streak
+            for reading in detect_extremes(dates, rows, specs, _EXTREME_SAMPLE_START):
+                items.append(
+                    {
+                        "index_code": code,
+                        "index_name": name,
+                        "key": reading.key,
+                        "label": reading.label,
+                        "value": reading.value,
+                        "display_value": reading.display_value,
+                        "side": reading.side,
+                        "level": reading.level,
+                        "percentile": reading.percentile,
+                        "tail_pct": reading.tail_pct,
+                        "rank": reading.rank,
+                        "sample_days": reading.sample_days,
+                        "sample_start": reading.sample_start.isoformat(),
+                        "streak_days": reading.streak_days,
+                        "previous_date": (
+                            reading.previous_date.isoformat() if reading.previous_date else None
+                        ),
+                    }
+                )
+        return items, warnings
 
     def _watch_review(
         self,

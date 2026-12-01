@@ -138,6 +138,30 @@ class DailyReportAnomalyCluster(_StrictModel):
     sample_names: list[str]
 
 
+class DailyReportExtremeIndicator(_StrictModel):
+    """处在历史尾部的指数技术指标。
+
+    指标由正式因子与指数日线现算；分位与排名相对 ``sample_start`` 起、
+    报告日之前的全部有效交易日。
+    """
+
+    index_code: str
+    index_name: str
+    key: str
+    label: str
+    value: float
+    display_value: str
+    side: Literal["high", "low"]
+    level: Literal["extreme", "notable"]
+    percentile: float = Field(ge=0, le=100)
+    tail_pct: float = Field(ge=0, le=100)
+    rank: int = Field(ge=1)
+    sample_days: int = Field(ge=1)
+    sample_start: date
+    streak_days: int = Field(ge=1)
+    previous_date: date | None = None
+
+
 class DailyReportIndustryMove(_StrictModel):
     """行业或主题的涨跌快照。"""
 
@@ -284,6 +308,7 @@ class DailyReportFacts(_StrictModel):
     warnings: list[str]
     watch_review: list[DailyReportWatchReview] = Field(default_factory=list)
     anomaly_clusters: list[DailyReportAnomalyCluster] = Field(default_factory=list)
+    extreme_indicators: list[DailyReportExtremeIndicator] = Field(default_factory=list)
 
 
 class DailyReportContent(DailyReportFacts):

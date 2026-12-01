@@ -164,6 +164,10 @@ export const demoDailyReport: DailyReportDetail = {
       { dimension: 'industry', name: '电子', count: 7, up_count: 7, down_count: 0, avg_change_1d_pct: 7.82, avg_change_5d_pct: 15.4, sample_names: ['科技成长样本', '算力样本', '存储样本'] },
       { dimension: 'theme', name: 'AI 硬件', count: 5, up_count: 5, down_count: 0, avg_change_1d_pct: 8.1, avg_change_5d_pct: 17.2, sample_names: ['科技成长样本', '算力样本'] },
     ],
+    extreme_indicators: [
+      { index_code: '000001', index_name: '上证指数', key: 'kdj_j', label: 'KDJ J 值', value: 127.27, display_value: '127.27', side: 'high', level: 'notable', percentile: 98.88, tail_pct: 1.12, rank: 74, sample_days: 6519, sample_start: '2000-01-04', streak_days: 1, previous_date: '2026-09-22' },
+      { index_code: '000001', index_name: '上证指数', key: 'up_down_streak', label: '连涨 / 连跌', value: 6, display_value: '连涨 6 天', side: 'high', level: 'extreme', percentile: 99.2, tail_pct: 0.4, rank: 25, sample_days: 6519, sample_start: '2000-01-04', streak_days: 3, previous_date: '2025-12-26' },
+    ],
   },
   anomaly_history: [
     { code: 'DEMO01', window_trade_days: 20, covered_reports: 18, appearances: 4, consecutive_days: 3, first_seen_date: '2026-11-12' },

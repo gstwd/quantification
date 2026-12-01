@@ -465,6 +465,36 @@
               <p>{{ component.note }}</p>
             </div>
           </div>
+
+          <div v-if="report.extreme_indicators?.length" class="extreme-indicators">
+            <div class="subsection-heading">
+              <h3>极端技术指标</h3>
+              <span>
+                与 {{ report.extreme_indicators[0].sample_start.slice(0, 4) }} 年以来历史相比处在前 / 后 5% 的指标
+              </span>
+            </div>
+            <article
+              v-for="item in report.extreme_indicators"
+              :key="`${item.index_code}-${item.key}-${item.side}`"
+              class="extreme-row"
+            >
+              <div>
+                <strong>{{ item.label }}</strong>
+                <small>{{ item.index_name }}</small>
+              </div>
+              <span>
+                {{ item.display_value }}
+                <em :class="`extreme-${item.level}`">{{ extremeLevelLabel(item) }}</em>
+              </span>
+              <span>
+                历史分位 {{ item.percentile.toFixed(1) }} · 第 {{ item.rank }} {{ item.side === 'high' ? '高' : '低' }}
+                <small>/ {{ item.sample_days }} 天</small>
+              </span>
+              <small>
+                已连续 {{ item.streak_days }} 天{{ item.previous_date ? ` · 上次 ${item.previous_date}` : '' }}
+              </small>
+            </article>
+          </div>
         </section>
 
         <section id="market" class="report-section">
@@ -1029,6 +1059,7 @@ import {
 import type {
   DailyReportClaimStatus,
   DailyReportDetail,
+  DailyReportExtremeIndicator,
   DailyReportWatchReview,
   ForecastInvalidation,
   DailyReportImpact,
@@ -1679,6 +1710,12 @@ function formatCompactAmount(value: number): string {
  * @param value - 数值
  * @returns CSS 类名
  */
+/** 极端指标等级与方向的简短说明。 */
+function extremeLevelLabel(item: DailyReportExtremeIndicator): string {
+  const side = item.side === 'high' ? '偏高' : '偏低'
+  return item.level === 'extreme' ? `极端${side} · 尾部 ${item.tail_pct.toFixed(1)}%` : `${side} · 尾部 ${item.tail_pct.toFixed(1)}%`
+}
+
 function changeClass(value: number): string {
   if (value > 0) return 'text-rise'
   if (value < 0) return 'text-fall'
@@ -3185,6 +3222,47 @@ onMounted(() => {
   margin-top: 26px;
 }
 
+.extreme-indicators {
+  margin-top: 26px;
+}
+
+.extreme-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(170px, 1fr) minmax(180px, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--report-line-soft);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.extreme-row strong {
+  font-size: 12px;
+}
+
+.extreme-row small {
+  margin-left: 6px;
+  color: var(--report-muted);
+  font-size: 8px;
+}
+
+.extreme-row > small {
+  margin-left: 0;
+}
+
+.extreme-row em {
+  margin-left: 6px;
+  font-style: normal;
+  font-size: 9px;
+  color: var(--report-muted);
+}
+
+.extreme-row em.extreme-extreme {
+  color: var(--report-gold);
+  font-weight: 600;
+}
+
 .cluster-row {
   display: grid;
   grid-template-columns: minmax(120px, 0.8fr) 150px 180px minmax(0, 1.2fr);
@@ -4197,7 +4275,8 @@ onMounted(() => {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .cluster-row {
+  .cluster-row,
+  .extreme-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
@@ -4402,7 +4481,8 @@ onMounted(() => {
     gap: 4px;
   }
 
-  .cluster-row {
+  .cluster-row,
+  .extreme-row {
     grid-template-columns: 1fr;
     gap: 3px;
   }
