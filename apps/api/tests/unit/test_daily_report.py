@@ -423,6 +423,24 @@ class TestWatchReview:
         ) == []
 
 
+class TestMacroItemsAsOf:
+    """宏观背景指标按报告日可见性取数。"""
+
+    def test_excludes_periods_published_after_report_date(self) -> None:
+        """历史补跑时，报告日之后才公布的月度数据不得进入事实块。"""
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.macro_rows.return_value = [
+            {"indicator_code": "pmi", "period": "2026-09", "period_date": date(2026, 9, 1), "value": 50.1, "unit": "%"},
+            {"indicator_code": "pmi", "period": "2026-10", "period_date": date(2026, 10, 1), "value": 49.3, "unit": "%"},
+            {"indicator_code": "pmi", "period": "2026-11", "period_date": date(2026, 11, 1), "value": 49.4, "unit": "%"},
+        ]
+        historical = service._macro_items(date(2026, 11, 23))
+        assert historical[0]["period"] == "2026-10"
+        assert historical[0]["value"] == "49.3%"
+        latest = service._macro_items(date(2026, 12, 1))
+        assert latest[0]["period"] == "2026-11"
+
 class TestAnomalyRadarV2:
     """异动门槛与行业 / 主题聚集。"""
 

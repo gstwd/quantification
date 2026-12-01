@@ -25,6 +25,7 @@ from quant_etf_api.domain.research.daily_report import (
     sentiment_state,
     summarize_anomaly_history,
 )
+from quant_etf_api.factors.macro_period import macro_available_date
 from quant_etf_api.infra.db.models.daily_report import MarketDailyReportModel
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
 from quant_etf_api.infra.time import CHINA_TZ, now_cn, utcnow_aware
@@ -200,7 +201,7 @@ class DailyReportService:
             report_date, timeline_dates, index_by_code
         )
         index_anomalies = self._index_anomalies(report_date, timeline_dates, index_by_code)
-        macro_items = self._macro_items()
+        macro_items = self._macro_items(report_date)
         watch_review = self._watch_review(
             report_date, timeline_dates, stock_stats, limit_map, pcr_map
         )
@@ -945,8 +946,11 @@ class DailyReportService:
         )
         return candidates[:5]
 
-    def _macro_items(self) -> list[dict[str, Any]]:
-        """生成最近发布期的四个宏观背景指标。"""
+    def _macro_items(self, report_date: date) -> list[dict[str, Any]]:
+        """生成截至报告日已发布的最近一期四个宏观背景指标。
+
+        按 ``macro_available_date`` 叠加发布滞后过滤，历史补跑不得看到报告日后才公布的数据。
+        """
         definitions = {
             "pmi": ("制造业 PMI", "neutral"),
             "cpi": ("CPI 同比", "neutral"),
@@ -956,8 +960,13 @@ class DailyReportService:
         rows = self._repo.macro_rows()
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in rows:
-            if row.get("indicator_code") in definitions:
-                grouped[str(row["indicator_code"])].append(row)
+            code = row.get("indicator_code")
+            if code not in definitions:
+                continue
+            available = macro_available_date(str(code), str(row.get("period") or ""))
+            if available is None or available > report_date:
+                continue
+            grouped[str(code)].append(row)
         result = []
         for code, (label, tone) in definitions.items():
             values = sorted(

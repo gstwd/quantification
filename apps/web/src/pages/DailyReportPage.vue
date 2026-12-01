@@ -3163,6 +3163,11 @@ onMounted(() => {
   box-shadow: inset 2px 0 0 var(--report-gold);
 }
 
+/* 首张卡片默认左内边距为 0（与栏目左缘对齐），带金色标记时需让出空间，避免文本贴住色条。 */
+.index-anomaly.is-recurring:first-child {
+  padding-left: 12px;
+}
+
 .anomaly-title-row .anomaly-streak {
   display: block;
   width: auto;
@@ -4145,6 +4150,10 @@ onMounted(() => {
 
   .index-anomaly:first-child {
     border-top: 0;
+  }
+
+  .index-anomaly.is-recurring {
+    padding-left: 12px;
   }
 
   .stock-anomaly-head {
