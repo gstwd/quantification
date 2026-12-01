@@ -171,6 +171,30 @@ export interface IndicatorBreakout {
   kind: 'up' | 'down'
 }
 
+/** 价格与指标的背离标注声明 */
+export interface IndicatorDivergenceSpec {
+  /** 与价格比较的分量键 */
+  key: string
+  /** 文案中的指标名称（如 DIF、RSI） */
+  label: string
+  /** 顶背离要求前一个指标高点高于该值（如 DIF > 0），缺省不限制 */
+  topAbove?: number
+  /** 底背离要求前一个指标低点低于该值（如 DIF < 0），缺省不限制 */
+  bottomBelow?: number
+}
+
+/** 一次价格与指标的背离：两个相邻的价格摆动点与对应的指标极值 */
+export interface IndicatorDivergence {
+  /** top=顶背离（价格高点抬高、指标高点走低）；bottom=底背离（价格低点下移、指标低点抬高） */
+  kind: 'top' | 'bottom'
+  /** 前后两个价格摆动点的下标 */
+  priceFrom: number
+  priceTo: number
+  /** 前后两个摆动点附近的指标极值下标 */
+  valueFrom: number
+  valueTo: number
+}
+
 /** 解读函数的输入：按日期对齐后的各分量序列与事件 */
 export interface IndicatorSnapshot {
   dates: string[]
@@ -182,6 +206,8 @@ export interface IndicatorSnapshot {
   breakouts: IndicatorBreakout[]
   /** 收盘价穿越分量的事件（golden=上穿，dead=下穿） */
   priceCrosses: IndicatorCross[]
+  /** 价格与指标的背离（无 K 线或预设未声明时为空） */
+  divergences: IndicatorDivergence[]
 }
 
 /** 因子专属展示预设 */
@@ -214,6 +240,8 @@ export interface IndicatorPreset {
   thresholdEvents?: IndicatorThresholdEvent[]
   /** 主图通道 */
   channel?: IndicatorChannel
+  /** 价格与指标的顶 / 底背离标注（需要 K 线） */
+  divergence?: IndicatorDivergenceSpec
   /** 副图附带的量能柱：成交量或成交额 */
   volumePane?: 'volume' | 'amount'
   /**
@@ -333,6 +361,106 @@ export function detectBreakouts(
     prevState = state
   }
   return result
+}
+
+/** 价格摆动点左右各需的 K 线数；摆动点在右侧满这么多根 K 线后才确认 */
+export const PIVOT_SPAN = 5
+/** 构成背离的两个摆动点最少相隔的交易日数，过近的高低点多为同一波段内的噪声 */
+const DIVERGENCE_MIN_GAP = 10
+/** 构成背离的两个摆动点最多相隔的交易日数，过远的高低点已不属于同一段行情 */
+const DIVERGENCE_MAX_GAP = 80
+/** 在价格摆动点前后这么多根 K 线内取指标极值，容纳指标相对价格的滞后 */
+const DIVERGENCE_VALUE_SEARCH = 3
+
+/**
+ * 找出序列的摆动高点或低点：左侧 span 根严格低于（高于）、右侧 span 根不高于（不低于）当日；
+ * 平台顶 / 底只记第一天。窗口内有缺失值时不认定。
+ *
+ * @param series - 价格序列（最高价或最低价）
+ * @param mode - high=摆动高点；low=摆动低点
+ * @param span - 左右窗口长度
+ * @returns 摆动点下标（升序）
+ */
+export function findPivots(series: (number | null)[], mode: 'high' | 'low', span: number = PIVOT_SPAN): number[] {
+  const result: number[] = []
+  for (let i = span; i < series.length - span; i += 1) {
+    const v = series[i]
+    if (v === null) continue
+    let ok = true
+    for (let j = i - span; j <= i + span && ok; j += 1) {
+      if (j === i) continue
+      const w = series[j]
+      if (w === null) ok = false
+      else if (mode === 'high') ok = j < i ? w < v : w <= v
+      else ok = j < i ? w > v : w >= v
+    }
+    if (ok) result.push(i)
+  }
+  return result
+}
+
+/**
+ * 在指定下标附近找指标极值所在下标；右端不超过摆动点的确认日，避免用到未来数据。
+ *
+ * @param values - 指标序列
+ * @param center - 价格摆动点下标
+ * @param mode - high=取最大值；low=取最小值
+ * @returns 极值下标，窗口内全部缺失时为 -1
+ */
+function extremeNear(values: (number | null)[], center: number, mode: 'high' | 'low'): number {
+  let best = -1
+  const end = Math.min(values.length - 1, center + DIVERGENCE_VALUE_SEARCH)
+  for (let i = Math.max(0, center - DIVERGENCE_VALUE_SEARCH); i <= end; i += 1) {
+    const v = values[i]
+    if (v === null || v === undefined) continue
+    const cur = best < 0 ? null : (values[best] as number)
+    if (cur === null || (mode === 'high' ? v > cur : v < cur)) best = i
+  }
+  return best
+}
+
+/**
+ * 识别价格与指标的顶 / 底背离：比较相邻两个价格摆动高点（低点），价格创出更高的高点
+ * 而指标高点走低记为顶背离，价格创出更低的低点而指标低点抬高记为底背离。
+ *
+ * @param highs - 最高价序列
+ * @param lows - 最低价序列
+ * @param values - 指标序列
+ * @param spec - 背离声明（含可选的指标位置过滤）
+ * @returns 按后一个摆动点升序的背离列表
+ */
+export function detectDivergences(
+  highs: (number | null)[],
+  lows: (number | null)[],
+  values: (number | null)[],
+  spec: IndicatorDivergenceSpec,
+): IndicatorDivergence[] {
+  const result: IndicatorDivergence[] = []
+  const scan = (kind: 'top' | 'bottom'): void => {
+    const mode = kind === 'top' ? 'high' : 'low'
+    const prices = kind === 'top' ? highs : lows
+    const pivots = findPivots(prices, mode)
+    for (let n = 1; n < pivots.length; n += 1) {
+      const p1 = pivots[n - 1]
+      const p2 = pivots[n]
+      const gap = p2 - p1
+      if (gap < DIVERGENCE_MIN_GAP || gap > DIVERGENCE_MAX_GAP) continue
+      const v1 = extremeNear(values, p1, mode)
+      const v2 = extremeNear(values, p2, mode)
+      if (v1 < 0 || v2 < 0) continue
+      const a = values[v1] as number
+      const b = values[v2] as number
+      const x = prices[p1] as number
+      const y = prices[p2] as number
+      const hit = kind === 'top'
+        ? y > x && b < a && (spec.topAbove === undefined || a > spec.topAbove)
+        : y < x && b > a && (spec.bottomBelow === undefined || a < spec.bottomBelow)
+      if (hit) result.push({ kind, priceFrom: p1, priceTo: p2, valueFrom: v1, valueTo: v2 })
+    }
+  }
+  scan('top')
+  scan('bottom')
+  return result.sort((a, b) => a.priceTo - b.priceTo)
 }
 
 /**
@@ -507,6 +635,22 @@ function describeLastHit(snapshot: IndicatorSnapshot): string | null {
 }
 
 /**
+ * 生成最近一次价格与指标背离的描述文案。
+ *
+ * @param snapshot - 对齐后的数据
+ * @param label - 指标名称
+ * @returns 描述文案；区间内无背离时为 null
+ */
+function describeLastDivergence(snapshot: IndicatorSnapshot, label: string): string | null {
+  const last = snapshot.divergences[snapshot.divergences.length - 1]
+  if (!last) return null
+  const name = last.kind === 'top' ? '顶背离' : '底背离'
+  const shape = last.kind === 'top' ? `价格高点抬高而 ${label} 高点走低` : `价格低点下移而 ${label} 低点抬高`
+  const date = snapshot.dates[last.priceTo]
+  return `最近一次${name}（${shape}）：${whenText(snapshot.dates, date)}`
+}
+
+/**
  * 读取参数中的整数周期。
  *
  * @param params - 模板参数
@@ -531,10 +675,12 @@ const MACD_PRESET: IndicatorPreset = {
   bands: [],
   crossPair: ['dif', 'dea'],
   crossLabels: { golden: '金叉', dead: '死叉' },
+  divergence: { key: 'dif', label: 'DIF', topAbove: 0, bottomBelow: 0 },
   guide: [
     'DIF = 快线 EMA − 慢线 EMA，反映短期均线相对长期均线的偏离；DEA 是 DIF 的平滑线；柱体 = 2 ×（DIF − DEA）。',
     'DIF 上穿 DEA 记为金叉（绿色标记），下穿记为死叉（红色标记）；DIF 在零轴上方说明快线 EMA 高于慢线 EMA。',
     '柱体由负转正、或绿柱连续放大，表示 DIF 相对 DEA 的领先在扩大；柱体收敛表示领先在缩小。',
+    'K 线与 DIF 上的红色连线为顶背离（零轴上方），绿色连线为底背离（零轴下方）；摆动点需右侧 5 根 K 线确认。',
   ],
   describe(snapshot) {
     const dif = snapshot.values.dif ?? []
@@ -561,6 +707,8 @@ const MACD_PRESET: IndicatorPreset = {
       v >= 0 ? '零轴上方' : '零轴下方',
     )
     if (cross) lines.push(cross)
+    const divergence = describeLastDivergence(snapshot, 'DIF')
+    if (divergence) lines.push(divergence)
     return lines
   },
 }
@@ -642,10 +790,12 @@ const RSI_PRESET: IndicatorPreset = {
     { key: 'rsi', value: 30, direction: 'up', label: '自超卖区回升（上穿 30）', short: '升', color: RISE_COLOR },
     { key: 'rsi', value: 70, direction: 'down', label: '自超买区回落（下穿 70）', short: '落', color: FALL_COLOR },
   ],
+  divergence: { key: 'rsi', label: 'RSI', topAbove: 50, bottomBelow: 50 },
   guide: [
     'RSI = 近 N 日平均涨幅 /（平均涨幅 + 平均跌幅）× 100，取值 0~100；50 表示涨跌力量相当。',
     '高于 70 处于超买区（浅红带），低于 30 处于超卖区（浅绿带）。',
     '自超卖区回升（上穿 30）记绿色「升」标记，自超买区回落（下穿 70）记红色「落」标记。',
+    'K 线与 RSI 上的红色连线为顶背离（前高 RSI > 50），绿色连线为底背离（前低 RSI < 50）；摆动点需右侧 5 根 K 线确认。',
   ],
   describe(snapshot) {
     const rsi = snapshot.values.rsi ?? []
@@ -661,6 +811,8 @@ const RSI_PRESET: IndicatorPreset = {
     }
     const hit = describeLastHit(snapshot)
     if (hit) lines.push(hit)
+    const divergence = describeLastDivergence(snapshot, 'RSI')
+    if (divergence) lines.push(divergence)
     return lines
   },
 }

@@ -28,9 +28,9 @@
 /**
  * 因子专属指标图（MACD、KDJ、RSI、多均线、通道、量比、估值分位、形态事件等）。
  *
- * 上方为指数 K 线主图（可叠加均线、通道、背景高亮，以及突破 / 穿越 / 形态事件标记），
+ * 上方为指数 K 线主图（可叠加均线、通道、背景高亮，突破 / 穿越 / 形态事件标记与背离连线），
  * 下方为指标副图（折线 / 阈值着色柱体 / 面积、参考线、色带、均值 ±σ 或分位线、
- * 成交量柱、交叉与阈值穿越标注），两图共用时间轴并联动缩放；图表上方给出最新取值
+ * 成交量柱、交叉、阈值穿越与背离标注），两图共用时间轴并联动缩放；图表上方给出最新取值
  * 与形态描述。数据由父页面按预设分量查询后传入，派生分量在本组件内计算；
  * 系列与标注的构建逻辑在 utils/indicatorSeries.ts，与指数详情页多副图共用。
  */
@@ -42,6 +42,7 @@ import { useChart } from '../../composables/useChart'
 import { FALL_COLOR, RISE_COLOR, type IndicatorComponent, type IndicatorPreset } from '../../utils/factorPresets'
 import {
   barTooltipLines,
+  buildCandleDivergenceLines,
   buildCandleEventPoints,
   buildChannelSeries,
   buildComponentSeries,
@@ -171,6 +172,7 @@ async function render(): Promise<void> {
   }
 
   const highlight = buildMainHighlightData(c)
+  const divergenceLines = buildCandleDivergenceLines(c)
   const candleSeries = {
     name: 'K线',
     type: 'candlestick',
@@ -186,6 +188,9 @@ async function render(): Promise<void> {
       data: buildCandleEventPoints(c),
     },
     markArea: highlight.length > 0 ? { silent: true, data: highlight } : undefined,
+    markLine: divergenceLines.length > 0
+      ? { symbol: 'none', silent: true, animation: false, data: divergenceLines }
+      : undefined,
   }
   const tooltip = {
     trigger: 'axis',

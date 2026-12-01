@@ -13,6 +13,7 @@ import {
   barColor,
   detectBreakouts,
   detectCrosses,
+  detectDivergences,
   detectThresholdHits,
   eventTriggers,
   lastValidIndex,
@@ -22,6 +23,7 @@ import {
   type IndicatorBreakout,
   type IndicatorComponent,
   type IndicatorCross,
+  type IndicatorDivergence,
   type IndicatorPreset,
   type IndicatorThresholdHit,
 } from './factorPresets'
@@ -39,7 +41,11 @@ export interface IndicatorEvents {
   crosses: IndicatorCross[]
   thresholdHits: IndicatorThresholdHit[]
   breakouts: IndicatorBreakout[]
+  divergences: IndicatorDivergence[]
 }
+
+/** 背离连线与标记的颜色：顶背离用下跌色，底背离用上涨色 */
+const DIVERGENCE_COLOR = { top: FALL_COLOR, bottom: RISE_COLOR }
 
 /** 渲染一个预设所需的全部输入 */
 export interface IndicatorContext {
@@ -118,7 +124,7 @@ export function alignComponents(
  * @param dates - 时间轴
  * @param closes - 收盘价
  * @param aligned - 对齐序列
- * @param hasBars - 是否有 K 线（价格类事件需要收盘价）
+ * @param bars - 指数日线（价格类事件与背离需要；为空时不识别）
  * @returns 事件集合
  */
 export function computeIndicatorEvents(
@@ -127,8 +133,9 @@ export function computeIndicatorEvents(
   dates: string[],
   closes: (number | null)[],
   aligned: Record<string, (number | null)[]>,
-  hasBars: boolean,
+  bars: DailyBar[],
 ): IndicatorEvents {
+  const hasBars = bars.length > 0
   const eventHits = components
     .filter(c => c.kind === 'event')
     .flatMap(c => eventTriggers(aligned[c.key] ?? []).map(idx => ({ idx, component: c })))
@@ -141,7 +148,11 @@ export function computeIndicatorEvents(
   const breakouts = channel && hasBars
     ? detectBreakouts(dates, closes, aligned[channel.upperKey] ?? [], aligned[channel.lowerKey] ?? [])
     : []
-  return { eventHits, priceCrosses, crosses, thresholdHits, breakouts }
+  const div = preset.divergence
+  const divergences = div && hasBars
+    ? detectDivergences(bars.map(b => b.high_price), bars.map(b => b.low_price), aligned[div.key] ?? [], div)
+    : []
+  return { eventHits, priceCrosses, crosses, thresholdHits, breakouts, divergences }
 }
 
 /**
@@ -162,7 +173,7 @@ export function buildIndicatorContext(
   const dates = buildDates(bars, series)
   const closes = bars.length > 0 ? bars.map(b => b.close_price) : dates.map(() => null)
   const aligned = alignComponents(components, series, dates, closes)
-  const events = computeIndicatorEvents(preset, components, dates, closes, aligned, bars.length > 0)
+  const events = computeIndicatorEvents(preset, components, dates, closes, aligned, bars)
   return { preset, components, bars, dates, closes, aligned, events }
 }
 
@@ -195,6 +206,7 @@ export function describeIndicator(ctx: IndicatorContext): string[] {
     thresholdHits: ctx.events.thresholdHits,
     breakouts: ctx.events.breakouts,
     priceCrosses: ctx.events.priceCrosses,
+    divergences: ctx.events.divergences,
   })
 }
 
@@ -265,7 +277,7 @@ function barItemColor(component: IndicatorComponent, value: number | null, bar: 
 }
 
 /**
- * 某分量系列上的事件标记：交叉（挂在快线）、阈值穿越与区间极值。
+ * 某分量系列上的事件标记：交叉（挂在快线）、阈值穿越、背离（挂在后一个指标极值）与区间极值。
  *
  * @param ctx - 渲染上下文
  * @param key - 分量键
@@ -286,6 +298,16 @@ function markPointsFor(ctx: IndicatorContext, key: string): Record<string, unkno
     if (hit.event.key !== key) continue
     points.push({ coord: [hit.trade_date, hit.value], value: hit.event.short, itemStyle: { color: hit.event.color } })
   }
+  if (ctx.preset.divergence?.key === key) {
+    const values = ctx.aligned[key] ?? []
+    for (const d of ctx.events.divergences) {
+      points.push({
+        coord: [ctx.dates[d.valueTo], values[d.valueTo]],
+        value: d.kind === 'top' ? '顶' : '底',
+        itemStyle: { color: DIVERGENCE_COLOR[d.kind] },
+      })
+    }
+  }
   const extreme = ctx.components.find(c => c.key === key)?.markExtreme
   if (extreme) {
     points.push({
@@ -301,15 +323,16 @@ function markPointsFor(ctx: IndicatorContext, key: string): Record<string, unkno
 }
 
 /**
- * 某分量系列上的参考线：首个副图分量承载固定参考线，统计分量承载均值 ±kσ 或分位线。
+ * 某分量系列上的参考线：首个副图分量承载固定参考线，统计分量承载均值 ±kσ 或分位线，
+ * 背离分量承载指标极值间的背离连线。
  *
  * @param ctx - 渲染上下文
  * @param key - 分量键
  * @param withReference - 是否附带预设的固定参考线
- * @returns markLine 数据项
+ * @returns markLine 数据项（水平线为单个对象，连线为起止两点）
  */
-function markLinesFor(ctx: IndicatorContext, key: string, withReference: boolean): Record<string, unknown>[] {
-  const lines: Record<string, unknown>[] = withReference
+function markLinesFor(ctx: IndicatorContext, key: string, withReference: boolean): unknown[] {
+  const lines: unknown[] = withReference
     ? ctx.preset.referenceLines.map(line => ({ yAxis: line.value, name: line.label }))
     : []
   const dyn = ctx.preset.dynamicBands
@@ -342,7 +365,54 @@ function markLinesFor(ctx: IndicatorContext, key: string, withReference: boolean
       }
     }
   }
+  if (ctx.preset.divergence?.key === key) {
+    const values = ctx.aligned[key] ?? []
+    lines.push(...ctx.events.divergences.map(d =>
+      divergenceSegment(d.kind, [ctx.dates[d.valueFrom], values[d.valueFrom]], [ctx.dates[d.valueTo], values[d.valueTo]]),
+    ))
+  }
   return lines
+}
+
+/**
+ * 背离连线（markLine 的线段数据项）。
+ *
+ * @param kind - 背离方向
+ * @param from - 起点 [日期, 取值]
+ * @param to - 终点 [日期, 取值]
+ * @returns 线段数据项
+ */
+function divergenceSegment(
+  kind: 'top' | 'bottom',
+  from: [string, number | null | undefined],
+  to: [string, number | null | undefined],
+): [Record<string, unknown>, Record<string, unknown>] {
+  return [
+    {
+      coord: from,
+      lineStyle: { color: DIVERGENCE_COLOR[kind], type: 'solid', width: 1.5 },
+      label: { show: false },
+    },
+    { coord: to },
+  ]
+}
+
+/**
+ * K 线主图上的背离连线：顶背离连接两个最高价，底背离连接两个最低价。
+ *
+ * @param ctx - 渲染上下文
+ * @returns candlestick 的 markLine 数据项（每项为起止两点）
+ */
+export function buildCandleDivergenceLines(ctx: IndicatorContext): unknown[] {
+  return ctx.events.divergences.map((d) => {
+    const priceOf = (i: number): number | null | undefined =>
+      d.kind === 'top' ? ctx.bars[i]?.high_price : ctx.bars[i]?.low_price
+    return divergenceSegment(
+      d.kind,
+      [ctx.dates[d.priceFrom], priceOf(d.priceFrom)],
+      [ctx.dates[d.priceTo], priceOf(d.priceTo)],
+    )
+  })
 }
 
 /**
@@ -589,6 +659,14 @@ export function indicatorTooltipLines(ctx: IndicatorContext, idx: number): strin
   if (breakout) {
     const color = breakout.kind === 'up' ? RISE_COLOR : FALL_COLOR
     lines.push(`<span style="color:${color}">${channelLabels(ctx.preset)[breakout.kind]}</span>`)
+  }
+  const label = ctx.preset.divergence?.label ?? ''
+  for (const d of ctx.events.divergences) {
+    if (d.priceTo !== idx) continue
+    const text = d.kind === 'top'
+      ? `顶背离：价格高点抬高、${label} 高点走低（${ctx.dates[d.priceFrom]} 起）`
+      : `底背离：价格低点下移、${label} 低点抬高（${ctx.dates[d.priceFrom]} 起）`
+    lines.push(`<span style="color:${DIVERGENCE_COLOR[d.kind]}">${text}</span>`)
   }
   return lines
 }

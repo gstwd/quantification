@@ -76,6 +76,7 @@ import { FALL_COLOR, RISE_COLOR, type IndicatorComponent } from '../../utils/fac
 import { paneLayout, type ChartItemView } from '../../utils/indexChartItems'
 import {
   barTooltipLines,
+  buildCandleDivergenceLines,
   buildCandleEventPoints,
   buildChannelSeries,
   buildComponentSeries,
@@ -317,6 +318,7 @@ async function render(): Promise<void> {
 
   const candlePoints: Record<string, unknown>[] = [...(props.mainExtras.events as Record<string, unknown>[])]
   const highlights: unknown[] = []
+  const divergenceLines: unknown[] = []
   for (const view of props.items) {
     const ctx = view.ctx
     if (view.item.source === 'volume') {
@@ -348,6 +350,7 @@ async function render(): Promise<void> {
       { idPrefix: view.item.uid, opacity: isPane ? 1 : 0.8, withReference: isPane },
     ))
     highlights.push(...buildMainHighlightData(ctx))
+    divergenceLines.push(...buildCandleDivergenceLines(ctx))
     candlePoints.push(...buildCandleEventPoints(ctx).map(p => ({
       symbolSize: 28,
       ...p,
@@ -400,7 +403,7 @@ async function render(): Promise<void> {
         yAxisIndex: 0,
         data: props.bars.map(b => [b.open_price, b.close_price, b.low_price, b.high_price]),
         itemStyle: { color: RISE_COLOR, color0: FALL_COLOR, borderColor: RISE_COLOR, borderColor0: FALL_COLOR },
-        markLine: { symbol: 'none', silent: true, animation: false, data: props.mainExtras.lines },
+        markLine: { symbol: 'none', silent: true, animation: false, data: [...props.mainExtras.lines, ...divergenceLines] },
         markArea: { silent: true, data: [...highlights, ...props.mainExtras.zones] },
         markPoint: { symbol: 'pin', symbolSize: 36, animation: false, data: candlePoints },
       },
