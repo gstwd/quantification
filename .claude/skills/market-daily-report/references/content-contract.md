@@ -1,0 +1,91 @@
+# 日报内容契约
+
+CLI `snapshot` 输出：
+
+```json
+{
+  "schema_version": "daily_report_snapshot_v1",
+  "fact_snapshot_hash": "...",
+  "facts": {},
+  "draft": {}
+}
+```
+
+## 历史补跑与新闻窗口
+
+### 日期准入
+
+先运行不带 `--date` 的 `daily-report snapshot`，把 `facts.report_date` 记为最新已完成
+交易日 `L`。可补跑的日期是默认快照 `facts.timeline` 中最近 6 个交易日，即 `L` 及此前
+5 个交易日。周末和节假日不计入交易日数量。
+
+- 首次发布、修订和重发使用同一范围。
+- 目标日早于该范围、位于未来、不是交易日或缺少完整行情时，不生成日报。
+- 历史日报使用数据库中目标日的权威事实快照，按报告日时点重建内容；它不还原目标日当时
+  数据库的历史中间状态。
+- `generated_at` 使用实际生成时刻的 UTC 时间戳，不得回填为报告日。
+- 标题、摘要和解读只描述报告日当时可见的事实，不得引用目标日后的行情、新闻或结算结果。
+
+### 新闻时间窗
+
+以下边界均按北京时间计算：
+
+| 新闻发布时间 | 允许用途 |
+| --- | --- |
+| 上一交易日 15:00（含）至报告日 15:00（不含） | 可解释报告日走势，用于摘要、解读和核验 |
+| 报告日 15:00（含）至 23:59:59 | 只能用于下一交易日观察，不能作为报告日走势原因 |
+| 报告日之后 | 禁止使用 |
+
+- 盘后新闻若必须留痕，可写入 `news_items`，但不得用于 `executive_summary`、
+  `claim_checks` 或 `interpretation` 中的当日因果判断。
+- 能取得精确时间时，`published_at` 使用带时区的 ISO 8601，例如
+  `2026-11-27T10:30:00+08:00`。
+- 只有来源日期、无法判断盘中或盘后的新闻不得用于证明报告日因果关系；可以保留日期，
+  但不编造具体发布时间。
+- 历史补跑时，当前可检索到但发布于报告日之后的信息不得进入日报。
+
+发布文件必须符合 `DailyReportContent`：
+
+- 顶层：`schema_version`、`report_date`、`next_trade_date`、`readiness_status`、
+  `title`、`subtitle`、`generated_at`、`data_cutoff`、`executive_summary`、`market_regime`。
+- 事实块：`market_snapshot`、`timeline`、`sentiment`、`market_signals`、
+  `stock_anomalies`、`index_anomalies`、`structure_basis`、`industry_leaders`、
+  `industry_laggards`、`style_pairs`、`macro_items`、`warnings`。
+- 编辑块：`news_items`、`claim_checks`、`interpretation`、`risks`、
+  `watch_items`、`calendar_items`。
+
+新闻项字段：
+
+```json
+{
+  "id": "news-20261127-state-council",
+  "category": "资本市场",
+  "title": "...",
+  "publisher": "中国政府网 / 新华社",
+  "source_tier": "official",
+  "published_at": "2026-11-27T10:30:00+08:00",
+  "url": "https://...",
+  "verification": "verified",
+  "verification_note": "...",
+  "excerpt": "...",
+  "impact": "bullish",
+  "impact_strength": 3,
+  "impact_horizon": "immediate",
+  "affected_sectors": ["A股整体", "券商"]
+}
+```
+
+观察项字段：
+
+```json
+{
+  "key": "breadth-follow-through",
+  "label": "放量扩散能否延续",
+  "current_state": "上涨占比 96.28%，成交额 2.00 万亿元",
+  "confirm_condition": "成交额高于 1.6 万亿元且上涨占比保持 55% 以上",
+  "invalidate_condition": "成交额跌破 1.3 万亿元且上涨占比低于 45%",
+  "affected_sectors": ["A股整体", "小盘成长"]
+}
+```
+
+事件日期使用北京时间业务日期。时间戳使用带时区的 ISO 8601。

@@ -1,7 +1,7 @@
 # 研究员一步的流程
 
 目标：本轮**只检验一个假设**，结束时给出明确回报。检验流程与口径沿用
-`.agents/skills/strategy-optimizer/SKILL.md`（第 0~7 步），这里只写战役内的差异。
+`.claude/skills/strategy-optimizer/SKILL.md`（第 0~7 步），这里只写战役内的差异。
 
 ## 1. 读任务卡，确定本轮做什么
 

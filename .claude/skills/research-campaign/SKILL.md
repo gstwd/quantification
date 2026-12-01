@@ -5,7 +5,7 @@ description: >
   会话、或桌面编排模式下新开的桌面会话，按本技能以研究员或评审员身份执行一步。也用于用户要求
   "开一个研究战役 / 让 AI 自动研究某个方向 / 用桌面会话跑战役 / 查看战役进度 / 解释战役报告"时
   开启与驱动战役（桌面会话按「桌面编排模式」一节充当编排者）。不用于：单次手工优化（用
-  .agents/skills/strategy-optimizer）、配置新策略（用 strategy-builder）。
+  .claude/skills/strategy-optimizer）、配置新策略（用 strategy-builder）。
 ---
 
 # 研究战役
