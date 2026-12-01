@@ -487,6 +487,8 @@ class MarketForecastService:
                     content_json=horizon.model_dump(mode="json"),
                 )
             )
+        # 判断链事件与经验案例通过外键引用周期；先刷入周期，避免工作单元乱序插入。
+        self._repo.flush()
         for revision in content.revisions:
             horizon_id = horizon_ids.get(revision.horizon)
             if horizon_id is None:
