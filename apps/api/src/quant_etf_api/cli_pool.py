@@ -11,7 +11,7 @@
 
 本模块给出第三条路：**父进程只负责"派生 + 等待"，子进程各自连库写自己的回测行**。
 
-- 每个子进程是一条独立的 ``python -m quant_etf_api.cli backtest execute <id>``，
+- 每个子进程是一条独立的 ``python -m quant_etf_api.cli backtest execute <id...>``，
   无管道通信（``stdout`` 直通或重定向到日志文件），因此不受管道限制；
 - 进度与结果都落在数据库（``backtest_run`` / ``backtest_daily_result``），
   父进程不需要读子进程输出，**父进程被中断后重跑也不会丢已完成的回测**；
@@ -19,6 +19,11 @@
 
 并发度不是越大越好：每个子进程要各自加载行情与因子缓存（十年 × 数十个指数，
 数百 MB 量级），并发度过高会先撞内存与数据库连接预算，而不是先跑满 CPU。
+
+批量回测按窗口分组派发（:func:`group_backtests_by_window` /
+:func:`run_backtests_grouped`）：同一窗口、同一标的范围的回测（优化的基线与候选、
+稳健性同窗口的各变体）放进同一个子进程顺序执行，进程内共享行情快照与因子缓存，
+也只解析一次交易日历；组数少于并发度时再切块，保证进程数用得满。
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -221,4 +227,93 @@ def run_parallel(
             except Exception:  # noqa: BLE001 - 终止失败不应掩盖中断本身
                 logger.warning("终止子进程失败: pid=%s", proc.pid, exc_info=True)
         raise
+    return outcome
+
+
+def group_backtests_by_window(
+    backtest_ids: Sequence[str],
+    window_keys: Mapping[str, str],
+    workers: int,
+) -> list[list[str]]:
+    """把回测按窗口键分组，组数少于并发度时按比例切块。
+
+    同组回测在一个子进程里共享 ``BacktestRunCaches``；切块是在"复用缓存"与
+    "用满并发"之间折中：组数已不少于并发度时不切，否则每组按其回测数占比
+    分到若干块（至少 1 块），块内保持原顺序。
+
+    Args:
+        backtest_ids: 回测 ID（保持调用方顺序）。
+        window_keys: 回测 ID → 窗口键；缺失的 ID 各自单独成组。
+        workers: 归一化后的并发度。
+
+    Returns:
+        分组后的回测 ID 列表；较大的组排在前面以便先派发长任务。
+    """
+    groups: dict[str, list[str]] = {}
+    for backtest_id in dict.fromkeys(backtest_ids):
+        key = window_keys.get(backtest_id) or f"__single__:{backtest_id}"
+        groups.setdefault(key, []).append(backtest_id)
+    ordered = sorted(groups.values(), key=len, reverse=True)
+    total = sum(len(group) for group in ordered)
+    if total == 0 or len(ordered) >= workers:
+        return ordered
+    chunks: list[list[str]] = []
+    for group in ordered:
+        parts = max(1, min(len(group), round(workers * len(group) / total)))
+        size, extra = divmod(len(group), parts)
+        start = 0
+        for index in range(parts):
+            end = start + size + (1 if index < extra else 0)
+            chunks.append(group[start:end])
+            start = end
+    return sorted(chunks, key=len, reverse=True)
+
+
+def run_backtests_grouped(
+    backtest_ids: Sequence[str],
+    window_keys: Mapping[str, str],
+    *,
+    workers: int,
+    log_dir: Path | str | None = None,
+    prefix: Sequence[str] | None = None,
+) -> PoolOutcome:
+    """按窗口分组并行执行一批已落库回测（每组一个 ``backtest execute`` 子进程）。
+
+    子进程带 ``--only-pending``：父进程中断后重跑不会重复执行已完成的回测。
+    一组的子进程退出码非 0 时，组内全部回测计入 ``failed``（真实成败以库中
+    回测状态为准，由 collect / finalize 暴露）。
+
+    Args:
+        backtest_ids: 待执行的回测 ID。
+        window_keys: 回测 ID → 窗口键（见 ``BacktestService.window_cache_keys``）。
+        workers: 并发进程数（已归一化或 0 表示自动推导）。
+        log_dir: 子进程日志目录；None 时不保留子进程输出。
+        prefix: 命令前缀覆盖（测试用）。
+
+    Returns:
+        以回测 ID 为粒度的 :class:`PoolOutcome`。
+    """
+    ids = list(dict.fromkeys(backtest_ids))
+    if not ids:
+        return PoolOutcome(workers=1)
+    worker_count = resolve_workers(workers if workers > 0 else None, len(ids))
+    groups = group_backtests_by_window(ids, window_keys, worker_count)
+    members = {group[0]: group for group in groups}
+    logger.info(
+        "按窗口分组并行执行回测: 回测=%d 分组=%d 并发进程=%d",
+        len(ids),
+        len(groups),
+        worker_count,
+    )
+    grouped = run_parallel(
+        ((group[0], ["backtest", "execute", *group, "--only-pending"]) for group in groups),
+        workers=worker_count,
+        log_dir=log_dir,
+        prefix=prefix,
+    )
+    outcome = PoolOutcome(workers=grouped.workers)
+    for task_id in grouped.succeeded:
+        outcome.succeeded.extend(members[task_id])
+    for task_id, code in grouped.failed:
+        outcome.failed.extend((backtest_id, code) for backtest_id in members[task_id])
     return outcome

@@ -58,7 +58,7 @@ from quant_etf_api.schemas.robustness import (
 )
 from quant_etf_api.schemas.strategy import StrategyConfigCreate
 from quant_etf_api.services.backtest_reference_service import BacktestReferenceService
-from quant_etf_api.services.backtest_service import BacktestService
+from quant_etf_api.services.backtest_service import BacktestRunCaches, BacktestService
 from quant_etf_api.services.period_config import load_period_boundaries
 from quant_etf_api.services.research_ledger_service import ResearchLedgerService
 from quant_etf_api.services.strategy_config_service import (
@@ -424,8 +424,10 @@ class RobustnessService:
             # 0 表示按环境变量 / CPU 与内存自动推导并发度（与 CLI 帮助一致），不是串行
             self._run_backtests_parallel(pending, parallel)
         else:
+            # 串行路径共享缓存：同窗口的各变体只加载一次行情，因子按计算实例复用
+            caches = BacktestRunCaches()
             for backtest_id in pending:
-                self._backtest_svc.run_backtest(backtest_id)
+                self._backtest_svc.run_backtest(backtest_id, caches=caches)
 
         return {
             "robustness_id": robustness_id,
@@ -1082,7 +1084,8 @@ class RobustnessService:
                     purpose=PURPOSE_RESEARCH,
                     purpose_reason=f"robustness {robustness_id} ({label})",
                     execution_model=execution_model,
-                )
+                ),
+                skip_index_detail=True,
             )
         except Exception:
             logger.warning("创建稳健性回测失败：%s %s~%s", strategy_id, start, end, exc_info=True)
@@ -1115,8 +1118,8 @@ class RobustnessService:
         回测是 CPU + 数据库混合任务，单进程内多线程受 GIL 限制
         （B-1 已实测线程并发反而更慢），因此用进程级并发。
 
-        实现走 :func:`quant_etf_api.cli_pool.run_parallel`（派生独立 CLI 子进程、
-        无管道通信），而不是 ``ProcessPoolExecutor``：后者依赖管道做进程间通信，
+        实现走 :func:`quant_etf_api.cli_pool.run_backtests_grouped`（按窗口分组，
+        每组一个独立 CLI 子进程、组内共享缓存、无管道通信），而不是 ``ProcessPoolExecutor``：后者依赖管道做进程间通信，
         在受限沙箱里会被拒绝（实测 ``WinError 5``）并导致整批任务一条都不执行。
         子进程各自连库写自己的回测行，父进程只做派生与等待。
 
@@ -1126,14 +1129,15 @@ class RobustnessService:
         """
         if not backtest_ids:
             return
-        from quant_etf_api.cli_pool import resolve_workers, run_parallel
+        from quant_etf_api.cli_pool import resolve_workers, run_backtests_grouped
 
         worker_count = resolve_workers(workers if workers > 0 else None, len(backtest_ids))
         logger.info(
             "稳健性批次本地并行执行: 回测=%d 并发进程=%d", len(backtest_ids), worker_count
         )
-        outcome = run_parallel(
-            ((backtest_id, ["backtest", "execute", backtest_id]) for backtest_id in backtest_ids),
+        outcome = run_backtests_grouped(
+            backtest_ids,
+            self._backtest_svc.window_cache_keys(backtest_ids),
             workers=worker_count,
         )
         if outcome.failed:

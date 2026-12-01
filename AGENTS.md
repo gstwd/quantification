@@ -149,6 +149,7 @@ HTTP → api/routers → services → engine
 - 回测汇总是毛收益；成本阶梯在读取路径按换手率折算，不重跑、不篡改历史结果。`cost_bps` 是按单边换手折算的往返交易成本。
 - 每日数据同步完成后入队 `lifecycle_refresh_all`（`lifecycle_auto_refresh_enabled` 控制）：只刷新 LIVE 策略健康快照（`trigger=scheduled`），等级恶化 / 刷新失败 / 同步失败写站内告警 `system_alert`（按 `dedupe_key` 去重），每条策略只保留最近 `lifecycle_scheduled_keep` 条定时监控回测（手动刷新的不清理）；告警不触发任何调参、状态变更或交易动作。
 - LIVE 策略禁止直接更新 `config_json`；生命周期状态仅人工变更，系统不得自动调参、自动 promote 或自动上线。
+- 优化会话与稳健性批次的回测创建时即不保存逐指数明细（`create_backtest(skip_index_detail=True)`，`index_detail_pruned_at` 记为创建时间，归因与逐指数结果返回 410 并提示手动重跑）；汇总与逐日结果照常落库，N、验收清单、DSR 校准与 `backtest verify` 不受影响。手动回测（前端、`backtest run`）与生命周期回测完整落库。这些批量回测按窗口分组执行：串行时同一进程共享 `BacktestRunCaches`，并行时 `cli_pool.run_backtests_grouped` 把同窗口回测派给同一个 `backtest execute <id...>` 子进程。
 - 研究数据清理只做瘦身：日常与自动清理只删除回测逐指数明细 `backtest_index_result` 并记 `backtest_run.index_detail_pruned_at`（被瘦身回测的归因与逐指数结果返回 410）；稳健性批次、优化会话、研究假设与试验、战役记录、草稿策略、回测汇总与逐日结果永不删除，N、验收清单与 DSR 校准不受影响。保护集（未结束、验证 / 监控用途、生命周期引用、待人工决策的会话回测、每个非变体策略最新一条成功研究回测）在 `domain/research/retention.py`，编排在 `services/retention_service.py`；入口是策略详情页「研究数据瘦身」、`backtest slim` 与战役结束自动清理。`backtest delete` 与 `strategy prune-variants` 只供人工执行。每日同步后按 `job_history_retention_days` / `alert_retention_days` 删除过期的已结束任务与已读告警。
 - 删除策略时拒绝：LIVE / SUSPENDED、仍有成员的研究线根、自身已有试验的策略（HTTP 409），删除会把试验从研究线 N 中拿走。
 

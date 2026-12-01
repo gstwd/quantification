@@ -54,7 +54,7 @@ from quant_etf_api.infra.db.repositories.optimization import OptimizationReposit
 from quant_etf_api.schemas.backtest import BacktestCreateRequest
 from quant_etf_api.schemas.strategy import StrategyConfigCreate, StrategyConfigUpdate
 from quant_etf_api.services.backtest_reference_service import BacktestReferenceService
-from quant_etf_api.services.backtest_service import BacktestService
+from quant_etf_api.services.backtest_service import BacktestRunCaches, BacktestService
 from quant_etf_api.services.period_config import load_period_boundaries
 from quant_etf_api.services.research_ledger_service import ResearchLedgerService
 from quant_etf_api.services.strategy_config_service import (
@@ -354,8 +354,11 @@ class OptimizationService:
         if on_backtests_created is not None:
             on_backtests_created(created)
         else:
+            # 串行路径共用一个回测服务与缓存：基线与候选同窗口时只加载一次行情
+            backtest_svc = BacktestService(self._db)
+            caches = BacktestRunCaches()
             for backtest_id in created:
-                self._execute_backtest(backtest_id)
+                self._execute_backtest(backtest_id, backtest_svc, caches)
 
         self._finalize(session)
         return self._to_dict(self._repo.find_by_id(optimization_id))
@@ -693,19 +696,27 @@ class OptimizationService:
                 execution_model=execution_model,
             ),
             optimization_id=optimization_id,
+            skip_index_detail=True,
         )
         return summary.backtest_id
 
-    def _execute_backtest(self, backtest_id: str) -> None:
+    def _execute_backtest(
+        self,
+        backtest_id: str,
+        backtest_svc: BacktestService | None = None,
+        caches: BacktestRunCaches | None = None,
+    ) -> None:
         """同步执行单条已创建的回测，失败即抛错（串行路径用）。
 
         Args:
             backtest_id: 回测 ID。
+            backtest_svc: 复用的回测服务；None 时新建。
+            caches: 同一轮评估内共享的行情快照与因子缓存。
 
         Raises:
             ValueError: 回测未成功完成。
         """
-        BacktestService(self._db).run_backtest(backtest_id)
+        (backtest_svc or BacktestService(self._db)).run_backtest(backtest_id, caches=caches)
         row = self._backtest_repo.find_by_id(backtest_id)
         if row is None or row.status != "success":
             message = row.error_message if row is not None else "回测记录不存在"

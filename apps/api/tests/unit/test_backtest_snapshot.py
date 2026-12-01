@@ -95,7 +95,7 @@ class TestRunBacktestSnapshot:
         svc.run_backtest("bt1")
 
         fake_config_svc.get_parsed_config.assert_not_called()
-        svc._run_backtest_loop.assert_called_once_with("bt1", row, snapshot_config)
+        svc._run_backtest_loop.assert_called_once_with("bt1", row, snapshot_config, caches=None)
         assert row.data_cutoff_date == date(2025, 1, 10)
 
     def test_falls_back_to_live_config_without_snapshot(self, monkeypatch) -> None:
@@ -122,4 +122,4 @@ class TestRunBacktestSnapshot:
 
         svc.run_backtest("bt1")
 
-        svc._run_backtest_loop.assert_called_once_with("bt1", row, live_config)
+        svc._run_backtest_loop.assert_called_once_with("bt1", row, live_config, caches=None)

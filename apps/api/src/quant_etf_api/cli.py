@@ -441,9 +441,12 @@ def _build_backtest_group(subparsers: argparse._SubParsersAction) -> None:
 
     p = sub.add_parser(
         "execute",
-        help="执行一条已落库的回测（本地子进程入口，并行池按此命令派生）",
+        help=(
+            "执行已落库的回测（本地子进程入口，并行池按此命令派生）；"
+            "传多个 ID 时在同一进程内顺序执行并共享行情与因子缓存"
+        ),
     )
-    p.add_argument("backtest_id")
+    p.add_argument("backtest_ids", nargs="+", metavar="backtest_id")
     p.add_argument(
         "--only-pending",
         action="store_true",
@@ -1644,7 +1647,8 @@ def _parallel_backtest_runner(workers: int, log_dir: str | None) -> Any:
     """构造"并行执行一批回测"的回调（优化评估用）。
 
     返回的回调接收回测 ID 列表，用本地多进程池（CLI 子进程 + 数据库）执行完再返回。
-    这样优化评估的 2+2K 条回测不再依赖 uvicorn / 独立 queue worker。
+    同窗口的基线与候选分到同一个子进程，共享行情快照与因子缓存；
+    优化评估的 2+2K 条回测因此不依赖 uvicorn / 独立 queue worker。
 
     Args:
         workers: 并发进程数；0 表示按 CPU 与内存自动推导。
@@ -1653,17 +1657,17 @@ def _parallel_backtest_runner(workers: int, log_dir: str | None) -> Any:
     Returns:
         形如 ``f(backtest_ids: list[str]) -> PoolOutcome`` 的回调。
     """
-    from quant_etf_api.cli_pool import PoolOutcome, run_parallel
+    from quant_etf_api.cli_pool import PoolOutcome, run_backtests_grouped
 
     def _runner(backtest_ids: list[str]) -> PoolOutcome:
-        """并行执行给定回测，失败的条目留在库里由 collect 暴露。"""
-        return run_parallel(
-            (
-                (bid, ["backtest", "execute", bid, "--only-pending"])
-                for bid in backtest_ids
-            ),
-            workers=workers,
-            log_dir=log_dir,
+        """按窗口分组并行执行给定回测，失败的条目留在库里由 collect 暴露。"""
+        db = SessionLocal()
+        try:
+            window_keys = BacktestService(db).window_cache_keys(backtest_ids)
+        finally:
+            db.close()
+        return run_backtests_grouped(
+            backtest_ids, window_keys, workers=workers, log_dir=log_dir
         )
 
     return _runner
@@ -1673,14 +1677,14 @@ def _run_backtest_batch(args: argparse.Namespace) -> None:
     """并行执行一批已落库回测（``backtest batch``）。
 
     这是"只用 CLI + 数据库"的批量执行入口：先按 ``--ids`` 或 ``--pending`` 选出
-    回测，再交给本地多进程池（``cli_pool.run_parallel``）执行；失败的条目按
+    回测，再按窗口分组交给本地多进程池（``cli_pool.run_backtests_grouped``）执行；失败的条目按
     ``--retries`` 轮次重试。所有进度与结果都落在数据库，父进程中断后重跑
     ``--pending`` 即可续跑，不会重复执行已完成的回测（子进程带 ``--only-pending``）。
 
     Args:
         args: 已解析的命令行参数。
     """
-    from quant_etf_api.cli_pool import resolve_workers, run_parallel
+    from quant_etf_api.cli_pool import resolve_workers, run_backtests_grouped
 
     db = SessionLocal()
     try:
@@ -1710,8 +1714,9 @@ def _run_backtest_batch(args: argparse.Namespace) -> None:
         pending = ids
         outcome = None
         for attempt in range(max(0, args.retries) + 1):
-            outcome = run_parallel(
-                ((bid, ["backtest", "execute", bid, "--only-pending"]) for bid in pending),
+            outcome = run_backtests_grouped(
+                pending,
+                svc.window_cache_keys(pending),
                 workers=workers,
                 log_dir=args.log_dir,
             )
@@ -1738,6 +1743,69 @@ def _run_backtest_batch(args: argparse.Namespace) -> None:
         _fail(str(exc))
     finally:
         db.close()
+
+
+def _execute_backtests(
+    svc: BacktestService, backtest_ids: list[str], args: argparse.Namespace
+) -> None:
+    """顺序执行一批已落库回测（``backtest execute``），进程内共享缓存。
+
+    并行池按窗口分组派发时一组回测走同一进程：共享 ``BacktestRunCaches``，
+    同窗口的行情、估值与宏观只加载一次，因子按计算实例复用。单个 ID 时输出
+    单条结果对象，多个 ID 时输出结果列表；任一回测未成功则退出码为 1。
+
+    Args:
+        svc: 回测服务。
+        backtest_ids: 去重后的回测 ID（保持顺序）。
+        args: 已解析的命令行参数。
+    """
+    from quant_etf_api.services.backtest_service import BacktestRunCaches
+
+    caches = BacktestRunCaches()
+    results: list[dict[str, Any]] = []
+    all_ok = True
+    for backtest_id in backtest_ids:
+        detail = svc.get_backtest(backtest_id)
+        if detail is None:
+            results.append(
+                {"backtest_id": backtest_id, "status": None, "executed": False,
+                 "reason": "回测不存在"}
+            )
+            all_ok = False
+            continue
+        if args.only_pending and detail.status != "pending":
+            # 并行池的重复执行保护：已是终态就跳过（幂等重跑）
+            results.append(
+                {
+                    "backtest_id": backtest_id,
+                    "status": detail.status,
+                    "executed": False,
+                    "reason": "回测不是 pending，按 --only-pending 跳过",
+                }
+            )
+            continue
+        svc.run_backtest(backtest_id, require_pending=args.only_pending, caches=caches)
+        detail = svc.get_backtest(backtest_id)
+        if detail is None:
+            results.append(
+                {"backtest_id": backtest_id, "status": None, "executed": True,
+                 "reason": "回测执行后详情不可用"}
+            )
+            all_ok = False
+            continue
+        results.append(
+            {
+                "backtest_id": backtest_id,
+                "status": detail.status,
+                "executed": True,
+                "metrics": detail.metrics.model_dump() if detail.metrics else None,
+            }
+        )
+        if detail.status != "success":
+            all_ok = False
+    _emit(results[0] if len(results) == 1 else results, not args.no_json)
+    if not all_ok:
+        sys.exit(1)
 
 
 def _run_backtest(args: argparse.Namespace) -> None:
@@ -1820,36 +1888,7 @@ def _run_backtest(args: argparse.Namespace) -> None:
         elif args.subcommand == "cancel":
             _emit(svc.cancel_backtest(args.backtest_id), not args.no_json)
         elif args.subcommand == "execute":
-            detail = svc.get_backtest(args.backtest_id)
-            if detail is None:
-                _fail(f"回测 {args.backtest_id} 不存在")
-            if args.only_pending and detail.status != "pending":
-                # 并行池的重复执行保护：已是终态就跳过（幂等重跑）
-                _emit(
-                    {
-                        "backtest_id": args.backtest_id,
-                        "status": detail.status,
-                        "executed": False,
-                        "reason": "回测不是 pending，按 --only-pending 跳过",
-                    },
-                    not args.no_json,
-                )
-                return
-            svc.run_backtest(args.backtest_id, require_pending=args.only_pending)
-            detail = svc.get_backtest(args.backtest_id)
-            if detail is None:
-                _fail("回测执行后详情不可用")
-            _emit(
-                {
-                    "backtest_id": args.backtest_id,
-                    "status": detail.status,
-                    "executed": True,
-                    "metrics": detail.metrics.model_dump() if detail.metrics else None,
-                },
-                not args.no_json,
-            )
-            if detail.status != "success":
-                sys.exit(1)
+            _execute_backtests(svc, list(dict.fromkeys(args.backtest_ids)), args)
         elif args.subcommand == "batch":
             _run_backtest_batch(args)
         elif args.subcommand == "status":

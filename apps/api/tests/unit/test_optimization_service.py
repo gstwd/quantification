@@ -208,7 +208,7 @@ class TestEvaluate:
 
         svc._create_backtest = MagicMock(side_effect=_fake_create)
         executed: list[str] = []
-        svc._execute_backtest = MagicMock(side_effect=executed.append)
+        svc._execute_backtest = MagicMock(side_effect=lambda bid, *rest: executed.append(bid))
 
         metrics = {
             "annualized_return_pct": 10.0,

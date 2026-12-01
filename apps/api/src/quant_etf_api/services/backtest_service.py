@@ -182,21 +182,56 @@ class IndexDetailPrunedError(RuntimeError):
     不适用于"明细已清理"，需要单独映射为 410。
     """
 
-    def __init__(self, backtest_id: str, pruned_at: Any, action: str) -> None:
+    def __init__(
+        self, backtest_id: str, pruned_at: Any, action: str, *, never_recorded: bool = False
+    ) -> None:
         """构造异常。
 
         Args:
             backtest_id: 回测 ID。
-            pruned_at: 瘦身时间。
+            pruned_at: 瘦身时间（自动化回测为创建时间）。
             action: 被拒绝的读取动作（如"归因"）。
+            never_recorded: True 表示优化 / 稳健性等自动化回测创建时即不保存明细。
         """
-        day = pruned_at.strftime("%Y-%m-%d") if hasattr(pruned_at, "strftime") else str(pruned_at)
-        super().__init__(
-            f"回测 {backtest_id} 的逐指数明细已于 {day} 瘦身清理，无法{action}；"
-            "需要时用同一配置重跑回测"
-        )
+        if never_recorded:
+            message = (
+                f"回测 {backtest_id} 是优化 / 稳健性自动化回测，不保存逐指数明细，"
+                f"无法{action}；需要时用同一配置手动重跑回测"
+            )
+        else:
+            day = (
+                pruned_at.strftime("%Y-%m-%d") if hasattr(pruned_at, "strftime") else str(pruned_at)
+            )
+            message = (
+                f"回测 {backtest_id} 的逐指数明细已于 {day} 瘦身清理，无法{action}；"
+                "需要时用同一配置重跑回测"
+            )
+        super().__init__(message)
         self.backtest_id = backtest_id
         self.pruned_at = pruned_at
+
+    @classmethod
+    def for_row(
+        cls, backtest_id: str, row: BacktestRunModel, action: str
+    ) -> IndexDetailPrunedError:
+        """按回测行构造异常：瘦身时间等于创建时间即为创建时就不保存明细的自动化回测。
+
+        Args:
+            backtest_id: 回测 ID。
+            row: 已标记 ``index_detail_pruned_at`` 的回测行。
+            action: 被拒绝的读取动作。
+
+        Returns:
+            异常实例。
+        """
+        pruned_at = row.index_detail_pruned_at
+        return cls(
+            backtest_id,
+            pruned_at,
+            action,
+            never_recorded=pruned_at is not None
+            and pruned_at == getattr(row, "created_at", None),
+        )
 
 
 @dataclass
@@ -236,6 +271,21 @@ def _window_cache_key(row: BacktestRunModel) -> str:
     """
     universe_filter = json.dumps(row.universe_filter or {}, sort_keys=True, ensure_ascii=False)
     return f"{row.start_date.isoformat()}~{row.end_date.isoformat()}|{universe_filter}"
+
+
+def _discard_caches(caches: BacktestRunCaches | None) -> None:
+    """回滚后丢弃共享的行情快照。
+
+    ``Session.rollback()`` 会让缓存里的行情 ORM 对象全部过期，后续回测再读这些
+    对象会逐行触发隐式 SELECT；直接丢弃，让下一条回测重新批量加载。
+    因子矩阵是普通字典，不受影响，但它与行情快照同源，一并清空保持一致。
+
+    Args:
+        caches: 共享缓存；None 时不做任何事。
+    """
+    if caches is not None:
+        caches.data.clear()
+        caches.factors.clear()
 
 
 #: 路径依赖叠加层口径指纹（偏离调仓 / 回撤止损 / 移动止损 / 波动率目标）；
@@ -435,6 +485,8 @@ class BacktestService:
         req: BacktestCreateRequest,
         optimization_id: str | None = None,
         config_snapshot_override: dict[str, Any] | None = None,
+        *,
+        skip_index_detail: bool = False,
     ) -> BacktestSummary:
         """创建回测记录，状态为 pending，立即返回。
 
@@ -448,6 +500,10 @@ class BacktestService:
             optimization_id: 关联的优化会话 ID（由优化 CLI 写入），普通回测为 None。
             config_snapshot_override: 内部调用可指定不可变策略快照；生命周期监控
                 使用它保证回测对象与上线时冻结的配置一致。
+            skip_index_detail: True 时不保存逐指数明细（``backtest_index_result``），
+                创建即把 ``index_detail_pruned_at`` 记为创建时间。供优化 / 稳健性等
+                自动化批量回测使用：验收清单、DSR 与邻域检查只读汇总与逐日结果，
+                逐指数明细是批量回测里最大的写入量；手动回测保持完整落库。
 
         Returns:
             回测摘要。
@@ -559,6 +615,7 @@ class BacktestService:
                 purpose=req.purpose,
                 purpose_reason=req.purpose_reason,
                 created_at=now,
+                index_detail_pruned_at=now if skip_index_detail else None,
             )
             self._db.add(row)
             self._db.commit()
@@ -1279,9 +1336,8 @@ class BacktestService:
             return None
         if row.status != "success":
             raise ValueError(f"回测 {backtest_id} 状态为 {row.status}，只有成功的回测可以归因")
-        pruned_at = getattr(row, "index_detail_pruned_at", None)
-        if pruned_at is not None:
-            raise IndexDetailPrunedError(backtest_id, pruned_at, "归因")
+        if getattr(row, "index_detail_pruned_at", None) is not None:
+            raise IndexDetailPrunedError.for_row(backtest_id, row, "归因")
         params = row.params or {}
         execution_model = str(params.get("_execution_model", "t_plus_1_open"))
         daily = self._backtest_repo.find_daily_results(backtest_id)
@@ -1346,9 +1402,8 @@ class BacktestService:
             IndexDetailPrunedError: 逐指数明细已被瘦身删除（不能返回空列表冒充"无数据"）。
         """
         run = self._backtest_repo.find_by_id(backtest_id)
-        pruned_at = getattr(run, "index_detail_pruned_at", None) if run is not None else None
-        if pruned_at is not None:
-            raise IndexDetailPrunedError(backtest_id, pruned_at, "查看逐指数结果")
+        if run is not None and getattr(run, "index_detail_pruned_at", None) is not None:
+            raise IndexDetailPrunedError.for_row(backtest_id, run, "查看逐指数结果")
         try:
             rows = self._backtest_repo.find_index_results(backtest_id, index_code)
             return [
@@ -1370,7 +1425,12 @@ class BacktestService:
             logger.warning("get_index_results DB query failed", exc_info=True)
             return []
 
-    def run_backtest(self, backtest_id: str, require_pending: bool = False) -> None:
+    def run_backtest(
+        self,
+        backtest_id: str,
+        require_pending: bool = False,
+        caches: BacktestRunCaches | None = None,
+    ) -> None:
         """回测执行入口，统一使用 _run_backtest_loop。
 
         Args:
@@ -1378,6 +1438,8 @@ class BacktestService:
             require_pending: True 时用带条件的原子占用取代无条件置 running——
                 仅当回测仍是 pending 才执行，已被占用或已执行过则直接返回。
                 并行执行池（同一回测可能被派发多次）必须传 True。
+            caches: 同一进程内顺序执行一批回测时共享的行情快照与因子缓存
+                （优化 / 稳健性按窗口分组执行）；组合策略不使用。
         """
         try:
             row = self._backtest_repo.find_by_id(backtest_id)
@@ -1421,12 +1483,13 @@ class BacktestService:
                 raise ValueError(f"策略 {row.strategy_id} 配置不存在")
 
             self._record_data_cutoff(row)
-            self._run_backtest_loop(backtest_id, row, config)
+            self._run_backtest_loop(backtest_id, row, config, caches=caches)
 
         except JobCancelledError:
             # 协作取消：回滚当前未提交分段后把回测落成 cancelled，
             # 并向上抛出以便队列把 background_job 也标记为已取消
             self._db.rollback()
+            _discard_caches(caches)
             logger.info("回测已按请求取消: backtest_id=%s", backtest_id)
             try:
                 self._backtest_repo.mark_cancelled(
@@ -1446,6 +1509,7 @@ class BacktestService:
 
         except Exception as exc:
             self._db.rollback()
+            _discard_caches(caches)
             logger.exception("run_backtest failed for %s", backtest_id)
             try:
                 # 分段提交后，回滚只丢弃当前未提交分段；
@@ -1475,6 +1539,22 @@ class BacktestService:
                 )
             except Exception:
                 self._db.rollback()
+
+    def window_cache_keys(self, backtest_ids: list[str]) -> dict[str, str]:
+        """返回回测的窗口缓存键（区间 + 标的过滤条件），供按窗口分组执行。
+
+        Args:
+            backtest_ids: 回测 ID 列表。
+
+        Returns:
+            回测 ID → 窗口键；不存在的回测不出现在结果中。
+        """
+        keys: dict[str, str] = {}
+        for backtest_id in backtest_ids:
+            row = self._backtest_repo.find_by_id(backtest_id)
+            if row is not None:
+                keys[backtest_id] = _window_cache_key(row)
+        return keys
 
     def _record_data_cutoff(self, row: BacktestRunModel) -> None:
         """记录回测执行时的行情数据截止日期（非致命失败）。
@@ -1551,6 +1631,8 @@ class BacktestService:
         # 严格口径：周度/月度调仓强依赖真实交易日历，解析失败即失败；
         # 每日调仓（或未配置 rebalance）与日历无关，记为 not_required。
         self._resolve_rebalance_calendar(row, config)
+        # 自动化批量回测创建时即标记不保存逐指数明细（见 create_backtest）
+        write_index_detail = persist and getattr(row, "index_detail_pruned_at", None) is None
         universe, index_codes, trading_dates, all_bars, all_valuation, all_macro = (
             self._prepare_backtest_data(row, caches)
         )
@@ -1930,7 +2012,7 @@ class BacktestService:
                 timing_regime=timing_regime,
                 scoring_mode=result.effective_scoring_mode,
                 selection_rebalanced=legs.selection,
-                persist=persist,
+                persist=write_index_detail,
                 index_buffer=index_buffer,
             )
             total_in_pos_count += day_pos_count
