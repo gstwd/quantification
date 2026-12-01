@@ -109,6 +109,37 @@
             <button class="range-btn" @click="applyCustomRange">查询</button>
           </div>
         </div>
+        <div class="overlay-bar">
+          <span class="overlay-title">技术结构</span>
+          <label v-for="opt in overlayOptions" :key="opt.key" class="overlay-toggle">
+            <input type="checkbox" :checked="overlayShow[opt.key]" @change="toggleOverlay(opt.key)" />
+            {{ opt.label }}
+          </label>
+          <span class="range-sep">|</span>
+          <label class="overlay-select">
+            摆动跨度
+            <select v-model.number="overlaySpan" @change="onOverlayParamChange">
+              <option v-for="v in spanOptions" :key="v" :value="v">{{ v }}</option>
+            </select>
+          </label>
+          <label class="overlay-select">
+            趋势窗口
+            <select v-model.number="overlayTrendWindow" @change="onOverlayParamChange">
+              <option v-for="v in trendWindowOptions" :key="v" :value="v">{{ v }}</option>
+            </select>
+          </label>
+          <label class="overlay-select">
+            区域窗口
+            <select v-model.number="overlayLevelWindow" @change="onOverlayParamChange">
+              <option v-for="v in levelWindowOptions" :key="v" :value="v">{{ v }}</option>
+            </select>
+          </label>
+          <span v-if="overlayLoading" class="text-muted overlay-status">计算中...</span>
+          <span v-else-if="overlayError" class="range-error overlay-status">
+            {{ overlayError }}
+            <button class="retry-btn" @click="loadOverlay()">重试</button>
+          </span>
+        </div>
         <div v-if="barsError && bars.length > 0" class="inline-error">
           本次加载失败，仍显示上一次数据
           <button class="retry-btn" @click="loadBars()">重试</button>
@@ -123,6 +154,32 @@
           暂无行情数据，请到<router-link to="/data-management">数据管理页</router-link>执行同步
         </div>
         <div v-else ref="chartEl" class="chart-container"></div>
+        <div v-if="overlay && bars.length > 0" class="overlay-summary">
+          <div class="summary-row">
+            <span class="summary-key">截至 {{ overlay.as_of }}</span>
+            <span>上升线：{{ lineSummary(overlay.up_line) }}</span>
+            <span>下降线：{{ lineSummary(overlay.down_line) }}</span>
+          </div>
+          <div class="summary-row">
+            <span>
+              最近支撑：{{ distanceText(overlay.level_outputs.support_distance_pct, '下方') }}
+              （触达 {{ overlay.level_outputs.support_touches ?? 0 }} 次）
+            </span>
+            <span>
+              最近阻挡：{{ distanceText(overlay.level_outputs.resistance_distance_pct, '上方') }}
+              （触达 {{ overlay.level_outputs.resistance_touches ?? 0 }} 次）
+            </span>
+            <span>角色互换：{{ roleText(overlay.level_outputs.role_state) }}</span>
+          </div>
+          <div class="summary-row">
+            <span class="summary-key">形态事件</span>
+            <span v-if="overlay.events.length === 0" class="text-muted">无</span>
+            <span v-for="ev in overlay.events" :key="ev.kind" class="event-chip">
+              {{ ev.label }}（确认 {{ ev.confirm_date }}，关键价 {{ ev.level.toFixed(2) }}）
+            </span>
+          </div>
+          <div class="summary-note">{{ overlay.notes.join(' ') }}</div>
+        </div>
       </div>
 
       <div class="chart-card">
@@ -165,11 +222,21 @@ import {
   fetchIndexDailyBars,
   fetchIndexDateRange,
   fetchIndexSummaries,
+  fetchIndexTechnicalOverlay,
   fetchIndexValuation,
   fetchPreviousTradingDay,
 } from '../api/market_data'
 import { fetchDataSetDetail } from '../api/dataManagement'
-import type { DailyBar, DataPartitionHealth, DateRange, IndexSummary, IndexValuation } from '../types/api'
+import { getErrorMessage } from '../api/client'
+import type {
+  DailyBar,
+  DataPartitionHealth,
+  DateRange,
+  IndexSummary,
+  IndexValuation,
+  OverlayLine,
+  TechnicalOverlay,
+} from '../types/api'
 import HelpTip from '../components/HelpTip.vue'
 import { getIndicator } from '../utils/indicatorDescriptions'
 import { formatCnTime, shiftDateCn, todayCn } from '../utils/date'
@@ -289,6 +356,28 @@ const activePreset = ref('近60日')
 /** 自定义区间校验错误 */
 const rangeError = ref('')
 
+/** 技术结构叠加图层 */
+type OverlayKey = 'lines' | 'zones' | 'pivots' | 'events'
+const overlayOptions: Array<{ key: OverlayKey; label: string }> = [
+  { key: 'lines', label: '趋势线' },
+  { key: 'zones', label: '支撑阻挡' },
+  { key: 'pivots', label: '摆动点' },
+  { key: 'events', label: '形态事件' },
+]
+/** 各图层显示开关（同步到 URL query 的 ov） */
+const overlayShow = ref<Record<OverlayKey, boolean>>({ lines: true, zones: true, pivots: false, events: true })
+/** 判定参数下拉选项（缺省值与因子模板默认参数一致） */
+const spanOptions = [3, 5, 8, 10]
+const trendWindowOptions = [60, 120, 250]
+const levelWindowOptions = [120, 250, 400]
+const overlaySpan = ref(5)
+const overlayTrendWindow = ref(120)
+const overlayLevelWindow = ref(250)
+/** 截至当前显示区间最后一根 K 线的技术结构 */
+const overlay = ref<TechnicalOverlay | null>(null)
+const overlayLoading = ref(false)
+const overlayError = ref('')
+
 /** 估值图快捷切换 */
 const valuationActivePreset = ref('近60日')
 
@@ -341,6 +430,10 @@ function syncRangeQuery() {
     if (barEndDate.value) query.end = barEndDate.value
   }
   if (valuationActivePreset.value) query.vp = valuationActivePreset.value
+  query.ov = overlayOptions.filter(o => overlayShow.value[o.key]).map(o => o.key).join(',')
+  query.span = String(overlaySpan.value)
+  query.tw = String(overlayTrendWindow.value)
+  query.lw = String(overlayLevelWindow.value)
   router.replace({ query })
 }
 
@@ -371,6 +464,84 @@ function restoreRangeFromQuery() {
 
   const vPreset = rangePresets.find(p => p.label === vp)
   valuationActivePreset.value = vPreset ? vPreset.label : '近60日'
+
+  if (typeof q.ov === 'string') {
+    const keys = new Set(q.ov.split(','))
+    const restored = { ...overlayShow.value }
+    for (const opt of overlayOptions) restored[opt.key] = keys.has(opt.key)
+    overlayShow.value = restored
+  }
+  overlaySpan.value = pickOption(q.span, spanOptions, 5)
+  overlayTrendWindow.value = pickOption(q.tw, trendWindowOptions, 120)
+  overlayLevelWindow.value = pickOption(q.lw, levelWindowOptions, 250)
+}
+
+/** 从 query 取值并限制在下拉选项内，非法值回落缺省 */
+function pickOption(raw: unknown, options: number[], fallback: number): number {
+  const value = typeof raw === 'string' ? Number(raw) : NaN
+  return options.includes(value) ? value : fallback
+}
+
+/** 切换叠加图层（只重绘，不重新请求） */
+function toggleOverlay(key: OverlayKey) {
+  overlayShow.value = { ...overlayShow.value, [key]: !overlayShow.value[key] }
+  syncRangeQuery()
+}
+
+/** 判定参数变化：同步 query 并重新计算叠加 */
+async function onOverlayParamChange() {
+  syncRangeQuery()
+  await loadOverlay()
+}
+
+/** 加载技术结构叠加（截止日取当前显示区间最后一根 K 线；失败时保留旧数据） */
+async function loadOverlay() {
+  const last = bars.value[bars.value.length - 1]
+  if (!last) {
+    overlay.value = null
+    return
+  }
+  overlayLoading.value = true
+  overlayError.value = ''
+  try {
+    overlay.value = await fetchIndexTechnicalOverlay(props.indexCode, {
+      endDate: last.trade_date,
+      trendWindow: overlayTrendWindow.value,
+      levelWindow: overlayLevelWindow.value,
+      swingSpan: overlaySpan.value,
+    })
+  } catch (error) {
+    overlayError.value = getErrorMessage(error, '技术结构计算失败')
+  } finally {
+    overlayLoading.value = false
+  }
+}
+
+/** 加载 K 线并按新区间重算叠加 */
+async function loadChart() {
+  await loadBars()
+  await loadOverlay()
+}
+
+/** 趋势线摘要文本 */
+function lineSummary(line: OverlayLine | null): string {
+  if (!line) return '窗口内未形成'
+  const state = line.broken ? '已破位' : line.valid ? '有效' : '试验线'
+  const slope = `${line.slope_pct_per_day >= 0 ? '+' : ''}${line.slope_pct_per_day.toFixed(3)}%/日`
+  const dist = `${line.distance_pct >= 0 ? '+' : ''}${line.distance_pct.toFixed(2)}%`
+  return `${state}，斜率 ${slope}，收盘距线 ${dist}，触点 ${line.touch_count}，距最近触点 ${line.bars_since_touch} 日`
+}
+
+/** 支撑 / 阻挡距离文本 */
+function distanceText(value: number | null | undefined, side: string): string {
+  return value === null || value === undefined ? '窗口内无' : `${side} ${value.toFixed(2)}%`
+}
+
+/** 角色状态文本 */
+function roleText(value: number | null | undefined): string {
+  if (value === 1) return '阻挡转支撑'
+  if (value === -1) return '支撑转阻挡'
+  return '无'
 }
 
 /** 应用 K 线快捷日期范围 */
@@ -381,7 +552,7 @@ async function applyPreset(preset: { label: string; days: number }) {
   barStartDate.value = range.startDate ?? ''
   barEndDate.value = range.endDate ?? ''
   syncRangeQuery()
-  await loadBars()
+  await loadChart()
 }
 
 /** 应用自定义日期范围 */
@@ -393,7 +564,7 @@ async function applyCustomRange() {
   }
   activePreset.value = ''
   syncRangeQuery()
-  await loadBars()
+  await loadChart()
 }
 
 /** 应用估值快捷日期范围 */
@@ -476,6 +647,155 @@ async function loadDataQuality() {
   }
 }
 
+/** 叠加图层配色：上升 / 支撑沿用本页涨绿，下降 / 阻挡沿用跌红 */
+const OVERLAY_UP = '#22c55e'
+const OVERLAY_DOWN = '#ef4444'
+const OVERLAY_EVENT = '#f59e0b'
+
+/** 技术结构叠加的 ECharts 片段 */
+interface OverlayParts {
+  lines: unknown[]
+  zones: unknown[]
+  events: unknown[]
+  series: unknown[]
+  legend: string[]
+}
+
+/** 趋势线在显示区间内的一段（坐标 + 是否为破位后的延长段） */
+interface LineSegment {
+  from: [string, number]
+  to: [string, number]
+  extension: boolean
+}
+
+/**
+ * 计算趋势线在显示区间内的线段。
+ *
+ * 趋势线在对数价格上按交易日线性，任一显示日的线值从截止日按日均斜率回推；起点早于显示区间时
+ * 从区间首日画起。已破位的线拆成「起点 → 破位日」主段与「破位日 → 截止日」延长段。
+ *
+ * @param line - 趋势线
+ * @param dates - 当前显示的交易日序列
+ * @returns 线段列表；截止日不在显示区间内时为空
+ */
+function lineSegments(line: OverlayLine, dates: string[]): LineSegment[] {
+  const endIdx = dates.indexOf(line.end_date)
+  if (endIdx < 0) return []
+  const daily = 1 + line.slope_pct_per_day / 100
+  const valueAt = (idx: number): number => line.end_value / Math.pow(daily, endIdx - idx)
+  const anchorIdx = dates.indexOf(line.start_date)
+  const startIdx = anchorIdx < 0 ? 0 : anchorIdx
+  if (startIdx >= endIdx) return []
+  const point = (idx: number): [string, number] => [dates[idx], idx === anchorIdx ? line.start_value : valueAt(idx)]
+  const breakIdx = line.break_date ? dates.indexOf(line.break_date) : -1
+  if (breakIdx > startIdx && breakIdx < endIdx) {
+    return [
+      { from: point(startIdx), to: point(breakIdx), extension: false },
+      { from: point(breakIdx), to: point(endIdx), extension: true },
+    ]
+  }
+  return [{ from: point(startIdx), to: point(endIdx), extension: false }]
+}
+
+/**
+ * 把技术结构叠加转换为 K 线图的 markLine / markArea / markPoint 与摆动点散点。
+ *
+ * @param dates - 当前显示的交易日序列
+ * @returns 各图层片段；未加载叠加或图层关闭时为空
+ */
+function buildOverlayParts(dates: string[]): OverlayParts {
+  const parts: OverlayParts = { lines: [], zones: [], events: [], series: [], legend: [] }
+  const ov = overlay.value
+  if (!ov || dates.length === 0) return parts
+  const visible = new Set(dates)
+  const firstDate = dates[0]
+  const lastDate = dates[dates.length - 1]
+
+  if (overlayShow.value.lines) {
+    for (const line of [ov.up_line, ov.down_line]) {
+      if (!line) continue
+      const color = line.direction === 'up' ? OVERLAY_UP : OVERLAY_DOWN
+      const suffix = line.broken ? '（已破位）' : line.valid ? '' : '（试验）'
+      const name = `${line.direction === 'up' ? '上升线' : '下降线'}${suffix}`
+      const segments = lineSegments(line, dates)
+      segments.forEach((seg, i) => {
+        const isLast = i === segments.length - 1
+        parts.lines.push([
+          { coord: seg.from, name },
+          {
+            coord: seg.to,
+            // 主段：有效线加粗、试验线细实线；破位后的延长段：细虚线并降低不透明度
+            lineStyle: seg.extension
+              ? { color, width: 1, type: 'dashed', opacity: 0.45 }
+              : { color, width: line.valid ? 2.5 : 1.5, type: 'solid' },
+            label: { show: isLast, formatter: name, color, fontSize: 11, position: 'end' },
+          },
+        ])
+      })
+    }
+  }
+
+  if (overlayShow.value.zones) {
+    for (const zone of ov.zones) {
+      // 单次触达且非最近支撑 / 阻挡的区域信息量低，不画，避免图面杂乱
+      if (zone.touches < 2 && !zone.nearest) continue
+      const isSupport = zone.center <= ov.close
+      const color = isSupport ? OVERLAY_UP : OVERLAY_DOWN
+      const alpha = zone.nearest ? 0.22 : 0.1
+      const lo = Math.min(zone.low, zone.center * 0.997)
+      const hi = Math.max(zone.high, zone.center * 1.003)
+      const startDate = visible.has(zone.first_date) ? zone.first_date : firstDate
+      const swapped = zone.cross_dir !== 0 && zone.origin !== (isSupport ? 'support' : 'resistance')
+      parts.zones.push([
+        {
+          xAxis: startDate,
+          yAxis: lo,
+          itemStyle: { color: isSupport ? `rgba(34,197,94,${alpha})` : `rgba(239,68,68,${alpha})` },
+          label: {
+            // 只标注最近的支撑 / 阻挡，其余区域靠颜色区分，避免右侧标签互相重叠
+            show: Boolean(zone.nearest),
+            position: 'insideRight',
+            color,
+            fontSize: 11,
+            formatter: `${isSupport ? '支撑' : '阻挡'}${swapped ? '·互换' : ''} ×${zone.touches}`,
+          },
+        },
+        { xAxis: lastDate, yAxis: hi },
+      ])
+    }
+  }
+
+  if (overlayShow.value.events) {
+    for (const ev of ov.events) {
+      if (!visible.has(ev.confirm_date)) continue
+      parts.events.push({
+        name: ev.label,
+        coord: [ev.confirm_date, ev.level],
+        value: ev.label,
+        itemStyle: { color: OVERLAY_EVENT },
+        label: { show: true, formatter: ev.label.slice(0, 2), fontSize: 10, color: '#0f172a' },
+      })
+    }
+  }
+
+  if (overlayShow.value.pivots) {
+    const highs = ov.pivots.filter(p => p.kind === 'high' && visible.has(p.trade_date))
+    const lows = ov.pivots.filter(p => p.kind === 'low' && visible.has(p.trade_date))
+    parts.series.push(
+      {
+        name: '摆动高点', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, symbol: 'triangle', symbolRotate: 180,
+        symbolSize: 9, itemStyle: { color: OVERLAY_DOWN }, data: highs.map(p => [p.trade_date, p.price]),
+      },
+      {
+        name: '摆动低点', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, symbol: 'triangle',
+        symbolSize: 9, itemStyle: { color: OVERLAY_UP }, data: lows.map(p => [p.trade_date, p.price]),
+      },
+    )
+    parts.legend.push('摆动高点', '摆动低点')
+  }
+  return parts
+}
+
 /** 渲染 K 线图（首次初始化并挂载尺寸监听，后续增量更新数据） */
 async function renderKlineChart() {
   if (!chartEl.value || bars.value.length === 0) return
@@ -488,10 +808,11 @@ async function renderKlineChart() {
       color: (b.close_price ?? 0) >= (b.open_price ?? 0) ? 'rgba(34,197,94,0.45)' : 'rgba(239,68,68,0.45)',
     },
   }))
+  const parts = buildOverlayParts(dates)
   await klineChart.render({
     backgroundColor: 'transparent',
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#1e293b', borderColor: '#334155', textStyle: { color: '#f1f5f9', fontSize: 12 } },
-    legend: { data: ['K线', '成交量'], textStyle: { color: '#94a3b8' }, top: 4 },
+    legend: { data: ['K线', '成交量', ...parts.legend], textStyle: { color: '#94a3b8' }, top: 4 },
     grid: [
       { left: 60, right: 20, top: 40, bottom: 100 },
       { left: 60, right: 20, top: '72%', bottom: 60 },
@@ -512,10 +833,14 @@ async function renderKlineChart() {
       {
         name: 'K线', type: 'candlestick', xAxisIndex: 0, yAxisIndex: 0, data: candleData,
         itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
+        markLine: { symbol: 'none', silent: true, animation: false, data: parts.lines },
+        markArea: { silent: true, data: parts.zones },
+        markPoint: { symbol: 'pin', symbolSize: 36, animation: false, data: parts.events },
       },
       {
         name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: volumes,
       },
+      ...parts.series,
     ],
   })
 }
@@ -580,7 +905,7 @@ async function renderValuationChart() {
   })
 }
 
-watch([bars, chartEl], () => {
+watch([bars, chartEl, overlay, overlayShow], () => {
   if (!barsLoading.value && bars.value.length > 0 && chartEl.value) renderKlineChart()
 }, { flush: 'post' })
 
@@ -592,7 +917,7 @@ onMounted(async () => {
   await loadSnapshot()
   restoreRangeFromQuery()
 
-  await Promise.all([loadBars(), loadValuation(currentValuationRange.value), loadDataQuality()])
+  await Promise.all([loadChart(), loadValuation(currentValuationRange.value), loadDataQuality()])
   loading.value = false
 })
 
@@ -692,6 +1017,47 @@ onMounted(async () => {
 .date-input:focus { border-color: var(--accent); }
 
 .chart-placeholder { padding: 60px; text-align: center; color: var(--text-muted); }
+
+.overlay-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.overlay-title { font-weight: 600; color: var(--text); }
+.overlay-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.overlay-select { display: inline-flex; align-items: center; gap: 4px; }
+.overlay-select select {
+  background: var(--surface-2, rgba(255,255,255,0.05));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 2px 6px;
+  font-size: 12px;
+  color-scheme: dark;
+}
+.overlay-status { margin-left: auto; }
+.overlay-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 20px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.summary-row { display: flex; gap: 16px; flex-wrap: wrap; }
+.summary-key { color: var(--text-muted); }
+.event-chip {
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+  border-radius: var(--radius-sm);
+  padding: 1px 8px;
+}
+.summary-note { color: var(--text-muted); font-size: 11px; }
 .chart-container { width: 100%; height: 380px; padding: 8px; }
 .chart-placeholder .retry-btn { margin-top: 10px; }
 

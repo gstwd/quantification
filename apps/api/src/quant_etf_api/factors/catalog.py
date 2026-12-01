@@ -134,8 +134,11 @@ OHLC_DEPENDENT_TEMPLATE_IDS: frozenset[str] = frozenset(
         "monthly_ma",
         "monthly_return",
         "monthly_up_streak",
+        "pattern_event",
+        "price_level",
         "price_position_ir",
         "rsrs",
+        "trendline",
     }
 )
 
@@ -707,6 +710,161 @@ def _series_templates() -> list[FactorTemplate]:
     ]
 
 
+def _technical_structure_templates() -> list[FactorTemplate]:
+    """构建技术结构模板：趋势线、水平支撑阻挡、形态事件、趋势环境与整数关口。
+
+    几何判定在 ``domain/technical``，与指数 K 线叠加接口共用；各模板以 ``output``
+    选择数值分量。窗口上限 400 个交易日，保证任意合法参数的回望不超过回测预加载。
+
+    Returns:
+        技术结构模板列表。
+    """
+    from quant_etf_api.factors.builtins.technical_structure import (
+        PatternEventComputer,
+        PriceLevelComputer,
+        RoundNumberDistanceComputer,
+        TrendlineComputer,
+        TrendRegimeComputer,
+    )
+    from quant_etf_api.domain.technical.regime import regime_required_bars
+
+    def _choice(default: str, desc: str, choices: tuple[str, ...]) -> ParameterSpec:
+        return ParameterSpec("choice", None, None, default, desc, choices=choices)
+
+    span = ParameterSpec("integer", 2, 20, 5, "摆动点左右跨度（交易日）")
+    break_pct = ParameterSpec("number", 0.5, 10.0, 2.0, "收盘破位 / 穿越幅度（%）")
+
+    def _window(default: int, minimum: int) -> ParameterSpec:
+        return ParameterSpec("integer", minimum, 400, default, "固定尾部窗口（交易日）")
+
+    trendline_schema = {
+        "direction": _choice("up", "方向：up 连接摆动低点，down 连接摆动高点", ("up", "down")),
+        "window": _window(120, 40),
+        "swing_span": span,
+        "tolerance_pct": ParameterSpec("number", 0.2, 5.0, 1.0, "触线与越线容差（%）"),
+        "break_pct": break_pct,
+        "min_touches": ParameterSpec("integer", 2, 6, 3, "有效所需触点数（含两个锚点）"),
+        "output": _choice(
+            "distance_pct",
+            "输出：日均斜率% / 收盘距线% / 触点数 / 距最近触点日数 / 是否有效 / 是否破位",
+            TrendlineComputer.outputs,
+        ),
+    }
+    level_schema = {
+        "window": _window(250, 60),
+        "swing_span": span,
+        "tolerance_pct": ParameterSpec("number", 0.2, 5.0, 1.5, "聚类与触达容差（%）"),
+        "break_pct": break_pct,
+        "output": _choice(
+            "support_distance_pct",
+            "输出：距最近支撑% / 距最近阻挡% / 支撑触达次数 / 阻挡触达次数 / "
+            "最近穿越区域的穿越幅度% / 角色状态（+1 阻挡转支撑，-1 支撑转阻挡，0 无）",
+            PriceLevelComputer.outputs,
+        ),
+    }
+    pattern_schema = {
+        "window": _window(250, 60),
+        "swing_span": span,
+        "tolerance_pct": ParameterSpec("number", 0.2, 5.0, 1.5, "回踩、等高与触达容差（%）"),
+        "break_pct": break_pct,
+        "event_window": ParameterSpec("integer", 1, 60, 10, "确认后状态保持的交易日数"),
+        "output": _choice(
+            "breakout_retest_hold",
+            "输出：趋势线回踩站稳 / 突破回踩站稳 / 跌破收回 / 双顶确认 / 双底确认（0/1）",
+            PatternEventComputer.outputs,
+        ),
+    }
+    regime_schema = {
+        "period": ParameterSpec("integer", 10, 250, 60, "回望窗口（交易日）"),
+        "smooth_period": ParameterSpec("integer", 1, 20, 1, "收盘价 EMA 平滑周期，1 为不平滑"),
+        "output": _choice(
+            "trend_strength",
+            "输出：趋势强度（带符号效率比 -1~1）/ 横盘强度（1 - R²）",
+            TrendRegimeComputer.outputs,
+        ),
+    }
+    return [
+        build_template(
+            "trendline",
+            lambda p: TrendlineComputer(**p),
+            parameter_schema=trendline_schema,
+            compute_lookback_days=lambda p: period_lookback_days(int(p["window"])),
+            instance_label=lambda p: (
+                f"趋势线（{'上升' if p['direction'] == 'up' else '下降'}，"
+                f"{p['window']}/{p['swing_span']}）{p['output']}"
+            ),
+            name="趋势线几何状态",
+            description=(
+                "固定窗口内由已确认摆动点连成的上升 / 下降趋势线（对数价格），输出日均斜率、"
+                "收盘距线、触点数、距最近触点日数、是否有效（触点数达标）与是否破位。"
+            ),
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "price_level",
+            lambda p: PriceLevelComputer(**p),
+            parameter_schema=level_schema,
+            compute_lookback_days=lambda p: period_lookback_days(int(p["window"])),
+            instance_label=lambda p: (
+                f"水平支撑阻挡（{p['window']}/{p['swing_span']}）{p['output']}"
+            ),
+            name="水平支撑与阻挡",
+            description=(
+                "固定窗口内摆动高低点按价格聚类形成水平区域，输出最近支撑 / 阻挡距离与触达次数、"
+                "最近穿越区域的穿越幅度与角色互换状态。"
+            ),
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "pattern_event",
+            lambda p: PatternEventComputer(**p),
+            parameter_schema=pattern_schema,
+            compute_lookback_days=lambda p: period_lookback_days(int(p["window"])),
+            instance_label=lambda p: (
+                f"形态事件（{p['window']}/{p['swing_span']}/{p['event_window']}）{p['output']}"
+            ),
+            name="形态与事件链",
+            description=(
+                "有顺序的事件链 0/1 状态：趋势线回踩站稳、突破回踩站稳、跌破收回、"
+                "双顶 / 双底颈线确认；确认后保持 event_window 个交易日，失效即归 0。"
+            ),
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "trend_regime",
+            lambda p: TrendRegimeComputer(**p),
+            parameter_schema=regime_schema,
+            compute_lookback_days=lambda p: period_lookback_days(
+                regime_required_bars(int(p["period"]), int(p["smooth_period"]))
+            ),
+            instance_label=lambda p: f"趋势环境（{p['period']}/{p['smooth_period']}）{p['output']}",
+            name="趋势与横盘环境",
+            description=(
+                "趋势强度为带符号效率比（净变动 / 路径长度，-1~1），横盘强度为对数价格对时间"
+                " OLS 的 1 - R²；可先对收盘价做 EMA 平滑。"
+            ),
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "round_number_distance",
+            lambda p: RoundNumberDistanceComputer(step=float(p["step"])),
+            parameter_schema={
+                "step": ParameterSpec("number", 1.0, 10000.0, 100.0, "整数关口步长（点）"),
+            },
+            compute_lookback_days=lambda p: period_lookback_days(1),
+            instance_label=lambda p: f"整数关口距离（步长 {p['step']:g}）",
+            name="整数关口距离",
+            description="收盘价相对最近整数关口（步长 step 的整数倍）的有符号百分比距离。",
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+    ]
+
+
 def build_default_templates() -> list[FactorTemplate]:
     """构建全部内置因子模板。
 
@@ -1171,6 +1329,7 @@ def build_default_templates() -> list[FactorTemplate]:
         ),
     ]
     templates.extend(tunable)
+    templates.extend(_technical_structure_templates())
     templates.extend(_constituent_templates())
     templates.extend(_series_templates())
     rate_source = {

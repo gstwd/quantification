@@ -1,5 +1,16 @@
 import { apiClient } from './client'
-import type { BenchmarkIndex, DailyBar, DateRange, IndexCreatePayload, IndexSummary, IndexValuation, MacroIndicator, MarketIndicatorPoint } from '../types/api'
+import type {
+  BenchmarkIndex,
+  DailyBar,
+  DateRange,
+  IndexCreatePayload,
+  IndexSummary,
+  IndexValuation,
+  MacroIndicator,
+  MarketIndicatorPoint,
+  TechnicalOverlay,
+  TechnicalOverlayQuery,
+} from '../types/api'
 
 /** 获取所有基准指数列表 */
 export async function fetchBenchmarkIndexes(): Promise<BenchmarkIndex[]> {
@@ -51,6 +62,33 @@ export async function fetchIndexValuation(
 /** 获取指数日线数据的日期范围 */
 export async function fetchIndexDateRange(indexCode: string): Promise<DateRange> {
   const { data } = await apiClient.get<DateRange>(`/market-data/indexes/${indexCode}/date-range`)
+  return data
+}
+
+/**
+ * 获取指数 K 线技术结构叠加（趋势线、水平区域、摆动点、形态事件）。
+ *
+ * 后端只用截止日及之前的行情现算，不写库；缺省截止日为最新日线。
+ *
+ * @param indexCode - 指数代码
+ * @param query - 截止日与窗口参数
+ * @returns 技术结构叠加
+ */
+export async function fetchIndexTechnicalOverlay(
+  indexCode: string,
+  query: TechnicalOverlayQuery = {},
+): Promise<TechnicalOverlay> {
+  const { data } = await apiClient.get<TechnicalOverlay>(
+    `/market-data/indexes/${indexCode}/technical-overlay`,
+    {
+      params: {
+        end_date: query.endDate,
+        trend_window: query.trendWindow,
+        level_window: query.levelWindow,
+        swing_span: query.swingSpan,
+      },
+    },
+  )
   return data
 }
 

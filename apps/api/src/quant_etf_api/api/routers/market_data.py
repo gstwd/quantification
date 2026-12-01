@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.api.deps import get_db
 from quant_etf_api.domain.market_data.indicators import MARKET_INDICATORS
+from quant_etf_api.domain.technical.overlay import OverlayParams
 from quant_etf_api.infra.db.repositories.market_indicator import MarketIndicatorRepository
 from quant_etf_api.infra.time import today_cn
 from quant_etf_api.infra.trading_calendar import TradingCalendar
@@ -17,12 +18,18 @@ from quant_etf_api.schemas.market_data import (
     IndexValuation,
     MacroIndicatorSchema,
     MarketIndicatorPointSchema,
+    TechnicalOverlay,
 )
 from quant_etf_api.schemas.pagination import PaginatedResponse
 from quant_etf_api.schemas.stock import StockSummary
 from quant_etf_api.services.index_service import IndexService
 from quant_etf_api.services.ingest_service import IngestService
 from quant_etf_api.services.stock_data_service import StockDataService
+from quant_etf_api.services.technical_overlay_service import (
+    TechnicalOverlayError,
+    TechnicalOverlayNotFound,
+    TechnicalOverlayService,
+)
 
 router = APIRouter(tags=["market-data"])
 
@@ -87,6 +94,39 @@ def index_daily_bars(
     return IngestService(db).get_index_daily_bars(
         index_code, limit, start_date=start_date, end_date=end_date
     )
+
+
+@router.get("/market-data/indexes/{index_code}/technical-overlay", response_model=TechnicalOverlay)
+def index_technical_overlay(
+    index_code: str,
+    end_date: date | None = Query(default=None, description="截止日（缺省为最新日线）"),
+    trend_window: int = Query(default=120, ge=40, le=400, description="趋势线窗口（交易日）"),
+    level_window: int = Query(default=250, ge=60, le=400, description="水平区域窗口（交易日）"),
+    swing_span: int = Query(default=5, ge=2, le=20, description="摆动点左右跨度"),
+    trend_tolerance_pct: float = Query(default=1.0, ge=0.2, le=5.0, description="触线容差%"),
+    level_tolerance_pct: float = Query(default=1.5, ge=0.2, le=5.0, description="区域容差%"),
+    break_pct: float = Query(default=2.0, ge=0.5, le=10.0, description="破位 / 穿越幅度%"),
+    min_touches: int = Query(default=3, ge=2, le=6, description="趋势线有效触点数"),
+    event_window: int = Query(default=10, ge=1, le=60, description="形态事件保持日数"),
+    db: Session = Depends(get_db),
+) -> TechnicalOverlay:
+    """指数 K 线技术结构叠加：趋势线、水平区域、摆动点与形态事件（只读现算）。"""
+    params = OverlayParams(
+        trend_window=trend_window,
+        level_window=level_window,
+        span=swing_span,
+        trend_tolerance_pct=trend_tolerance_pct,
+        level_tolerance_pct=level_tolerance_pct,
+        break_pct=break_pct,
+        min_touches=min_touches,
+        event_window=event_window,
+    )
+    try:
+        return TechnicalOverlayService(db).overlay(index_code, end_date, params)
+    except TechnicalOverlayNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TechnicalOverlayError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/market-data/indexes/{index_code}/valuation", response_model=list[IndexValuation])

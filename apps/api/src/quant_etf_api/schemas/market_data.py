@@ -101,3 +101,74 @@ class IndexCreateResponse(BaseModel):
 
     index: BenchmarkIndex
     message: str
+
+
+class OverlayLine(BaseModel):
+    """K 线叠加中的一条趋势线（价格为对应日期的线值）。"""
+
+    direction: str
+    start_date: date
+    start_value: float
+    end_date: date
+    end_value: float
+    anchor_dates: list[date]
+    touch_dates: list[date]
+    break_date: date | None = None
+    valid: bool
+    broken: bool
+    slope_pct_per_day: float
+    distance_pct: float
+    touch_count: int
+    bars_since_touch: int
+
+
+class OverlayZone(BaseModel):
+    """K 线叠加中的一个水平支撑 / 阻挡区域。"""
+
+    center: float
+    low: float
+    high: float
+    touches: int
+    origin: str
+    first_date: date
+    last_touch_date: date
+    cross_date: date | None = None
+    cross_dir: int = 0
+    nearest: str | None = None
+
+
+class OverlayPivot(BaseModel):
+    """已确认摆动点。"""
+
+    trade_date: date
+    price: float
+    kind: str
+
+
+class OverlayEvent(BaseModel):
+    """目标日仍处于保持窗口内的形态事件。"""
+
+    kind: str
+    label: str
+    formed_date: date
+    confirm_date: date
+    level: float
+    pivot_dates: list[date]
+
+
+class TechnicalOverlay(BaseModel):
+    """指数 K 线技术结构叠加（截至 as_of 收盘，只用当日及之前数据）。"""
+
+    index_code: str
+    as_of: date
+    close: float
+    window_start: date | None = None
+    params: dict[str, float | int]
+    up_line: OverlayLine | None = None
+    down_line: OverlayLine | None = None
+    zones: list[OverlayZone]
+    pivots: list[OverlayPivot]
+    events: list[OverlayEvent]
+    level_outputs: dict[str, float | None]
+    pattern_states: dict[str, int]
+    notes: list[str]

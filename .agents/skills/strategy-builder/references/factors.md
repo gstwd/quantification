@@ -28,6 +28,7 @@
 
 - 价格位置类 `sma`、`close_price`、`atr`、`donchian_high`、`donchian_low`、`monthly_ma`、`pv_resonance` **只能用于 T / F**
   （它们的原值是价格水平或开仓信号，不适合横截面评分）；
+- 技术结构类 `trendline`、`price_level`、`pattern_event`、`trend_regime`、`round_number_distance` 只能用于 T / F；
 - 市场级模板 `breadth_ma_pct`、`macro_series`、`market_series` 只能用于 T / F，同一交易日所有指数取值相同；
 - `amount_volatility`、`price_volume_corr`、`index_diffusion_ratio`、`rrg_industry_match_score` 只能用于 S / F / R；
 - 其余模板 T / S / F / R 均可。
@@ -45,6 +46,11 @@
 | `price_position_ir` | `period`（60，≥ 25） | TSFR | 日内位置 (收−开)/(高−低) 的均值 / 标准差，需完整 OHLC |
 | `low_amplitude_momentum` | `period`（160）、`low_amplitude_ratio`（0.70） | TSFR | 振幅最低的那部分交易日的收益之和 |
 | `rsrs` | `n`（18）、`m`（250） | TSFR | 高低价 OLS 斜率 × R² 的滚动标准分，正数表示支撑强于阻力；放择时时配 `rsrs_score` 变换 |
+| `trendline` | `direction`（up）、`window`（120）、`swing_span`（5）、`tolerance_pct`（1.0）、`break_pct`（2.0）、`min_touches`（3）、`output`（distance_pct） | TF | 摆动点趋势线；`output` 选 slope_pct_per_day / distance_pct / touch_count / bars_since_touch / valid / broken |
+| `price_level` | `window`（250）、`swing_span`（5）、`tolerance_pct`（1.5）、`break_pct`（2.0）、`output`（support_distance_pct） | TF | 水平支撑阻挡；`output` 选 support_distance_pct / resistance_distance_pct / support_touches / resistance_touches / breakout_distance_pct / role_state |
+| `pattern_event` | `window`（250）、`swing_span`（5）、`tolerance_pct`（1.5）、`break_pct`（2.0）、`event_window`（10）、`output`（breakout_retest_hold） | TF | 0/1 事件：pullback_hold / breakout_retest_hold / support_break_reclaim / double_top_confirmed / double_bottom_confirmed |
+| `trend_regime` | `period`（60）、`smooth_period`（1）、`output`（trend_strength） | TF | 带符号效率比（−1~1）或横盘强度 1 − R² |
+| `round_number_distance` | `step`（100） | TF | 收盘价距最近整数关口的有符号百分比 |
 | `monthly_return` | `months`（2） | TSFR | 近 N 月收益率（月线由日线聚合） |
 | `monthly_up_streak` | — | TSFR | 连续收阳月数，正 = 连阳、负 = 连阴，不足 2 个月为空 |
 | `days_down_up` | — | TSFR | \|连涨天数 − 连跌天数\| − 1，衡量趋势持续性 |
@@ -151,7 +157,8 @@
   创业板50、深证系等无估值源的指数为空。行业 / 主题指数的估值因子常为空，用 `missing_factor_strategy`
   与过滤的 `missing_strategy` 明确缺失语义。
 - **市场宽度**：引用 `breadth_ma_pct` 时回测会加载全市场活跃指数行情，与实时口径一致。
-- **OHLC 依赖**：`rsrs`、`price_position_ir`、`atr`、`donchian_*`、`low_amplitude_momentum` 需要最高 / 最低价（`price_position_ir`
+- **OHLC 依赖**：`rsrs`、`price_position_ir`、`atr`、`donchian_*`、`low_amplitude_momentum`、`trendline`、`price_level`、
+  `pattern_event` 需要最高 / 最低价（`price_position_ir`
   还需开盘价）。行情缺 OHLC 时这些因子为空，回测候选池会剔除该标的；在 `score` 中引用且这类标的多时会显著压缩横截面。
 - **`rsrs` 预热期**：需要 n + m − 1（默认 267）个交易日历史，早期样本为空；放在择时时按有值因子重新归一化权重。
 - **成分聚合因子**首次装配需按日期区间扫描个股表，实时决策引用时注意延迟。

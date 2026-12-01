@@ -910,6 +910,80 @@ export interface DateRange {
   max_date: string | null
 }
 
+/** K 线叠加中的一条趋势线（价格为对应日期的线值） */
+export interface OverlayLine {
+  direction: 'up' | 'down'
+  start_date: string
+  start_value: number
+  end_date: string
+  end_value: number
+  anchor_dates: string[]
+  touch_dates: string[]
+  break_date: string | null
+  valid: boolean
+  broken: boolean
+  slope_pct_per_day: number
+  distance_pct: number
+  touch_count: number
+  bars_since_touch: number
+}
+
+/** K 线叠加中的一个水平支撑 / 阻挡区域 */
+export interface OverlayZone {
+  center: number
+  low: number
+  high: number
+  touches: number
+  origin: 'support' | 'resistance'
+  first_date: string
+  last_touch_date: string
+  cross_date: string | null
+  cross_dir: number
+  nearest: 'support' | 'resistance' | null
+}
+
+/** 已确认摆动点 */
+export interface OverlayPivot {
+  trade_date: string
+  price: number
+  kind: 'high' | 'low'
+}
+
+/** 截止日仍处于保持窗口内的形态事件 */
+export interface OverlayEvent {
+  kind: string
+  label: string
+  formed_date: string
+  confirm_date: string
+  level: number
+  pivot_dates: string[]
+}
+
+/** 指数 K 线技术结构叠加（截至 as_of 收盘） */
+export interface TechnicalOverlay {
+  index_code: string
+  as_of: string
+  close: number
+  window_start: string | null
+  params: Record<string, number>
+  up_line: OverlayLine | null
+  down_line: OverlayLine | null
+  zones: OverlayZone[]
+  pivots: OverlayPivot[]
+  events: OverlayEvent[]
+  level_outputs: Record<string, number | null>
+  pattern_states: Record<string, number>
+  notes: string[]
+}
+
+/** 技术结构叠加查询参数 */
+export interface TechnicalOverlayQuery {
+  endDate?: string
+  trendWindow?: number
+  levelWindow?: number
+  swingSpan?: number
+}
+
 /** 因子模板参数类型：integer / number 为数值，choice 为枚举取值（如估值字段 pe / pb） */
 export type FactorParameterType = 'integer' | 'number' | 'choice' | 'text'
 

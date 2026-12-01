@@ -92,6 +92,21 @@
 `key` 使用因子模板 ID；参数必须符合因子中心参数 schema。MACD 输出为
 `dif|dea|hist`，KDJ 输出为 `k|d|j`。
 
+技术结构模板用 `output` 选择数值分量（均只用目标日及之前数据，摆动点在右侧
+`swing_span` 根 K 线后才确认）：
+
+- `trendline`：`direction` 为 `up|down`；`output` 为 `slope_pct_per_day`（日均斜率%）、
+  `distance_pct`（收盘距线%）、`touch_count`、`bars_since_touch`、`valid`（0/1）、`broken`（0/1）。
+- `price_level`：`output` 为 `support_distance_pct`、`resistance_distance_pct`、
+  `support_touches`、`resistance_touches`、`breakout_distance_pct`、`role_state`（+1 阻挡转支撑，
+  −1 支撑转阻挡，0 无）。
+- `pattern_event`：`output` 为 `pullback_hold`、`breakout_retest_hold`、`support_break_reclaim`、
+  `double_top_confirmed`、`double_bottom_confirmed`，取值 0/1，条件写 `gt 0.5`。
+- `trend_regime`：`output` 为 `trend_strength`（−1~1）或 `range_strength`（0~1）。
+- `round_number_distance`：参数 `step`，输出收盘距最近整数关口的有符号百分比。
+
+窗口内未形成对应结构时取值为空，条件按不满足处理。
+
 ## 比较与结果
 
 - 运算符：`gt / gte / lt / lte / eq / neq`
