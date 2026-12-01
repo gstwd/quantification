@@ -18,7 +18,7 @@ from typing import Any
 
 from quant_etf_api.config.settings import get_settings
 from quant_etf_api.infra.clients.akshare_index import IndexValuation, _calc_percentile
-from quant_etf_api.infra.clients.akshare_macro import MacroIndicator
+from quant_etf_api.infra.clients.akshare_macro import MacroIndicator, macro_record
 from quant_etf_api.infra.clients.base import BaseDataClient, HealthStatus
 
 logger = logging.getLogger(__name__)
@@ -307,7 +307,7 @@ class TushareIndexValuationClient(_TushareBaseMixin, BaseDataClient):
 
 
 class TushareMacroClient(_TushareBaseMixin, BaseDataClient):
-    """Tushare Pro 宏观指标客户端（cn_cpi / cn_pmi / shibor_lpr）。
+    """Tushare Pro 宏观指标客户端（cn_cpi / cn_ppi / cn_pmi / cn_gdp / shibor_lpr / cn_m / sf_month）。
 
     与 AkShareMacroClient 返回相同的 MacroIndicator 数据结构，便于服务层按
     数据组做“Tushare 优先、AkShare 兜底”的切换。LPR 接口（shibor_lpr）在
@@ -499,12 +499,12 @@ class TushareMacroClient(_TushareBaseMixin, BaseDataClient):
         return results
 
     def fetch_social_financing(self) -> list[MacroIndicator]:
-        """拉取社会融资规模存量（sf_month.stk_endval，万亿元）。
+        """拉取社会融资规模存量（sf_month.stk_endval，万亿元）与当月增量（inc_month，亿元）。
 
-        同比由因子按 12 个月前的存量现算，不在入库时派生。
+        存量同比由因子按 12 个月前的存量现算，不在入库时派生。
 
         Returns:
-            MacroIndicator 列表（sf_stock），period 为 'YYYY-MM'。
+            MacroIndicator 列表（sf_stock、sf_inc），period 为 'YYYY-MM'。
         """
         current = today_cn().strftime("%Y%m")
         df = self._fetch("sf_month", start_m="201501", end_m=current)
@@ -513,21 +513,55 @@ class TushareMacroClient(_TushareBaseMixin, BaseDataClient):
             return results
         for _, row in df.iterrows():
             month = str(row.get("month") or "").strip()
-            value = _to_float(row.get("stk_endval"))
-            if not re.fullmatch(r"\d{6}", month) or value is None:
+            if not re.fullmatch(r"\d{6}", month):
                 continue
             period = f"{month[:4]}-{month[4:]}"
-            results.append(
-                MacroIndicator(
-                    indicator_code="sf_stock",
-                    indicator_name="社会融资规模存量",
-                    period=period,
-                    value=value,
-                    unit="万亿元",
-                    period_date=f"{period}-01",
-                    source="tushare",
+            for code, column in (("sf_stock", "stk_endval"), ("sf_inc", "inc_month")):
+                value = _to_float(row.get(column))
+                if value is not None:
+                    results.append(macro_record(code, period, value, "tushare"))
+        return results
+
+    def fetch_ppi(self) -> list[MacroIndicator]:
+        """拉取 PPI 全部工业品出厂价格同比（cn_ppi.ppi_yoy）。
+
+        Returns:
+            MacroIndicator 列表（ppi_yoy），period 为 'YYYY-MM'。
+        """
+        current = today_cn().strftime("%Y%m")
+        df = self._fetch("cn_ppi", start_m="201001", end_m=current)
+        results: list[MacroIndicator] = []
+        if df is None or df.empty:
+            return results
+        for _, row in df.iterrows():
+            month = str(row.get("month") or "").strip()
+            value = _to_float(row.get("ppi_yoy"))
+            if re.fullmatch(r"\d{6}", month) and value is not None:
+                results.append(
+                    macro_record("ppi_yoy", f"{month[:4]}-{month[4:]}", value, "tushare")
                 )
-            )
+        return results
+
+    def fetch_gdp(self) -> list[MacroIndicator]:
+        """拉取 GDP 累计同比（cn_gdp.gdp_yoy，季度；参考期记季末月）。
+
+        Returns:
+            MacroIndicator 列表（gdp_yoy），period 为季末月 'YYYY-MM'。
+        """
+        today = today_cn()
+        df = self._fetch(
+            "cn_gdp", start_q="2010Q1", end_q=f"{today.year}Q{(today.month - 1) // 3 + 1}"
+        )
+        results: list[MacroIndicator] = []
+        if df is None or df.empty:
+            return results
+        for _, row in df.iterrows():
+            match = re.fullmatch(r"(\d{4})Q([1-4])", str(row.get("quarter") or "").strip())
+            value = _to_float(row.get("gdp_yoy"))
+            if match is None or value is None:
+                continue
+            period = f"{match.group(1)}-{int(match.group(2)) * 3:02d}"
+            results.append(macro_record("gdp_yoy", period, value, "tushare"))
         return results
 
     def health_check(self) -> HealthStatus:

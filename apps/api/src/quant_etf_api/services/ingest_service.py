@@ -19,6 +19,7 @@ from quant_etf_api.infra.clients.index_daily_common import (
     compare_index_bar_overlap,
     ohlc_missing_count,
 )
+from quant_etf_api.infra.clients.overseas_client import UsMacroClient
 from quant_etf_api.infra.clients.tickflow_index import TickFlowIndexClient
 from quant_etf_api.infra.clients.tushare_index import TushareIndexClient
 from quant_etf_api.infra.clients.tushare_market import (
@@ -807,20 +808,29 @@ class IngestService:
     def _fetch_macro_indicators_preferred(self) -> list[Any]:
         """按数据组拉取宏观指标：每组先试 Tushare，失败或空时回退 AkShare。
 
-        CPI/PMI/LPR 三组独立降级：LPR 接口（shibor_lpr）在 2000 积分档位
-        约 1 次/小时，被限频时只影响 LPR 组，不影响 CPI/PMI。
+        各组独立降级：LPR 接口（shibor_lpr）在 2000 积分档位约 1 次/小时，被限频时只影响
+        LPR 组。新增贷款、工业增加值、社零与出口只有 AkShare 来源；美国月度宏观只有 FRED
+        来源（主来源位置为 None 的组直接调用唯一来源）。
 
         Returns:
             MacroIndicator 列表（source 标识实际来源）。
         """
         tushare_client = TushareMacroClient()
         akshare_client = AkShareMacroClient()
+        us_client = UsMacroClient()
         groups: list[tuple[str, Any, Any]] = [
             ("CPI", tushare_client.fetch_cpi_monthly, akshare_client.fetch_cpi_monthly),
+            ("PPI", tushare_client.fetch_ppi, akshare_client.fetch_ppi),
             ("PMI", tushare_client.fetch_pmi, akshare_client.fetch_pmi),
+            ("GDP", tushare_client.fetch_gdp, akshare_client.fetch_gdp),
             ("LPR", tushare_client.fetch_lpr, akshare_client.fetch_lpr),
             ("M", tushare_client.fetch_money_supply, akshare_client.fetch_money_supply),
             ("SF", tushare_client.fetch_social_financing, akshare_client.fetch_social_financing),
+            ("LOANS", None, akshare_client.fetch_new_loans),
+            ("IP", None, akshare_client.fetch_industrial_production),
+            ("RETAIL", None, akshare_client.fetch_retail_sales),
+            ("EXPORTS", None, akshare_client.fetch_exports),
+            ("US", None, us_client.fetch_us_macro),
         ]
         results: list[Any] = []
         fallbacks: list[dict[str, str]] = []
@@ -828,7 +838,7 @@ class IngestService:
             rows: list[Any] = []
             tushare_attempted = False
             tushare_reason = ""
-            if tushare_client.is_configured():
+            if tushare_fetch is not None and tushare_client.is_configured():
                 tushare_attempted = True
                 try:
                     rows = list(tushare_fetch() or [])

@@ -5,9 +5,30 @@ from __future__ import annotations
 from datetime import date
 from unittest.mock import MagicMock
 
+import pytest
+
 from quant_etf_api.infra.clients.akshare_index import IndexValuation
 from quant_etf_api.infra.clients.akshare_macro import MacroIndicator
 from quant_etf_api.services.ingest_service import IngestService
+
+
+class _FakeUsMacroClient:
+    """假美国宏观客户端（不发网络请求）。"""
+
+    def __init__(self, rows: list[MacroIndicator] | None = None) -> None:
+        self._rows = rows or []
+
+    def fetch_us_macro(self) -> list[MacroIndicator]:
+        """返回预置的美国宏观记录。"""
+        return self._rows
+
+
+@pytest.fixture(autouse=True)
+def _no_us_network(monkeypatch) -> None:
+    """宏观编排测试中美国宏观客户端一律替换为空的假客户端。"""
+    monkeypatch.setattr(
+        "quant_etf_api.services.ingest_service.UsMacroClient", lambda: _FakeUsMacroClient()
+    )
 
 
 def _service() -> IngestService:
@@ -222,6 +243,30 @@ class _FakeMacroClient:
         """返回 LPR 组。"""
         return self._fetch("LPR")
 
+    def fetch_ppi(self) -> list[MacroIndicator]:
+        """返回 PPI 组（缺省为空）。"""
+        return self._fetch("PPI")
+
+    def fetch_gdp(self) -> list[MacroIndicator]:
+        """返回 GDP 组（缺省为空）。"""
+        return self._fetch("GDP")
+
+    def fetch_new_loans(self) -> list[MacroIndicator]:
+        """返回新增贷款组（缺省为空）。"""
+        return self._fetch("LOANS")
+
+    def fetch_industrial_production(self) -> list[MacroIndicator]:
+        """返回工业增加值组（缺省为空）。"""
+        return self._fetch("IP")
+
+    def fetch_retail_sales(self) -> list[MacroIndicator]:
+        """返回社零组（缺省为空）。"""
+        return self._fetch("RETAIL")
+
+    def fetch_exports(self) -> list[MacroIndicator]:
+        """返回出口组（缺省为空）。"""
+        return self._fetch("EXPORTS")
+
 
 def _macro(code: str, source: str) -> MacroIndicator:
     """构造宏观指标样本。"""
@@ -282,3 +327,27 @@ class TestMacroPreferred:
         )
         rows = _service()._fetch_macro_indicators_preferred()
         assert any(row.indicator_code == "pmi" and row.source == "akshare" for row in rows)
+
+    def test_single_source_groups_skip_tushare(self, monkeypatch) -> None:
+        """只有 AkShare / FRED 来源的组直接调用唯一来源，不记为降级。"""
+        ts_client = _FakeMacroClient(cpi=[_macro("cpi", "tushare")])
+        ak_client = _FakeMacroClient(configured=False)
+        ak_client._data["LOANS"] = [_macro("new_loans", "akshare")]
+        ak_client._data["EXPORTS"] = [_macro("exports_yoy", "akshare")]
+        us_rows = [_macro("us_nfp", "fred")]
+        monkeypatch.setattr(
+            "quant_etf_api.services.ingest_service.TushareMacroClient", lambda: ts_client
+        )
+        monkeypatch.setattr(
+            "quant_etf_api.services.ingest_service.AkShareMacroClient", lambda: ak_client
+        )
+        monkeypatch.setattr(
+            "quant_etf_api.services.ingest_service.UsMacroClient",
+            lambda: _FakeUsMacroClient(us_rows),
+        )
+        service = _service()
+        rows = service._fetch_macro_indicators_preferred()
+        sources = {(row.indicator_code, row.source) for row in rows}
+        assert {("new_loans", "akshare"), ("exports_yoy", "akshare"), ("us_nfp", "fred")} <= sources
+        fallback_keys = {item["partition_key"] for item in service._last_fallbacks}
+        assert not fallback_keys & {"loans", "exports", "us"}

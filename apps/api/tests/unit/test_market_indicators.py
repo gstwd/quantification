@@ -132,8 +132,15 @@ class TestMarketIndicatorService:
         svc._repo.latest_dates.return_value = {
             "margin_rzye": date(2025, 3, 1),
             "margin_rzmre": date(2025, 2, 27),
+            "margin_rqye": date(2025, 3, 1),
         }
         assert svc._start_of("margin", from_epoch=False) == date(2025, 2, 28)
+
+    def test_new_code_in_group_starts_from_epoch(self) -> None:
+        """分组内有尚未入库的指标时从历史起点拉起，新加入分组的代码能补到历史。"""
+        svc = self._service()
+        svc._repo.latest_dates.return_value = {"cgb10y": date(2025, 3, 1)}
+        assert svc._start_of("cgb10y", from_epoch=False) == date(2013, 1, 1)
 
     def test_unknown_partition_rejected(self) -> None:
         """未知指标代码被拒绝。"""

@@ -1,8 +1,12 @@
-"""日频市场指标客户端：Tushare（两融 / 股指期货 / 股指期权）与 AkShare（10 年国债收益率）。
+"""日频市场指标客户端：Tushare（两融 / 股指期货 / 股指期权 / SHIBOR / 美债 / 外汇）与
+AkShare（中国国债收益率、存款类机构质押式回购利率）。
 
-客户端只负责拉取与归一化，返回 :class:`MarketIndicatorPoint`；增量区间、写库与失败
-处理由 ``DataManagementService`` 编排。Tushare 中债收益率曲线（yc_cb）需要单独权限，
-10 年国债收益率改用 AkShare ``bond_zh_us_rate``（中国国债收益率 10 年，%）。
+客户端只负责拉取与归一化，返回 :class:`MarketIndicatorPoint`；增量区间、写库、海外日期
+对齐与失败处理由服务层编排。Tushare 中债收益率曲线（yc_cb）需要单独权限，中国国债
+收益率改用 AkShare ``bond_zh_us_rate``（中国国债收益率 2 年 / 10 年，%）。
+
+美债与外汇返回的是美国 / 纽约日期：FXCM 日线以“纽约 17:00 开盘的交易时段”的开始日标记，
+收盘落在下一个纽约日，本模块把它归一化为收盘所在的纽约日期，再由服务层对齐到 A 股可见日。
 """
 
 from __future__ import annotations
@@ -32,6 +36,20 @@ _YUAN_PER_YI = 1e8
 _MARGIN_EXCHANGES = ("SSE", "SZSE")
 # 单次 Tushare 调用的尝试次数（期权逐日拉取与分组回补共用）
 _OPTION_DAY_ATTEMPTS = 3
+# SHIBOR 期限列 → 指标代码
+_SHIBOR_TENORS = {"on": "shibor_on", "1w": "shibor_1w", "3m": "shibor_3m"}
+# 存款类机构质押式回购定盘利率列 → 指标代码
+_REPO_COLUMNS = {"FDR001": "dr001", "FDR007": "dr007"}
+# ICE 美元指数公式：50.14348112 × Π 货币对^权重（EUR、GBP 以 XXXUSD 报价，权重取负）
+_DXY_CONSTANT = 50.14348112
+_DXY_WEIGHTS: dict[str, float] = {
+    "EURUSD": -0.576,
+    "USDJPY": 0.136,
+    "GBPUSD": -0.119,
+    "USDCAD": 0.091,
+    "USDSEK": 0.042,
+    "USDCHF": 0.036,
+}
 
 
 def _year_chunks(start: date, end: date) -> list[tuple[date, date]]:
@@ -181,6 +199,110 @@ class TushareMarketIndicatorClient(_TushareBaseMixin, BaseDataClient):
                         )
         return points
 
+    def fetch_shibor(self, start: date, end: date) -> list[MarketIndicatorPoint]:
+        """SHIBOR 隔夜 / 1 周 / 3 个月（%）。
+
+        Args:
+            start: 起始日（含）。
+            end: 截止日（含）。
+
+        Returns:
+            ``shibor_on`` / ``shibor_1w`` / ``shibor_3m`` 观测点。
+        """
+        points: list[MarketIndicatorPoint] = []
+        for chunk_start, chunk_end in _year_chunks(start, end):
+            df = self._fetch_retry("shibor", start_date=_ymd(chunk_start), end_date=_ymd(chunk_end))
+            if df is None or df.empty:
+                continue
+            for _, row in df.iterrows():
+                day = _to_date(row.get("date"))
+                if day is None:
+                    continue
+                for column, code in _SHIBOR_TENORS.items():
+                    value = _to_float(row.get(column))
+                    if value is not None:
+                        points.append(MarketIndicatorPoint(code, day, value, "tushare"))
+        return points
+
+    def fetch_us_yields(self, start: date, end: date) -> list[MarketIndicatorPoint]:
+        """美国国债名义收益率 2 年 / 10 年（us_tycr）与 10 年实际收益率（us_trycr），%。
+
+        Args:
+            start: 起始日（美国日期，含）。
+            end: 截止日（美国日期，含）。
+
+        Returns:
+            ``us2y`` / ``us10y`` / ``us_real10y`` 观测点，日期为美国日期。
+        """
+        points: list[MarketIndicatorPoint] = []
+        specs = (
+            ("us_tycr", (("y2", "us2y"), ("y10", "us10y"))),
+            ("us_trycr", (("y10", "us_real10y"),)),
+        )
+        for chunk_start, chunk_end in _year_chunks(start, end):
+            for endpoint, columns in specs:
+                df = self._fetch_retry(
+                    endpoint, start_date=_ymd(chunk_start), end_date=_ymd(chunk_end)
+                )
+                if df is None or df.empty:
+                    continue
+                for _, row in df.iterrows():
+                    day = _to_date(row.get("date"))
+                    if day is None:
+                        continue
+                    for column, code in columns:
+                        value = _to_float(row.get(column))
+                        if value is not None:
+                            points.append(MarketIndicatorPoint(code, day, value, "tushare"))
+        return points
+
+    def fetch_fx(self, start: date, end: date) -> list[MarketIndicatorPoint]:
+        """美元兑离岸人民币与 ICE 公式合成的美元指数（FXCM 日线买卖中间价）。
+
+        FXCM 交易时段为纽约周日 17:00 至周五 16:55，日线以时段开始日标记；这里把标记日
+        加一天归一化为收盘所在的纽约日期，并丢弃周五 / 周六标记的休市残余行。美元指数
+        只在六个货币对同日都有报价时合成。
+
+        Args:
+            start: 起始日（纽约日期，含）。
+            end: 截止日（纽约日期，含）。
+
+        Returns:
+            ``usdcnh`` / ``dxy`` 观测点，日期为纽约收盘日期。
+        """
+        pairs = ("USDCNH", *_DXY_WEIGHTS)
+        closes: dict[str, dict[date, float]] = {pair: {} for pair in pairs}
+        for chunk_start, chunk_end in _year_chunks(start - timedelta(days=1), end):
+            for pair in pairs:
+                df = self._fetch_retry(
+                    "fx_daily",
+                    ts_code=f"{pair}.FXCM",
+                    start_date=_ymd(chunk_start),
+                    end_date=_ymd(chunk_end),
+                )
+                if df is None or df.empty:
+                    continue
+                for _, row in df.iterrows():
+                    label = _to_date(row.get("trade_date"))
+                    bid = _to_float(row.get("bid_close"))
+                    ask = _to_float(row.get("ask_close"))
+                    if label is None or bid is None or ask is None or label.weekday() in (4, 5):
+                        continue
+                    close_day = label + timedelta(days=1)
+                    if start <= close_day <= end and bid > 0 and ask > 0:
+                        closes[pair][close_day] = (bid + ask) / 2
+        points = [
+            MarketIndicatorPoint("usdcnh", day, value, "tushare")
+            for day, value in sorted(closes["USDCNH"].items())
+        ]
+        common = set.intersection(*(set(closes[pair]) for pair in _DXY_WEIGHTS))
+        for day in sorted(common):
+            value = _DXY_CONSTANT
+            for pair, weight in _DXY_WEIGHTS.items():
+                value *= closes[pair][day] ** weight
+            points.append(MarketIndicatorPoint("dxy", day, value, "tushare"))
+        return points
+
     def _fetch_retry(self, endpoint: str, **params: Any) -> Any:
         """带重试的 Tushare 调用：偶发超时不应让整段分组回补作废。
 
@@ -251,19 +373,19 @@ class TushareMarketIndicatorClient(_TushareBaseMixin, BaseDataClient):
 
 
 class AkShareBondYieldClient(BaseDataClient):
-    """AkShare 中美国债收益率客户端（只取中国 10 年期）。"""
+    """AkShare 境内利率客户端：中国国债收益率与存款类机构质押式回购定盘利率。"""
 
     source_name = "akshare_bond_yield"
 
     @with_retry()
     def fetch_cgb10y(self, start: date) -> list[MarketIndicatorPoint]:
-        """中国 10 年期国债收益率（%）。
+        """中国 10 年期与 2 年期国债收益率（%）。
 
         Args:
             start: 起始日期（含）。
 
         Returns:
-            ``cgb10y`` 观测点（缺值的日期跳过）。
+            ``cgb10y`` / ``cgb2y`` 观测点（缺值的日期跳过）。
         """
         import akshare as ak
 
@@ -274,10 +396,53 @@ class AkShareBondYieldClient(BaseDataClient):
             return points
         for _, row in df.iterrows():
             day = _to_date(row.get("日期"))
-            value = _to_float(row.get("中国国债收益率10年"))
-            if day is not None and value is not None and day >= start:
-                points.append(MarketIndicatorPoint("cgb10y", day, value, "akshare"))
+            if day is None or day < start:
+                continue
+            for column, code in (("中国国债收益率10年", "cgb10y"), ("中国国债收益率2年", "cgb2y")):
+                value = _to_float(row.get(column))
+                if value is not None:
+                    points.append(MarketIndicatorPoint(code, day, value, "akshare"))
         return points
+
+    def fetch_repo_rates(self, start: date, end: date) -> list[MarketIndicatorPoint]:
+        """存款类机构质押式回购定盘利率 DR001 / DR007（%，repo_rate_hist，按年分段）。
+
+        Args:
+            start: 起始日（含）。
+            end: 截止日（含）。
+
+        Returns:
+            ``dr001`` / ``dr007`` 观测点。
+        """
+        import akshare as ak
+
+        points: list[MarketIndicatorPoint] = []
+        for chunk_start, chunk_end in _year_chunks(start, end):
+            params = {"start_date": _ymd(chunk_start), "end_date": _ymd(chunk_end)}
+            self._log_request("repo_rate_hist", params)
+            df: Any = _with_attempts(lambda p=params: ak.repo_rate_hist(**p))
+            if df is None or df.empty:
+                continue
+            for _, row in df.iterrows():
+                day = _to_date(row.get("date"))
+                if day is None:
+                    continue
+                for column, code in _REPO_COLUMNS.items():
+                    value = _to_float(row.get(column))
+                    if value is not None:
+                        points.append(MarketIndicatorPoint(code, day, value, "akshare"))
+        return points
+
+
+def _with_attempts(call: Any) -> Any:
+    """按 ``_OPTION_DAY_ATTEMPTS`` 次数重试一次上游调用，耗尽时原样上抛最后一次异常。"""
+    for attempt in range(_OPTION_DAY_ATTEMPTS):
+        try:
+            return call()
+        except Exception:  # noqa: BLE001
+            if attempt == _OPTION_DAY_ATTEMPTS - 1:
+                raise
+    return None
 
 
 def option_trade_dates(calendar: Sequence[date], start: date, end: date) -> list[date]:

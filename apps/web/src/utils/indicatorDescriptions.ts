@@ -432,8 +432,72 @@ export const INDICATOR_DESCRIPTIONS: Record<string, Record<string, IndicatorEntr
       description: '狭义货币 M1 与广义货币 M2 的同比增速（人民银行月度发布，策略中按次月 20 日起可见）。<br>M1 − M2 剪刀差回升常被视为企业活期资金活化、风险偏好改善的信号。<br>因子：macro_series（code=m1_yoy / m2_yoy）。',
     },
     cgb10y: {
-      label: '10 年国债 / 融资余额',
-      description: '10 年期国债收益率（AkShare，交易日当日可见）与沪深两市融资余额（Tushare，亿元）。<br>国债收益率可替代 LPR 作为 ERP 的无风险利率（erp 的 rate_source=cgb10y）；融资余额变化反映杠杆资金情绪。<br>因子：market_series。',
+      label: '中国国债收益率',
+      description: '中国 2 年 / 10 年期国债收益率（AkShare，交易日当日可见）。<br>10 年期可替代 LPR 作为 ERP 的无风险利率（erp 的 rate_source=cgb10y）；2 年期更贴近政策利率预期，10Y−2Y 期限利差走阔通常对应增长预期改善。<br>因子：market_series（code=cgb10y / cgb2y）。',
+    },
+    ppi_yoy: {
+      label: 'CPI / PPI 同比',
+      description: 'CPI 与 PPI（工业生产者出厂价格）同比，统计局次月中旬发布，策略中按次月 15 日起可见。<br>PPI 领先反映工业品价格与上游利润，PPI 由负转正常对应周期板块盈利修复；PPI − CPI 剪刀差收窄利好中下游利润。<br>因子：macro_series（code=cpi / ppi_yoy）。',
+    },
+    activity: {
+      label: '工业增加值 / 社零 / 出口',
+      description: '规模以上工业增加值同比、社会消费品零售总额同比与出口金额同比（美元计）。<br>统计局 / 海关次月中旬发布，策略中按次月 20 日起可见；工业增加值与社零 1-2 月合并发布（1 月无值），出口 1 月数据随 2 月可见。<br>出口连接海外需求，是美国经济影响 A 股的渠道之一。<br>因子：macro_series（code=ip_yoy / retail_yoy / exports_yoy）。',
+    },
+    gdp_yoy: {
+      label: 'GDP 累计同比',
+      description: '国内生产总值累计同比（季度），参考期记季末月，策略中按季后次月 20 日起可见。<br>频率低、市场通常已提前反映，宜作背景参考。<br>因子：macro_series（code=gdp_yoy）。',
+    },
+    m1_m2: {
+      label: 'M1 / M2 与剪刀差',
+      description: 'M1、M2 同比与 M1 − M2 剪刀差（前端按同月现算）。<br>剪刀差回升代表企业活期资金活化、投资意愿改善，对指数有一定领先性。<br>因子：macro_series（code=m1_yoy / m2_yoy），剪刀差用 expr 组合两者。',
+    },
+    sf_vs_index: {
+      label: '社融存量同比 vs 沪深300',
+      description: '社融存量同比（由社融存量按 12 个月前同月现算）与沪深300 收盘对照。<br>信用脉冲常领先指数约 6~9 个月，但领先期并不稳定。<br>因子：macro_series（code=sf_stock、mode=pct_change、months=12）。',
+    },
+    credit_flow: {
+      label: '社融增量 / 新增人民币贷款',
+      description: '当月社会融资规模增量（Tushare）与新增人民币贷款（AkShare），亿元，策略中按次月 20 日起可见。<br>季节性很强（1 月、季末月高，4 月、7 月、10 月低），应与去年同月比较而不是环比。<br>因子：macro_series（code=sf_inc / new_loans，建议 mode=change、months=12）。',
+    },
+    money_market: {
+      label: '短端资金利率',
+      description: 'DR001 / DR007（存款类机构质押式回购定盘利率，AkShare）与 SHIBOR 隔夜 / 3 个月（Tushare）。<br>DR007 是央行关注的短端资金价格，持续高于政策利率说明资金面偏紧。季末、年末与缴税期常见脉冲。<br>因子：market_series（code=dr007 等）。',
+    },
+    cn_us_spread: {
+      label: '中美利差、汇率与沪深300',
+      description: '中美 10 年国债收益率、利差（中国 − 美国，前端现算）、美元兑离岸人民币与沪深300 的上下对照。<br>利差收窄或倒挂加深 → 人民币贬值压力 → 外资流出压力，往往压制外资重仓的大盘蓝筹。<br>美债、汇率为美国 / 纽约日期的收盘，按 A 股可见交易日入库：交易日 D 取 D 之前最新的海外收盘，美国休市日沿用前值。<br>因子：market_series（cgb10y、us10y、usdcnh），利差用 expr 组合。',
+    },
+    us_rates: {
+      label: '美债与政策利率',
+      description: '美国 2 年 / 10 年期国债名义收益率、10 年期实际收益率（TIPS，Tushare）与联邦基金目标利率上限（FRED）。<br>2 年期反映市场对美联储路径的预期；实际收益率对全球成长股估值的压制比名义利率更直接。<br>因子：market_series（code=us2y / us10y / us_real10y / us_fed_upper）。',
+    },
+    real_vs_gem: {
+      label: '美国实际利率 vs 创业板指',
+      description: '美国 10 年期实际收益率与创业板指收盘对照。<br>实际利率上行提高远期现金流的折现率，对高估值成长板块压力更大；两者并非稳定的一一对应关系，宜结合国内流动性判断。',
+    },
+    dxy: {
+      label: '美元指数',
+      description: '美元指数，按 ICE 公式由 FXCM 六个货币对（EUR、JPY、GBP、CAD、SEK、CHF）收盘中间价合成，与 ICE 官方结算值有细小差异。<br>美元走强通常对应全球美元流动性收紧、新兴市场资金流出压力。<br>因子：market_series（code=dxy）。',
+    },
+    us_inflation: {
+      label: '美国 CPI / 核心 CPI',
+      description: '美国 CPI 与核心 CPI 同比（FRED 未季调指数按 12 个月前同月现算）。<br>北京时间晚间发布，策略中按次月 17 日起可见；2013 年与 2025 年政府停摆推迟的期次按实际发布日次日可见。<br>通胀回落是美联储降息的前提，超预期上行会推高美债收益率。<br>因子：macro_series（code=us_cpi_yoy / us_core_cpi_yoy）。',
+    },
+    us_nfp: {
+      label: '美国非农就业',
+      description: '美国非农就业人数月度变动（FRED PAYEMS 月差，万人），策略中按次月 12 日起可见。<br>取 FRED 当前修订后的值，与首发值可能有较大差异。2020 年疫情期间的极端值会压缩纵轴，可拖动缩放条查看近期。<br>因子：macro_series（code=us_nfp）。',
+    },
+    us_unemployment: {
+      label: '美国失业率',
+      description: '美国失业率（FRED UNRATE），策略中按次月 12 日起可见。<br>失业率快速上行（如三个月均值较前 12 个月低点上升 0.5 个百分点以上）常被视为衰退信号，并推动降息预期。<br>因子：macro_series（code=us_unemployment）。',
+    },
+    us_equity: {
+      label: '美股与中概',
+      description: '标普 500、纳斯达克综合与纳斯达克中国金龙指数（新浪），以窗口内首个观测为 100 定基后比较。<br>金龙指数反映海外投资者对中国资产的风险偏好，对次日港股与 A 股科技成长有映射；2019-05 起才有数据。<br>因子：market_series（code=spx / ixic / hxc）。',
+    },
+    vix: {
+      label: 'VIX',
+      description: 'CBOE 标普 500 隐含波动率指数（官方历史文件）。<br>20 以下为常态，30 以上为恐慌；VIX 急升往往伴随全球风险资产同步下跌。<br>因子：market_series（code=vix）。',
     },
   },
 }

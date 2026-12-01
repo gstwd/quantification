@@ -124,7 +124,7 @@ HTTP → api/routers → services → engine
 - 交易日历必须是真实上游日历或本地 `trading_calendar` 快照。不可用时抛 `TradingCalendarUnavailableError`，HTTP 返回 503；禁止按周末近似。
 - 数据质量唯一口径为 `data_health_snapshot`。外部数据同步、检查、补缺口和重拉统一从 `POST /api/data-management/operations` 发起；不新增平行质量规则或同步入口，GET 查询未命中只返回空，不得入队补数。
 - 外部客户端只负责拉取、归一化和幂等写入；编排放在 `DataManagementService`。上游失败不得覆盖已有有效数据。
-- 日频市场指标（10 年国债、两融、股指期货主力与基差、股指期权 PCR）入 `market_indicator`（数据集键同名，交易日新鲜度），因子计算时与宏观指标并入同一时点映射（交易日当日可见）；月度宏观新指标须登记 `factors/macro_period._MONTHLY_RELEASE_DAY` 发布滞后与 `domain/market_data/indicators.MACRO_INDICATOR_CODES`，否则实时路径不加载或产生前视。
+- 日频市场指标（国债与资金利率、两融、股指期货主力与基差、股指期权 PCR、美债、汇率、美股与 VIX）入 `market_indicator`（数据集键同名，交易日新鲜度），因子计算时与宏观指标并入同一时点映射（交易日当日可见）；月度宏观新指标须登记 `factors/macro_period._MONTHLY_RELEASE_DAY` 发布滞后与 `domain/market_data/indicators.MACRO_INDICATORS`，否则实时路径不加载或产生前视。海外日频分组（美债、汇率、美股）入库前按 `domain/market_data/overseas` 对齐到 A 股交易日（交易日 D 取原始日期严格早于 D 的最新一条），不得按美国日期直接入库。
 
 ### 策略、因子与回测
 

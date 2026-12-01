@@ -651,7 +651,10 @@ def _series_templates() -> list[FactorTemplate]:
     Returns:
         模板列表。
     """
-    from quant_etf_api.domain.market_data.indicators import MARKET_INDICATORS  # noqa: PLC0415
+    from quant_etf_api.domain.market_data.indicators import (  # noqa: PLC0415
+        MACRO_INDICATOR_CODES,
+        MARKET_INDICATORS,
+    )
     from quant_etf_api.factors.builtins.series import (  # noqa: PLC0415
         SERIES_MODES,
         MacroSeriesComputer,
@@ -671,8 +674,8 @@ def _series_templates() -> list[FactorTemplate]:
                     None,
                     None,
                     "m1_yoy",
-                    "宏观指标：m1_yoy / m2_yoy / sf_stock（社融存量）/ pmi / cpi / lpr1y / lpr5y",
-                    choices=("m1_yoy", "m2_yoy", "sf_stock", "pmi", "cpi", "lpr1y", "lpr5y"),
+                    "宏观指标：国内通胀与增长、货币与信用、LPR，及美国 CPI / 非农 / 失业率",
+                    choices=MACRO_INDICATOR_CODES,
                 ),
                 "mode": ParameterSpec(
                     "choice", None, None, "level", mode_desc, choices=SERIES_MODES
@@ -684,7 +687,8 @@ def _series_templates() -> list[FactorTemplate]:
             name="宏观指标序列",
             description=(
                 "截止当日已公布的最新一期宏观指标，或相对约 N 个月前一期的差值 / 变化率；"
-                "月度指标按发布滞后可见（M1/M2/社融次月 20 日、CPI 次月 15 日、PMI 次月 1 日）。"
+                "月度指标按发布滞后可见（PMI 次月 1 日；CPI/PPI 次月 15 日；货币、信用、工业增加值、"
+                "社零、出口、季度 GDP 次月 20 日；美国非农与失业率次月 12 日、美国 CPI 次月 17 日）。"
                 "社融存量同比用 code=sf_stock、mode=pct_change、months=12。"
             ),
             category="macro",
@@ -701,7 +705,7 @@ def _series_templates() -> list[FactorTemplate]:
                     None,
                     None,
                     "margin_rzye",
-                    "日频市场指标：10 年国债、两融、股指期货基差、股指期权 PCR 等",
+                    "日频市场指标：国债与资金面利率、两融、股指期货基差、期权 PCR、美债、汇率、美股等",
                     choices=tuple(MARKET_INDICATORS),
                 ),
                 "mode": ParameterSpec(
@@ -713,9 +717,11 @@ def _series_templates() -> list[FactorTemplate]:
             instance_label=lambda p: f"市场 {p['code']}（{p['mode']}，{p['window']}日）",
             name="日频市场指标序列",
             description=(
-                "日频市场指标（10 年国债收益率、沪深两融余额与买入额、股指期货主力基差与年化基差、"
-                "股指期权认沽认购比）的 N 日均值，或相对 N 个交易日前的差值 / 变化率；"
-                "最新观测超过 15 天未更新视为缺失。期权 2019-12 起、IM/MO 2022 年起才有数据。"
+                "日频市场指标（中国国债与 SHIBOR / DR 资金利率、沪深两融、股指期货主力基差与年化基差、"
+                "股指期权认沽认购比，以及美债收益率、联邦基金利率上限、离岸人民币、美元指数、美股指数与 VIX）"
+                "的 N 日均值，或相对 N 个交易日前的差值 / 变化率；海外指标按 A 股可见交易日入库"
+                "（交易日 D 取 D 之前最新的海外收盘）。最新观测超过 15 天未更新视为缺失。"
+                "期权 2019-12 起、IM/MO 2022 年起、DR 2017-05 起、金龙指数 2019-05 起才有数据。"
             ),
             category="market",
             value_shape=VALUE_SHAPE_MARKET,

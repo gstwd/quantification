@@ -6,6 +6,7 @@ import type {
   IndexCreatePayload,
   IndexSummary,
   IndexValuation,
+  MacroDashboardSeries,
   MacroIndicator,
   MarketIndicatorPoint,
   TechnicalOverlay,
@@ -100,7 +101,19 @@ export async function fetchPreviousTradingDay(): Promise<string | null> {
   return data.trade_date
 }
 
-/** 宏观指标数据（cpi / pmi / lpr1y / lpr5y） */
+/**
+ * 宏观看板：一次读取多条宏观 / 日频市场指标序列（只读，未同步的指标返回空序列）。
+ *
+ * @param codes 指标代码列表
+ * @param start 起始日 YYYY-MM-DD（宏观指标按参考期过滤）
+ */
+export async function fetchMacroDashboard(codes: string[], start: string): Promise<MacroDashboardSeries[]> {
+  const { data } = await apiClient.get<MacroDashboardSeries[]>('/market-data/macro-dashboard', {
+    params: { codes: codes.join(','), start },
+  })
+  return data
+}
+
 /**
  * 获取日频市场指标最近 N 条（未同步时为空数组）。
  *
@@ -115,6 +128,7 @@ export async function fetchMarketIndicator(indicatorCode: string, limit = 250): 
   return data
 }
 
+/** 宏观指标最近 N 期（代码见后端 MACRO_INDICATORS） */
 export async function fetchMacroIndicator(
   indicatorCode: string,
   limit = 60,

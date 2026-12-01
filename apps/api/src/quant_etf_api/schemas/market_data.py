@@ -1,5 +1,6 @@
 from __future__ import annotations
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -53,6 +54,29 @@ class MarketIndicatorPointSchema(BaseModel):
     unit: str
     trade_date: date
     value: float
+
+
+class MacroDashboardPoint(BaseModel):
+    """宏观看板序列的一个观测。
+
+    宏观指标的 ``ref_date`` 是参考期（月度为当月首日、季度为季末月首日，LPR 为报价日），
+    ``available_date`` 是按发布滞后计算的可见日；日频市场指标两者都是 A 股交易日。
+    """
+
+    ref_date: date
+    available_date: date
+    value: float
+
+
+class MacroDashboardSeries(BaseModel):
+    """宏观看板的一条序列。"""
+
+    code: str
+    kind: Literal["macro", "market"]
+    name: str
+    unit: str
+    source: str | None = None
+    points: list[MacroDashboardPoint]
 
 
 class BenchmarkIndex(BaseModel):

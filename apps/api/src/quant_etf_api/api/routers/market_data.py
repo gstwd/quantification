@@ -16,6 +16,7 @@ from quant_etf_api.schemas.market_data import (
     DateRangeResponse,
     IndexSummary,
     IndexValuation,
+    MacroDashboardSeries,
     MacroIndicatorSchema,
     MarketIndicatorPointSchema,
     TechnicalOverlay,
@@ -24,6 +25,10 @@ from quant_etf_api.schemas.pagination import PaginatedResponse
 from quant_etf_api.schemas.stock import StockSummary
 from quant_etf_api.services.index_service import IndexService
 from quant_etf_api.services.ingest_service import IngestService
+from quant_etf_api.services.macro_dashboard_service import (
+    MacroDashboardService,
+    UnknownIndicatorError,
+)
 from quant_etf_api.services.stock_data_service import StockDataService
 from quant_etf_api.services.technical_overlay_service import (
     TechnicalOverlayError,
@@ -151,9 +156,22 @@ def macro_indicators(
 ) -> list[MacroIndicatorSchema]:
     """宏观指标数据（读穿透缓存，冷启动时从 AkShare 拉取）。
 
-    indicator_code 可选值：cpi, pmi, lpr1y, lpr5y
+    indicator_code 见 ``domain.market_data.indicators.MACRO_INDICATORS``。
     """
     return IngestService(db).get_macro_indicators(indicator_code, limit)
+
+
+@router.get("/market-data/macro-dashboard", response_model=list[MacroDashboardSeries])
+def macro_dashboard(
+    codes: str = Query(..., min_length=1, description="逗号分隔的宏观 / 日频市场指标代码"),
+    start: date = Query(..., description="起始日（宏观指标按参考期过滤）"),
+    db: Session = Depends(get_db),
+) -> list[MacroDashboardSeries]:
+    """宏观看板：一次读取多条指标序列（只读，未同步时返回空序列，不触发拉取）。"""
+    try:
+        return MacroDashboardService(db).series(codes.split(","), start)
+    except UnknownIndicatorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(

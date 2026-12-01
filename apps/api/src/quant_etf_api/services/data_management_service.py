@@ -87,6 +87,9 @@ _REPAIR_LEAD_TRADING_DAYS = 5
 # 指数/行业日线涨跌幅分级：超过告警线需人工确认，超过错误线视为脏数据
 _CHANGE_PCT_WARNING_LIMIT = 15
 _CHANGE_PCT_ERROR_LIMIT = 30
+# 季度宏观指标（参考期记季末月）：新鲜度目标比月度指标多放宽一个季度
+_QUARTERLY_MACRO_CODES = frozenset({"gdp_yoy"})
+_QUARTER_EXTRA_DAYS = 92
 # "上游仅提供收盘价"确认区间的来源标识，与上游缺失区间共用存储但语义不同
 _CLOSE_ONLY_SOURCE = "close_only"
 # 日历安全重建时允许删除的本地多余日期上限，超过视为上游异常而中止
@@ -1527,6 +1530,7 @@ class DataManagementService:
         partition_names = self._partition_names(definition.key, keys)
         result: dict[str, dict[str, Any]] = {}
         for key in keys:
+            partition_expected = self._partition_expected(definition.key, key, expected)
             row = raw_rows.get(key)
             record_count = int(row.record_count) if row is not None else 0
             earliest = (
@@ -1542,7 +1546,7 @@ class DataManagementService:
                 int(row.volume_zero_count) if row is not None and is_bar_dataset else 0
             )
             range_start, range_end = self._coverage_bounds(
-                definition.key, earliest, latest, expected
+                definition.key, earliest, latest, partition_expected
             )
             partition_calendar_days = (
                 [day for day in calendar_days if range_end is None or day <= range_end]
@@ -1604,14 +1608,14 @@ class DataManagementService:
                     (upstream_missing_by_partition or {}).get(key, []),
                 )
             upstream_tail_count, upstream_tail_confirmed = self._upstream_tail_confirmation(
-                definition.key, latest, expected, calendar_days, upstream_missing_ranges
+                definition.key, latest, partition_expected, calendar_days, upstream_missing_ranges
             )
             status = self._health_status(
                 definition.key,
                 key,
                 record_count,
                 latest,
-                expected,
+                partition_expected,
                 missing,
                 hard_errors,
                 warnings,
@@ -1622,8 +1626,8 @@ class DataManagementService:
                 reasons.append("empty")
             if (
                 latest is not None
-                and expected is not None
-                and latest < expected
+                and partition_expected is not None
+                and latest < partition_expected
                 and not upstream_tail_confirmed
             ):
                 reasons.append("stale")
@@ -1671,7 +1675,7 @@ class DataManagementService:
                 "source_name": source_name,
                 "earliest_date": earliest,
                 "latest_date": latest,
-                "expected_date": expected,
+                "expected_date": partition_expected,
                 "record_count": record_count,
                 "missing_count": missing,
                 "invalid_count": hard_errors,
@@ -2754,6 +2758,19 @@ class DataManagementService:
             ),
         }
         return mapping[dataset_key]
+
+    @staticmethod
+    def _partition_expected(
+        dataset_key: str, partition_key: str | None, expected: date | None
+    ) -> date | None:
+        """分区应达到的业务日期：季度宏观指标在数据集目标上再放宽一个季度。"""
+        if (
+            dataset_key == "macro_indicator"
+            and partition_key in _QUARTERLY_MACRO_CODES
+            and expected is not None
+        ):
+            return expected - timedelta(days=_QUARTER_EXTRA_DAYS)
+        return expected
 
     def _expected_date(self, dataset_key: str, *, local_calendar: bool = False) -> date | None:
         """按数据集频率计算当前应达到的业务日期。"""

@@ -3,10 +3,20 @@
 数据源优先级与降级在本服务决定，客户端只负责拉取与归一化：
 
 - ``cgb10y``：AkShare（Tushare yc_cb 需单独权限，不作为来源）；
-- ``margin`` / ``futures`` / ``options``：Tushare。
+- ``margin`` / ``futures`` / ``options``：Tushare；
+- ``money_market``：SHIBOR 取 Tushare，DR001 / DR007 取 AkShare；
+- ``us_rates``：美债收益率取 Tushare，联邦基金目标利率上限取 FRED；
+- ``fx``：Tushare（FXCM）；
+- ``overseas_equity``：美股指数取 AkShare 新浪，VIX 取 CBOE。
+
+海外分组（``OVERSEAS_GROUPS``）拉到的是美国日期，写库前按本地 ``trading_calendar`` 快照
+对齐到 A 股交易日（每个交易日取原始日期严格早于它的最新一条，见
+``domain/market_data/overseas``），只写入不晚于本次截止交易日的行；本地日历为空时抛
+``TradingCalendarUnavailableError``。
 
 上游失败只影响对应分组（记入 errors），已有数据不会被覆盖；同步最新数据从各分组已入库
-的最新交易日次日拉起，回补 / 重建从分组的历史起点（``GROUP_EPOCH``）拉起。
+的最新交易日次日拉起（海外分组按原始日期再往前多拉 ``_OVERSEAS_LOOKBACK_DAYS`` 天，
+保证跨 A 股长假的观测能映射回来），回补 / 重建从分组的历史起点（``GROUP_EPOCH``）拉起。
 """
 
 from __future__ import annotations
@@ -17,25 +27,41 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
 from quant_etf_api.domain.market_data.indicators import (
     FUTURES_PRODUCTS,
     GROUP_EPOCH,
     MARKET_INDICATORS,
+    OVERSEAS_GROUPS,
     MarketIndicatorPoint,
     codes_of_group,
 )
+from quant_etf_api.domain.market_data.overseas import align_to_cn_visible_day
 from quant_etf_api.infra.clients.market_indicator_client import (
     AkShareBondYieldClient,
     TushareMarketIndicatorClient,
     option_trade_dates,
 )
+from quant_etf_api.infra.clients.overseas_client import OverseasMarketClient
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.market_indicator import MarketIndicatorRepository
+from quant_etf_api.infra.trading_calendar import load_db_trading_days
 
 logger = logging.getLogger(__name__)
 
 # 分组拉取顺序（期权逐日调用最慢，放最后）
-GROUP_ORDER: tuple[str, ...] = ("cgb10y", "margin", "futures", "options")
+GROUP_ORDER: tuple[str, ...] = (
+    "cgb10y",
+    "money_market",
+    "us_rates",
+    "fx",
+    "overseas_equity",
+    "margin",
+    "futures",
+    "options",
+)
+# 海外分组增量拉取时按原始日期多回看的自然日（覆盖 A 股最长休市）
+_OVERSEAS_LOOKBACK_DAYS = 14
 
 
 class MarketIndicatorService:
@@ -46,18 +72,21 @@ class MarketIndicatorService:
         db: Session,
         tushare_client: TushareMarketIndicatorClient | None = None,
         akshare_client: AkShareBondYieldClient | None = None,
+        overseas_client: OverseasMarketClient | None = None,
     ) -> None:
         """初始化。
 
         Args:
             db: 数据库会话。
             tushare_client: Tushare 客户端（测试可注入）。
-            akshare_client: AkShare 国债收益率客户端（测试可注入）。
+            akshare_client: AkShare 境内利率客户端（测试可注入）。
+            overseas_client: 海外行情客户端（测试可注入）。
         """
         self._db = db
         self._repo = MarketIndicatorRepository(db)
         self._tushare = tushare_client or TushareMarketIndicatorClient()
         self._akshare = akshare_client or AkShareBondYieldClient()
+        self._overseas = overseas_client or OverseasMarketClient()
 
     def sync(
         self,
@@ -125,8 +154,10 @@ class MarketIndicatorService:
         epoch = GROUP_EPOCH[group]
         if from_epoch:
             return epoch
-        latest = self._repo.latest_dates(codes_of_group(group))
-        if not latest:
+        codes = codes_of_group(group)
+        latest = self._repo.latest_dates(codes)
+        # 分组内有尚未入库的指标（如新加入分组的代码）时从历史起点拉起，否则它永远补不到历史
+        if not latest or any(code not in latest for code in codes):
             return epoch
         # 取分组内最旧的最新日，保证各指标都追平
         return min(latest.values()) + timedelta(days=1)
@@ -177,9 +208,23 @@ class MarketIndicatorService:
         return points
 
     def _fetch(self, group: str, start: date, end: date) -> list[MarketIndicatorPoint]:
-        """按分组调用上游。"""
+        """按分组调用上游；海外分组对齐到 A 股可见交易日后只保留 [start, end] 内的行。"""
+        if group in OVERSEAS_GROUPS:
+            trading_days = load_db_trading_days(self._db)
+            if not trading_days:
+                raise TradingCalendarUnavailableError("本地交易日历快照为空，无法对齐海外数据")
+            raw_start = start - timedelta(days=_OVERSEAS_LOOKBACK_DAYS)
+            raw = self._fetch_overseas(group, raw_start, end)
+            calendar = sorted(day for day in trading_days if raw_start <= day <= end)
+            return [
+                p for p in align_to_cn_visible_day(raw, calendar) if start <= p.trade_date <= end
+            ]
         if group == "cgb10y":
             return [p for p in self._akshare.fetch_cgb10y(start) if p.trade_date <= end]
+        if group == "money_market":
+            return self._tushare.fetch_shibor(start, end) + self._akshare.fetch_repo_rates(
+                start, end
+            )
         if group == "margin":
             return self._tushare.fetch_margin(start, end)
         if group == "futures":
@@ -193,3 +238,17 @@ class MarketIndicatorService:
             calendar = IndexDailyBarRepository(self._db).find_all_trading_dates(start, end)
             return self._tushare.fetch_option_pcr(option_trade_dates(calendar, start, end))
         raise ValueError(f"未知的市场指标分组: {group}")
+
+    def _fetch_overseas(self, group: str, start: date, end: date) -> list[MarketIndicatorPoint]:
+        """按分组调用海外上游（返回美国日期，未对齐）。"""
+        if group == "us_rates":
+            points = self._tushare.fetch_us_yields(start, end)
+            return points + [
+                p for p in self._overseas.fetch_fed_upper(start) if p.trade_date <= end
+            ]
+        if group == "fx":
+            return self._tushare.fetch_fx(start, end)
+        if group == "overseas_equity":
+            points = self._overseas.fetch_us_indexes(start) + self._overseas.fetch_vix(start)
+            return [p for p in points if p.trade_date <= end]
+        raise ValueError(f"未知的海外市场指标分组: {group}")

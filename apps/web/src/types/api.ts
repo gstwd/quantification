@@ -870,7 +870,27 @@ export interface MacroIndicator {
   source: string
 }
 
-/** 日频市场指标观测（10 年国债、两融、股指期货基差、股指期权 PCR） */
+/** 宏观看板序列的一个观测 */
+export interface MacroDashboardPoint {
+  /** 参考期（宏观：月度为当月首日、季度为季末月首日、LPR 为报价日；市场指标：A 股交易日），YYYY-MM-DD */
+  ref_date: string
+  /** 按发布滞后计算的可见日（市场指标与 ref_date 相同），YYYY-MM-DD */
+  available_date: string
+  value: number
+}
+
+/** 宏观看板的一条序列 */
+export interface MacroDashboardSeries {
+  code: string
+  /** macro：按参考期入库的宏观指标；market：日频市场指标 */
+  kind: 'macro' | 'market'
+  name: string
+  unit: string
+  source: string | null
+  points: MacroDashboardPoint[]
+}
+
+/** 日频市场指标观测（国债与资金利率、两融、股指期货基差、期权 PCR、美债、汇率、美股等） */
 export interface MarketIndicatorPoint {
   indicator_code: string
   indicator_name: string
