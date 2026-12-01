@@ -33,35 +33,48 @@
     <div v-if="loading" class="empty">加载中...</div>
     <div v-else-if="loadError" class="load-error">{{ loadError }}</div>
     <div v-else-if="specs.length === 0" class="empty">暂无因子数据</div>
-    <div v-else class="grid">
+    <template v-else>
+    <section
+      v-for="group in categoryGroups"
+      :key="group.key"
+      class="category-section"
+    >
+      <h2 class="category-title">
+        <span class="chip" :class="`chip-${group.key}`">{{ group.label }}</span>
+        <span class="category-count">{{ group.specs.length }}</span>
+      </h2>
+    <div class="grid">
       <div
-        v-for="spec in specs"
+        v-for="spec in group.specs"
         :key="spec.factor_id"
         class="factor-card"
         :class="{ inactive: !spec.is_active }"
       >
         <div class="card-top">
-          <span class="factor-id">{{ spec.factor_id }}</span>
-          <div class="card-actions">
-          <span class="chip" :class="`chip-${spec.category ?? 'default'}`">
-              {{ spec.category ? factorCategoryLabel(spec.category) : '未分类' }}
-            </span>
-            <span
-              class="chip chip-domain"
-              :title="spec.value_shape === 'market' ? '每个交易日只有一个值（全市场共用），多用于择时' : '每个指数各有一个值，可用于评分 / 过滤 / 排名'"
-            >
-              {{ spec.value_shape === 'market' ? '市场级' : '指数级' }}
-            </span>
-            <span v-if="isTunable(spec)" class="chip chip-tunable">可调参</span>
-            <button v-if="!isDemoMode" class="edit-btn" @click="startEdit(spec)">编辑</button>
-          </div>
+          <span class="factor-id" :title="spec.factor_id">{{ spec.factor_id }}</span>
+          <button v-if="!isDemoMode" class="edit-btn" @click="startEdit(spec)">编辑</button>
         </div>
-        <h3 class="factor-name">{{ spec.name }}</h3>
-        <p class="factor-desc">{{ spec.description }}</p>
-        <p v-if="isTunable(spec)" class="factor-params">{{ parameterSummary(spec) }}</p>
+        <h3 class="factor-name" :title="spec.name">{{ spec.name }}</h3>
+        <div class="chip-row">
+          <span
+            class="chip chip-domain"
+            :title="spec.value_shape === 'market' ? '每个交易日只有一个值（全市场共用），多用于择时' : '每个指数各有一个值，可用于评分 / 过滤 / 排名'"
+          >
+            {{ spec.value_shape === 'market' ? '市场级' : '指数级' }}
+          </span>
+          <span v-if="isTunable(spec)" class="chip chip-tunable">可调参</span>
+        </div>
+        <p class="factor-desc" :title="spec.description">{{ spec.description }}</p>
+        <p
+          class="factor-params"
+          :class="{ 'factor-params-empty': !isTunable(spec) }"
+          :title="isTunable(spec) ? parameterSummary(spec) : undefined"
+        >
+          {{ isTunable(spec) ? parameterSummary(spec) : '无可调参数' }}
+        </p>
         <div class="card-footer">
           <span class="version">v{{ spec.version }}</span>
-          <span class="required">{{ spec.required_data.join(', ') }}</span>
+          <span class="required" :title="spec.required_data.join(', ')">{{ spec.required_data.join(', ') }}</span>
           <span class="status-tag" :class="spec.is_active ? 'active' : 'disabled'">
             {{ spec.is_active ? '启用' : '禁用' }}
           </span>
@@ -76,6 +89,8 @@
         <span v-else class="detail-link detail-disabled">演示数据</span>
       </div>
     </div>
+    </section>
+    </template>
 
     <!-- 编辑弹窗 -->
     <div v-if="editing" class="modal-overlay" @click.self="cancelEdit">
@@ -183,6 +198,51 @@ const experienceError = ref('')
 function isTunable(spec: FactorSpec): boolean {
   return Object.keys(spec.parameter_schema ?? {}).length > 0
 }
+
+/** 因子模板分类分组 */
+interface FactorCategoryGroup {
+  key: string
+  label: string
+  specs: FactorSpec[]
+}
+
+/** 未设置类别的模板归入的分组键 */
+const UNCATEGORIZED_KEY = 'default'
+
+/**
+ * 按类别分组的因子模板。
+ *
+ * 分组顺序沿用 FACTOR_CATEGORY_LABELS 的声明顺序，未登记类别随后（按键名），
+ * 未分类放最后；组内按代码注册表登记序号（创建顺序）排列，已从代码移除的
+ * 模板（registry_order 为空）排在组尾并按 factor_id 排序。
+ */
+const categoryGroups = computed<FactorCategoryGroup[]>(() => {
+  const buckets = new Map<string, FactorSpec[]>()
+  for (const spec of specs.value) {
+    const key = spec.category || UNCATEGORIZED_KEY
+    const bucket = buckets.get(key)
+    if (bucket) bucket.push(spec)
+    else buckets.set(key, [spec])
+  }
+  const knownOrder = Object.keys(FACTOR_CATEGORY_LABELS)
+  const rank = (key: string): number => {
+    if (key === UNCATEGORIZED_KEY) return Number.MAX_SAFE_INTEGER
+    const index = knownOrder.indexOf(key)
+    return index === -1 ? knownOrder.length : index
+  }
+  const byCreation = (a: FactorSpec, b: FactorSpec): number => {
+    const orderA = a.registry_order ?? Number.MAX_SAFE_INTEGER
+    const orderB = b.registry_order ?? Number.MAX_SAFE_INTEGER
+    return orderA !== orderB ? orderA - orderB : a.factor_id.localeCompare(b.factor_id)
+  }
+  return [...buckets.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([key, list]) => ({
+      key,
+      label: key === UNCATEGORIZED_KEY ? '未分类' : factorCategoryLabel(key),
+      specs: [...list].sort(byCreation),
+    }))
+})
 
 /** 可调参模板的参数摘要，如「period 2–250，默认 20」；choice 参数列出可选值 */
 function parameterSummary(spec: FactorSpec): string {
@@ -336,6 +396,11 @@ onMounted(async () => {
 
 .empty { padding: 60px; text-align: center; color: var(--text-muted); }
 
+.category-section { display: flex; flex-direction: column; gap: 12px; }
+.category-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.category-title .chip { font-size: 12px; padding: 3px 10px; }
+.category-count { color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; font-weight: 400; }
+
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
 .load-error { padding: 14px 16px; border-radius: var(--radius-sm); background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); color: var(--danger); font-size: 13px; }
 
@@ -347,13 +412,19 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   transition: border-color 0.15s;
 }
 .factor-card:hover { border-color: var(--accent); }
 .factor-card.inactive { opacity: 0.55; }
 
-.card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+/* 每个区块固定行数并截断，保证卡片高度不随内容长度变化 */
+.card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: 22px; }
 .factor-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--accent);
@@ -362,23 +433,38 @@ onMounted(async () => {
   border-radius: 20px;
 }
 
-.card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chip-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; overflow: hidden; height: 20px; }
 
-.chip { font-size: 11px; padding: 2px 8px; border-radius: 20px; font-weight: 500; white-space: nowrap; }
+.chip { flex-shrink: 0; font-size: 11px; padding: 2px 8px; border-radius: 20px; font-weight: 500; white-space: nowrap; }
 .chip-tunable  { background: rgba(16, 185, 129, 0.15); color: #34d399; }
 .factor-params {
+  height: 17px;
+  line-height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--text-muted);
   font-family: var(--font-mono);
 }
+.factor-params-empty { opacity: 0.5; font-family: inherit; }
 .chip-volume    { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
 .chip-momentum  { background: rgba(34, 197, 94, 0.12);  color: #4ade80; }
 .chip-volatility{ background: rgba(239, 68, 68, 0.12);  color: #f87171; }
 .chip-flow      { background: rgba(139, 92, 246, 0.15); color: #a78bfa; }
 .chip-valuation { background: rgba(59, 130, 246, 0.15); color: #60a5fa; }
+.chip-technical { background: rgba(14, 165, 233, 0.15); color: #38bdf8; }
+.chip-macro     { background: rgba(236, 72, 153, 0.14); color: #f472b6; }
+.chip-market    { background: rgba(20, 184, 166, 0.15); color: #2dd4bf; }
+.chip-constituent { background: rgba(249, 115, 22, 0.15); color: #fb923c; }
+.chip-derived   { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
+.chip-price     { background: rgba(234, 179, 8, 0.14);  color: #facc15; }
+.chip-relative_strength { background: rgba(99, 102, 241, 0.16); color: #818cf8; }
+.chip-breadth   { background: rgba(132, 204, 22, 0.14); color: #a3e635; }
 .chip-default   { background: var(--surface-2, rgba(255,255,255,0.05)); color: var(--text-muted); }
 
 .edit-btn {
+  flex-shrink: 0;
   background: transparent;
   border: 1px solid var(--border);
   color: var(--text-muted);
@@ -390,14 +476,42 @@ onMounted(async () => {
 }
 .edit-btn:hover { color: var(--accent); border-color: var(--accent); }
 
-.factor-name { font-size: 16px; font-weight: 600; }
-.factor-desc { font-size: 13px; color: var(--text-muted); line-height: 1.6; flex: 1; }
+.factor-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.factor-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  /* 3 行 × 13px × 1.6 */
+  height: calc(13px * 1.6 * 3);
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
 
-.card-footer { display: flex; align-items: center; gap: 12px; margin-top: auto; }
-.version  { font-size: 11px; color: var(--text-muted); }
-.required { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+.card-footer { display: flex; align-items: center; gap: 12px; min-width: 0; height: 18px; }
+.version  { flex-shrink: 0; font-size: 11px; color: var(--text-muted); }
+.required {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
 
 .status-tag {
+  flex-shrink: 0;
   font-size: 10px;
   padding: 1px 8px;
   border-radius: 20px;

@@ -119,6 +119,7 @@ def _spec_response(row: Any, registry: FactorTemplateRegistry) -> FactorSpecResp
         parameter_schema=row.parameter_schema or {},
         default_params=row.default_params,
         native_0_100=bool(template.native_0_100) if template is not None else False,
+        registry_order=registry.registration_order(row.factor_id),
     )
 
 

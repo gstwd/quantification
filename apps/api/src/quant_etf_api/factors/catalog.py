@@ -262,6 +262,21 @@ class FactorTemplateRegistry:
         """返回全部模板 ID（升序）。"""
         return sorted(self._templates)
 
+    def registration_order(self, template_id: str) -> int | None:
+        """返回模板的登记序号（从 0 开始），未登记返回 None。
+
+        ``factor_definition`` 不记录创建时间；内置模板在 ``build_default_templates``
+        中分块（可调参 → 结构 / 成分股 / 序列 → 零参数 → 派生）登记，块内按新增
+        先后追加，因子中心以登记序号作为模板的创建顺序展示。
+
+        Args:
+            template_id: 模板标识。
+        """
+        for index, key in enumerate(self._templates):
+            if key == template_id:
+                return index
+        return None
+
     def resolve(
         self,
         ref: str,

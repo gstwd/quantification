@@ -1022,6 +1022,8 @@ export interface FactorSpec {
   default_params?: Record<string, unknown> | null
   /** 原值是否天然处于 0-100 评分空间；为 false 的因子用于择时时必须配置变换函数 */
   native_0_100?: boolean
+  /** 模板在代码注册表中的登记序号（因子中心据此按创建顺序展示）；模板已从代码移除时为 null */
+  registry_order?: number | null
 }
 
 export interface FactorRow {

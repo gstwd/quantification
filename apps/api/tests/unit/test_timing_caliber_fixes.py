@@ -143,6 +143,32 @@ class TestNativeScoreRangeMetadata:
         ghost = SimpleNamespace(**{**row.__dict__, "factor_id": "removed_template"})
         assert _spec_response(ghost, registry).native_0_100 is False
 
+    def test_factor_spec_response_exposes_registry_order(self) -> None:
+        """因子模板接口返回代码注册表登记序号，已移除模板为 None。"""
+        from quant_etf_api.api.routers.factors import _spec_response
+
+        registry = build_default_registry()
+        row = SimpleNamespace(
+            factor_id="sma",
+            name="简单移动平均线",
+            category="technical",
+            version="1.0.0",
+            description="",
+            required_data=["index_bars"],
+            is_active=True,
+            value_shape="asset",
+            usage=["timing"],
+            parameter_schema={},
+            default_params=None,
+        )
+        later = SimpleNamespace(**{**row.__dict__, "factor_id": "rsi"})
+        ghost = SimpleNamespace(**{**row.__dict__, "factor_id": "removed_template"})
+        sma_order = _spec_response(row, registry).registry_order
+        rsi_order = _spec_response(later, registry).registry_order
+        assert sma_order is not None and rsi_order is not None
+        assert sma_order < rsi_order
+        assert _spec_response(ghost, registry).registry_order is None
+
 
 class TestTimingScaleValidation:
     """择时因子未配变换且原值不在 0-100 时校验报错。"""

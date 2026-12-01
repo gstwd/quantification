@@ -44,6 +44,8 @@ class FactorSpecResponse(BaseModel):
         default_params: 模板固有参数口径（零参数模板记录其固定口径）。
         native_0_100: 原值是否天然处于 0-100 评分空间；为 False 的因子用于择时时
             必须配置变换函数。
+        registry_order: 模板在代码注册表中的登记序号，因子中心据此按创建顺序
+            展示；模板已从代码移除时为 None。
     """
 
     factor_id: str
@@ -58,6 +60,7 @@ class FactorSpecResponse(BaseModel):
     parameter_schema: dict[str, FactorParameterSpecResponse] = Field(default_factory=dict)
     default_params: dict | None = None
     native_0_100: bool = False
+    registry_order: int | None = None
 
 
 class FactorUpdateRequest(BaseModel):
