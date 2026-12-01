@@ -69,7 +69,7 @@
             title="详情页「时间序列」提供 K 线 + 指标副图的专属展示"
           >专属图表</span>
         </div>
-        <p class="factor-desc" :title="spec.description">{{ spec.description }}</p>
+        <p class="factor-desc" :title="descriptionTip(spec)">{{ spec.description }}</p>
         <p
           class="factor-params"
           :class="{ 'factor-params-empty': !isTunable(spec) }"
@@ -199,6 +199,16 @@ const editForm = reactive({
 /** 列表加载失败文案（与「暂无因子数据」区分） */
 const loadError = ref('')
 const experienceError = ref('')
+
+/** 描述悬停提示：附带说明书的一句话定义、首条适用场景与首条弊端 */
+function descriptionTip(spec: FactorSpec): string {
+  const guide = spec.guide
+  if (!guide) return spec.description
+  const lines = [spec.description, `定义：${guide.summary}`]
+  if (guide.scenarios[0]) lines.push(`适用：${guide.scenarios[0]}`)
+  if (guide.drawbacks[0]) lines.push(`注意：${guide.drawbacks[0]}`)
+  return lines.join('\n')
+}
 
 /** 模板是否可覆盖参数 */
 function isTunable(spec: FactorSpec): boolean {

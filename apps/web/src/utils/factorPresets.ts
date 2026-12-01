@@ -216,7 +216,10 @@ export interface IndicatorPreset {
   channel?: IndicatorChannel
   /** 副图附带的量能柱：成交量或成交额 */
   volumePane?: 'volume' | 'amount'
-  /** 读图说明（展示在「查看说明」中） */
+  /**
+   * 图表组件的简短读图提示（指数详情页多副图的标题悬浮说明）。
+   * 因子详情页的完整读图说明来自后端因子说明书 FactorSpec.guide.chart_reading。
+   */
   guide: string[]
   /**
    * 根据最新数据生成形态描述。

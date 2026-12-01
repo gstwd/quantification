@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from quant_etf_api.api.deps import get_db, get_factor_registry
 from quant_etf_api.factors.catalog import FactorResolutionError, FactorTemplateRegistry
 from quant_etf_api.factors.compute import FactorComputeService
+from quant_etf_api.factors.guides import get_factor_guide
 from quant_etf_api.factors.templates import FactorParameterError
 from quant_etf_api.infra.db.repositories.factor_definition import FactorDefinitionRepository
 from quant_etf_api.infra.time import today_cn
@@ -95,8 +96,8 @@ def _resolve_instance(
 def _spec_response(row: Any, registry: FactorTemplateRegistry) -> FactorSpecResponse:
     """把 factor_definition 行转换为模板元数据响应。
 
-    ``native_0_100`` 是代码侧模板语义（不落库），从注册表读取；
-    模板已从代码移除时按 False 处理。
+    ``native_0_100`` 与说明书 ``guide`` 是代码侧模板语义（不落库），从注册表与
+    说明书汇总读取；模板已从代码移除时分别按 False / None 处理。
 
     Args:
         row: FactorDefinitionModel 行。
@@ -106,6 +107,7 @@ def _spec_response(row: Any, registry: FactorTemplateRegistry) -> FactorSpecResp
         FactorSpecResponse。
     """
     template = registry.get(row.factor_id)
+    guide = get_factor_guide(row.factor_id) if template is not None else None
     return FactorSpecResponse(
         factor_id=row.factor_id,
         name=row.name,
@@ -120,6 +122,7 @@ def _spec_response(row: Any, registry: FactorTemplateRegistry) -> FactorSpecResp
         default_params=row.default_params,
         native_0_100=bool(template.native_0_100) if template is not None else False,
         registry_order=registry.registration_order(row.factor_id),
+        guide=guide.to_payload() if guide is not None else None,
     )
 
 

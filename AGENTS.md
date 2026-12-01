@@ -28,7 +28,7 @@
   - 数据与因子：因子不落库、一个计算逻辑一个模板；`data_health_snapshot` 是唯一质量口径，`operations` 是唯一同步入口；`job_queue` 是唯一后台队列。
   - 安全边界：战役模式守卫与白名单；LIVE 策略不自动调参、不自动 promote、不自动上线。
 - **只可扩展**：只能走现有扩展点，不另建平行机制，并且必须对应一个具体的研究需求。
-  - 新增因子模板：用 `parameter_schema` 表达参数，完成后运行 `init-factors`。
+  - 新增因子模板：用 `parameter_schema` 表达参数，在 `factors/guides/` 补齐因子说明书，完成后运行 `init-factors`。
   - 新外部数据源：客户端只做拉取与归一化，编排放进 `DataManagementService`。
   - `StrategyConfig` 新字段：取缺省值时口径逐位不变，金样本不变。
   - 新 CLI 命令：同步战役模式白名单与对应测试。

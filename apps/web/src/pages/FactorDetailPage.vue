@@ -36,7 +36,7 @@
           <span class="meta-val param-row">
             <template v-for="key in parameterKeys" :key="key">
               <label class="param-field">
-                <span class="param-name" :title="parameterSpec(key)?.description">
+                <span class="param-name" :title="parameterTip(key)">
                   {{ key }}
                 </span>
                 <select
@@ -75,6 +75,13 @@
           </span>
         </div>
       </div>
+
+      <FactorGuidePanel
+        v-if="spec.guide"
+        :guide="spec.guide"
+        :parameter-schema="spec.parameter_schema ?? {}"
+        :params="params"
+      />
 
       <!-- Tab 切换 -->
       <div class="tabs">
@@ -169,7 +176,10 @@
               预设固定的分量（如 <code>output</code> 分量、MA5/10/20/60）不受顶部对应参数影响。
               切换到「单分量折线」可只看顶部参数对应的单条因子序列。
             </p>
-            <p v-for="line in indicatorPreset.guide" :key="line">{{ line }}</p>
+          </template>
+          <template v-if="spec.guide">
+            <p><strong>图形怎么看</strong></p>
+            <p v-for="line in spec.guide.chart_reading" :key="line">{{ line }}</p>
           </template>
         </details>
         <p v-if="showStructureLink && structureIndexCode" class="structure-link">
@@ -360,6 +370,7 @@ import type {
 } from '../types/api'
 import HelpTip from '../components/HelpTip.vue'
 import IndicatorChart from '../components/factors/IndicatorChart.vue'
+import FactorGuidePanel from '../components/factors/FactorGuidePanel.vue'
 import { getIndicatorPreset, hasStructureOverlay, type IndicatorComponent } from '../utils/factorPresets'
 import { getIndicator } from '../utils/indicatorDescriptions'
 import { shiftDateCn, todayCn } from '../utils/date'
@@ -394,6 +405,13 @@ const parameterKeys = computed(() => Object.keys(spec.value?.parameter_schema ??
 /** 查询单个参数的声明 */
 function parameterSpec(key: string): FactorParameterSpec | undefined {
   return spec.value?.parameter_schema?.[key]
+}
+
+/** 参数名悬停提示：说明书的含义与调整依据，缺失时回落到参数声明描述 */
+function parameterTip(key: string): string {
+  const doc = spec.value?.guide?.parameters?.[key]
+  if (!doc) return parameterSpec(key)?.description ?? ''
+  return `${doc.meaning}\n调整依据：${doc.tuning}`
 }
 
 /** 文本参数（expr 表达式）提交：去除首尾空白后按新参数重查 */

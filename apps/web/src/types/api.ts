@@ -1003,6 +1003,32 @@ export interface FactorParameterSpec {
   choices?: string[] | null
 }
 
+/** 因子说明书中的单个参数说明 */
+export interface FactorParameterGuide {
+  /** 参数含义 */
+  meaning: string
+  /** 调整依据：调大 / 调小的效果、常用取值 */
+  tuning: string
+}
+
+/** 因子说明书（后端代码侧维护，不落库） */
+export interface FactorGuide {
+  /** 一句话定义 */
+  summary: string
+  /** 计算口径 */
+  formula: string
+  /** 用法要点 */
+  usage: string[]
+  /** 参数名 → 参数说明，与 parameter_schema 键一致 */
+  parameters: Record<string, FactorParameterGuide>
+  /** 时间序列图形解读要点 */
+  chart_reading: string[]
+  /** 适用场景 */
+  scenarios: string[]
+  /** 弊端与使用陷阱 */
+  drawbacks: string[]
+}
+
 /** 因子模板元数据（factor_id 即模板 ID） */
 export interface FactorSpec {
   factor_id: string
@@ -1024,6 +1050,8 @@ export interface FactorSpec {
   native_0_100?: boolean
   /** 模板在代码注册表中的登记序号（因子中心据此按创建顺序展示）；模板已从代码移除时为 null */
   registry_order?: number | null
+  /** 因子说明书；模板已从代码移除时为 null */
+  guide?: FactorGuide | null
 }
 
 export interface FactorRow {

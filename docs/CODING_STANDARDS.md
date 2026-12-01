@@ -290,6 +290,8 @@ import type { IndexDetail } from '../types/api'
 - **元数据必填**：每个 `FactorTemplate` 必须声明 `value_shape`（asset/market）与
   `usage`（timing/score/filter/rank 的子集）；参数化模板用 `parameter_schema` 声明参数并给出
   `default_params`，回望窗口由 `base_lookback_days` / `compute_lookback_days` 给出。
+- **说明书必填**：每个模板在 `factors/guides/` 登记 `FactorGuide`（定义、口径、用法、参数调整依据、
+  读图、场景、弊端），参数说明键与 `parameter_schema` 一致，由 `test_factor_guides.py` 守护。
 - **位置限制生效**：配置校验按 usage 拒绝错位引用；
   前端策略表单各模块的因子下拉必须与后端 usage 同步过滤。
 - **前端同步**：后端新增任何策略配置能力时，必须同步策略表单与详情展示；

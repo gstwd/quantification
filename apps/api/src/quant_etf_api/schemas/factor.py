@@ -27,6 +27,40 @@ class FactorParameterSpecResponse(BaseModel):
     choices: list[str] | None = None
 
 
+class FactorParameterGuideResponse(BaseModel):
+    """因子说明书中的单个参数说明。
+
+    Attributes:
+        meaning: 参数含义。
+        tuning: 调整依据。
+    """
+
+    meaning: str
+    tuning: str
+
+
+class FactorGuideResponse(BaseModel):
+    """因子说明书（代码侧维护，不落库）。
+
+    Attributes:
+        summary: 一句话定义。
+        formula: 计算口径。
+        usage: 用法要点。
+        parameters: 参数名 → 参数说明。
+        chart_reading: 时间序列图形解读要点。
+        scenarios: 适用场景。
+        drawbacks: 弊端与使用陷阱。
+    """
+
+    summary: str
+    formula: str
+    usage: list[str] = Field(default_factory=list)
+    parameters: dict[str, FactorParameterGuideResponse] = Field(default_factory=dict)
+    chart_reading: list[str] = Field(default_factory=list)
+    scenarios: list[str] = Field(default_factory=list)
+    drawbacks: list[str] = Field(default_factory=list)
+
+
 class FactorSpecResponse(BaseModel):
     """因子模板元数据响应，对应 GET /factors/ 端点。
 
@@ -46,6 +80,8 @@ class FactorSpecResponse(BaseModel):
             必须配置变换函数。
         registry_order: 模板在代码注册表中的登记序号，因子中心据此按创建顺序
             展示；模板已从代码移除时为 None。
+        guide: 因子说明书（定义、用法、参数调整依据、读图、场景与弊端），代码侧
+            维护；模板已从代码移除时为 None。
     """
 
     factor_id: str
@@ -61,6 +97,7 @@ class FactorSpecResponse(BaseModel):
     default_params: dict | None = None
     native_0_100: bool = False
     registry_order: int | None = None
+    guide: FactorGuideResponse | None = None
 
 
 class FactorUpdateRequest(BaseModel):
