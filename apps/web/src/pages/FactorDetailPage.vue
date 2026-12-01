@@ -163,9 +163,43 @@
           <summary>查看说明</summary>
           <p><strong>时间序列</strong>展示单个指数在指定日期范围内因子值的变化趋势。输入指数代码和日期范围后点击查询。</p>
           <p>因子值按页面顶部配置的模板参数从原始行情现算，不读取任何缓存。</p>
+          <template v-if="indicatorPreset">
+            <p>
+              <strong>{{ indicatorPreset.title }} 专属图</strong>把相关分量与指数 K 线画在一起，顶部周期参数照常生效；
+              预设固定的分量（如 <code>output</code> 分量、MA5/10/20/60）不受顶部对应参数影响。
+              切换到「单分量折线」可只看顶部参数对应的单条因子序列。
+            </p>
+            <p v-for="line in indicatorPreset.guide" :key="line">{{ line }}</p>
+          </template>
         </details>
+        <p v-if="showStructureLink && structureIndexCode" class="structure-link">
+          趋势线、水平支撑 / 阻挡与摆动点的几何形态，可在
+          <RouterLink :to="`/indexes/${structureIndexCode}`">{{ structureIndexCode }} 指数详情页</RouterLink>
+          的 K 线「技术结构」叠加中查看。
+        </p>
+        <div v-if="indicatorPreset" class="view-switch" role="tablist" aria-label="切换时间序列展示方式">
+          <button
+            type="button"
+            :class="{ active: seriesView === 'indicator' }"
+            @click="seriesView = 'indicator'"
+          >{{ indicatorPreset.title }} 专属图</button>
+          <button
+            type="button"
+            :class="{ active: seriesView === 'line' }"
+            @click="seriesView = 'line'"
+          >单分量折线</button>
+        </div>
         <div v-if="seriesLoading" class="empty">加载中...</div>
         <div v-else-if="seriesRows.length === 0" class="empty">输入指数代码并查询，查看因子值走势</div>
+        <template v-else-if="indicatorPreset && seriesView === 'indicator'">
+          <p v-if="indicatorBarsError" class="error-text">{{ indicatorBarsError }}</p>
+          <IndicatorChart
+            :preset="indicatorPreset"
+            :components="indicatorComponents"
+            :bars="indicatorBars"
+            :series="indicatorSeries"
+          />
+        </template>
         <div v-else ref="chartEl" class="chart-container"></div>
       </div>
 
@@ -312,9 +346,11 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { fetchFactorCrossSection, fetchFactorCorrelation, fetchFactorIC, fetchFactorSpecs, fetchFactorTimeSeries } from '../api/factors'
+import { fetchIndexDailyBars } from '../api/market_data'
 import type {
   CorrelationResponse,
   CrossSectionRow,
+  DailyBar,
   FactorRow,
   FactorParameterSpec,
   FactorParameterValue,
@@ -323,6 +359,8 @@ import type {
   ICSummary,
 } from '../types/api'
 import HelpTip from '../components/HelpTip.vue'
+import IndicatorChart from '../components/factors/IndicatorChart.vue'
+import { getIndicatorPreset, hasStructureOverlay, type IndicatorComponent } from '../utils/factorPresets'
 import { getIndicator } from '../utils/indicatorDescriptions'
 import { shiftDateCn, todayCn } from '../utils/date'
 import { getErrorMessage } from '../api/client'
@@ -398,6 +436,23 @@ const seriesRows = ref<FactorRow[]>([])
 const seriesLoading = ref(false)
 const chartEl = ref<HTMLElement | null>(null)
 const seriesChart = useChart(chartEl)
+
+/** 专属展示预设（MACD、KDJ 等）；未登记的因子为 null，只展示通用折线 */
+const indicatorPreset = computed(() => getIndicatorPreset(props.factorId))
+/** 技术结构类模板：提供指数详情页「技术结构」叠加的跳转 */
+const showStructureLink = computed(() => hasStructureOverlay(props.factorId))
+/** 技术结构跳转目标指数：优先当前时间序列指数，其次横截面第一名 */
+const structureIndexCode = computed(() => seriesIndex.value.trim() || crossRows.value[0]?.index_code || '')
+/** 时间序列展示方式：专属图或单分量折线 */
+const seriesView = ref<'indicator' | 'line'>('indicator')
+/** 专属图分量：按最近一次查询时的参数解析，与 indicatorSeries 一一对应 */
+const indicatorComponents = ref<IndicatorComponent[]>([])
+/** 专属图的各分量时间序列，键为分量键 */
+const indicatorSeries = ref<Record<string, FactorRow[]>>({})
+/** 专属图的 K 线数据 */
+const indicatorBars = ref<DailyBar[]>([])
+/** K 线加载失败文案（不影响副图展示） */
+const indicatorBarsError = ref('')
 
 /** IC 分析状态 */
 const icStart = ref((() => {
@@ -497,21 +552,83 @@ function goToSeries(indexCode: string) {
   nextTick(() => loadSeries())
 }
 
+/**
+ * 加载专属图数据：按当前参数解析分量后并行查询，同时取区间内 K 线。
+ * 分量取当前模板时参数覆盖到页面参数上，取其他模板时只用分量自带参数。
+ * K 线失败只提示、不阻断副图；分量查询失败由调用方统一处理。
+ *
+ * @param indexCode - 指数代码
+ * @param fetchSeries - 带去重的时间序列查询（与单分量折线共用，相同模板与参数只请求一次）
+ */
+async function loadIndicatorData(
+  indexCode: string,
+  fetchSeries: (factorId: string, queryParams: Record<string, FactorParameterValue>) => Promise<FactorRow[]>,
+): Promise<void> {
+  const preset = indicatorPreset.value
+  if (!preset) return
+  const components = preset.components(params.value)
+  indicatorBarsError.value = ''
+  const barsTask = fetchIndexDailyBars(indexCode, {
+    limit: 2000,
+    startDate: seriesStart.value,
+    endDate: seriesEnd.value,
+  }).catch((e: unknown) => {
+    indicatorBarsError.value = `K 线加载失败，仅展示指标副图：${getErrorMessage(e, '网络错误')}`
+    return [] as DailyBar[]
+  })
+  // 派生分量在图表组件内计算，不查询接口
+  const fetched = components.filter(component => !component.compute)
+  const componentRows = await Promise.all(
+    fetched.map((component) => {
+      const factorId = component.factorId ?? props.factorId
+      const queryParams = factorId === props.factorId
+        ? { ...params.value, ...component.params }
+        : component.params
+      return fetchSeries(factorId, queryParams)
+    }),
+  )
+  const bars = await barsTask
+  const next: Record<string, FactorRow[]> = {}
+  fetched.forEach((component, i) => {
+    next[component.key] = componentRows[i]
+  })
+  indicatorComponents.value = components
+  indicatorSeries.value = next
+  // K 线按日期升序对齐时间轴
+  indicatorBars.value = bars.slice().sort((a, b) => a.trade_date.localeCompare(b.trade_date))
+}
+
 /** 加载时间序列数据并渲染图表 */
 async function loadSeries() {
-  if (!seriesIndex.value.trim()) return
+  const indexCode = seriesIndex.value.trim()
+  if (!indexCode) return
   seriesLoading.value = true
   seriesError.value = ''
+  // 单分量折线常与某个专属图分量完全相同（如 MACD 的 hist、扩散快线），按模板 + 参数去重，
+  // 避免重计算量大的因子被同时请求两次
+  const pending = new Map<string, Promise<FactorRow[]>>()
+  const fetchSeries = (
+    factorId: string,
+    queryParams: Record<string, FactorParameterValue>,
+  ): Promise<FactorRow[]> => {
+    const key = `${factorId}|${JSON.stringify(Object.entries(queryParams).sort(([a], [b]) => a.localeCompare(b)))}`
+    let task = pending.get(key)
+    if (!task) {
+      task = fetchFactorTimeSeries(factorId, indexCode, seriesStart.value, seriesEnd.value, queryParams)
+      pending.set(key, task)
+    }
+    return task
+  }
   try {
-    seriesRows.value = await fetchFactorTimeSeries(
-      props.factorId,
-      seriesIndex.value.trim(),
-      seriesStart.value,
-      seriesEnd.value,
-      params.value,
-    )
+    const [rows] = await Promise.all([
+      fetchSeries(props.factorId, params.value),
+      loadIndicatorData(indexCode, fetchSeries),
+    ])
+    seriesRows.value = rows
   } catch (e) {
     seriesRows.value = []
+    indicatorSeries.value = {}
+    indicatorBars.value = []
     seriesError.value = `时间序列加载失败：${getErrorMessage(e, '网络错误')}`
   } finally {
     seriesLoading.value = false
@@ -817,6 +934,13 @@ onMounted(async () => {
 .error-banner { padding: 14px 16px; border-radius: var(--radius-sm); background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); color: var(--danger); font-size: 13px; }
 .validation-tag { font-size: 11px; color: var(--warning); border: 1px solid rgba(245,158,11,0.4); border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
 .param-text { min-width: 220px; }
+
+.structure-link { margin: 0 0 12px; font-size: 12px; color: var(--text-muted); }
+.structure-link a { color: var(--accent, #3b82f6); }
+.view-switch { display: inline-flex; align-self: flex-start; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 12px; }
+.view-switch button { background: transparent; border: none; color: var(--text-muted); padding: 5px 14px; font-size: 12px; cursor: pointer; }
+.view-switch button + button { border-left: 1px solid var(--border); }
+.view-switch button.active { background: rgba(59, 130, 246, 0.15); color: var(--text); }
 
 .page-header {
   background: var(--surface);

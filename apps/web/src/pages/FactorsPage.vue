@@ -63,6 +63,11 @@
             {{ spec.value_shape === 'market' ? '市场级' : '指数级' }}
           </span>
           <span v-if="isTunable(spec)" class="chip chip-tunable">可调参</span>
+          <span
+            v-if="getIndicatorPreset(spec.factor_id)"
+            class="chip chip-tunable"
+            title="详情页「时间序列」提供 K 线 + 指标副图的专属展示"
+          >专属图表</span>
         </div>
         <p class="factor-desc" :title="spec.description">{{ spec.description }}</p>
         <p
@@ -165,6 +170,7 @@ import {
   demoFactorSpecs,
 } from '../demo/personalResearchDemo'
 import type { FactorSpec, MarketExperienceCard } from '../types/api'
+import { getIndicatorPreset } from '../utils/factorPresets'
 import { FACTOR_CATEGORY_LABELS, factorCategoryLabel } from '../utils/labels'
 
 const route = useRoute()
