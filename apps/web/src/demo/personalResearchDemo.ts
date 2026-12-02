@@ -168,6 +168,16 @@ export const demoDailyReport: DailyReportDetail = {
       { index_code: '000001', index_name: '上证指数', key: 'kdj_j', label: 'KDJ J 值', value: 127.27, display_value: '127.27', side: 'high', level: 'notable', percentile: 98.88, tail_pct: 1.12, rank: 74, sample_days: 6519, sample_start: '2000-01-04', streak_days: 1, previous_date: '2026-09-22' },
       { index_code: '000001', index_name: '上证指数', key: 'up_down_streak', label: '连涨 / 连跌', value: 6, display_value: '连涨 6 天', side: 'high', level: 'extreme', percentile: 99.2, tail_pct: 0.4, rank: 25, sample_days: 6519, sample_start: '2000-01-04', streak_days: 3, previous_date: '2025-12-26' },
     ],
+    overseas_markets: [
+      { key: 'spx', label: '标普 500', group: 'overseas_equity', value: 7344.73, unit: '点', change_1d: 0.65, change_5d: 1.49, change_unit: '%', tone: 'risk_on' },
+      { key: 'hxc', label: '纳斯达克中国金龙', group: 'overseas_equity', value: 5321.28, unit: '点', change_1d: -1.49, change_5d: 3.51, change_unit: '%', tone: 'risk_off' },
+      { key: 'vix', label: 'VIX 波动率', group: 'overseas_equity', value: 21.96, unit: '点', change_1d: -1.85, change_5d: -4.66, change_unit: '点', tone: 'risk_on' },
+      { key: 'us10y', label: '美国 10 年国债', group: 'us_rates', value: 4.93, unit: '%', change_1d: -1, change_5d: 1, change_unit: 'bp', tone: 'neutral' },
+      { key: 'dxy', label: '美元指数', group: 'fx', value: 104.44, unit: '点', change_1d: 0.38, change_5d: 0.1, change_unit: '%', tone: 'risk_off' },
+      { key: 'usdcnh', label: '美元/离岸人民币', group: 'fx', value: 6.6523, unit: '元', change_1d: -0.04, change_5d: -0.21, change_unit: '%', tone: 'neutral' },
+      { key: 'cgb10y', label: '中国 10 年国债', group: 'cn_rates', value: 1.5626, unit: '%', change_1d: -2.1, change_5d: -2.3, change_unit: 'bp', tone: 'neutral' },
+      { key: 'cn_us_spread10y', label: '中美 10 年利差', group: 'spread', value: -336.7, unit: 'bp', change_1d: -1.1, change_5d: -3.3, change_unit: 'bp', tone: 'neutral' },
+    ],
   },
   anomaly_history: [
     { code: 'DEMO01', window_trade_days: 20, covered_reports: 18, appearances: 4, consecutive_days: 3, first_seen_date: '2026-11-12' },

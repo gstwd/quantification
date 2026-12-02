@@ -62,6 +62,7 @@ def test_spec_response_exposes_guide() -> None:
         description="",
         required_data=["index_bars"],
         is_active=True,
+        is_starred=False,
         value_shape="asset",
         usage=["timing", "filter"],
         parameter_schema={},

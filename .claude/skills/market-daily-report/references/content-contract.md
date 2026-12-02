@@ -51,7 +51,7 @@ CLI `snapshot` 输出：
 - 事实块：`market_snapshot`、`timeline`、`sentiment`、`market_signals`、
   `stock_anomalies`、`index_anomalies`、`anomaly_clusters`、`structure_basis`、
   `industry_leaders`、`industry_laggards`、`style_pairs`、`macro_items`、`warnings`、
-  `watch_review`、`extreme_indicators`。
+  `watch_review`、`extreme_indicators`、`overseas_markets`。
 - `schema_version` 为 `daily_report_v2`（snapshot 草稿已填好）；存量 `daily_report_v1` 日报只读。
 - 异动口径：个股需单日 ≥5% 或五日 ≥15% 才入选，取前 6；指数从启用的基准指数池中筛选，
   单日 ≥2%、相对沪深300 ≥1.5pp 或五日 ≥5% 即入选，取前 5，可以为空。
@@ -60,6 +60,17 @@ CLI `snapshot` 输出：
   250 日回撤、单日与 20 日涨跌幅、20 日量比、连涨 / 连跌，与 2000 年以来、报告日之前的全部交易日
   比较；比当日更极端的历史占比 ≤5% 才列入（≤1% 为 `extreme`，否则 `notable`），可以为空。
   因子类指标用正式因子模板现算，与因子中心、经验卡同一口径；上证缺少当日行情时为空并带 warning。
+- 宏观背景 `macro_items`：国内 PMI、CPI、PPI、M1、M2、社融增量、新增人民币贷款、工业增加值、
+  社零、出口、GDP（季度），美国 CPI、核心 CPI、非农、失业率；每项取报告日已公布（按发布滞后）的
+  最近一期与上一期。`impact` = 指标上行对 A 股的方向 × 本期变化符号（美国 CPI 上行记利空，
+  国内 CPI、M2、美国非农与失业率方向取决于语境，记 `mixed`）；`impact_strength` 按本期变化相对
+  近 12 期变化标准差分档。
+- 隔夜外盘 `overseas_markets`：标普 500、纳指、中国金龙、VIX，美债 2Y/10Y/实际 10Y，美元指数、
+  美元/离岸人民币，中国 10 年国债、DR007，以及派生的中美 10 年利差（bp）。海外数值是报告日
+  A 股开盘前最近一个美国收盘；`change_1d` / `change_5d` 为相对上一 / 前 5 个 A 股交易日的变化
+  （股指与汇率为 %，利率与利差为 bp，VIX 为点）。`tone` 按“上行偏暖 / 偏冷”方向与阈值判定
+  （股 0.3%、利率 3bp、汇率 0.15%、VIX 1 点、DR007 5bp，阈值内为 `neutral`）。报告日没有任何
+  读数时为空并带 warning。
 - 编辑块：`news_items`、`claim_checks`、`interpretation`、`risks`、
   `watch_items`、`calendar_items`。
 

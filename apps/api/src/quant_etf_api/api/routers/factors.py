@@ -116,6 +116,7 @@ def _spec_response(row: Any, registry: FactorTemplateRegistry) -> FactorSpecResp
         description=row.description,
         required_data=row.required_data or [],
         is_active=row.is_active,
+        is_starred=row.is_starred,
         value_shape=row.value_shape,
         usage=list(row.usage or []),
         parameter_schema=row.parameter_schema or {},
@@ -164,7 +165,7 @@ def update_factor(
     db: Session = Depends(get_db),
     registry: FactorTemplateRegistry = Depends(get_factor_registry),
 ) -> FactorSpecResponse:
-    """编辑因子模板元数据（名称、描述、类别、启用状态）。
+    """编辑因子模板元数据（名称、描述、类别、启用状态、星标）。
 
     Args:
         factor_id: 因子模板标识。
@@ -187,6 +188,8 @@ def update_factor(
         row.category = body.category
     if body.is_active is not None:
         row.is_active = body.is_active
+    if body.is_starred is not None:
+        row.is_starred = body.is_starred
 
     try:
         db.commit()

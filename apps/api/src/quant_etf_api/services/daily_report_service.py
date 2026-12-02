@@ -30,7 +30,8 @@ from quant_etf_api.domain.research.extreme_indicators import (
     detect_extremes,
     up_down_streaks,
 )
-from quant_etf_api.factors.macro_period import macro_available_date
+from quant_etf_api.domain.market_data.indicators import MACRO_INDICATORS, MARKET_INDICATORS
+from quant_etf_api.factors.macro_period import macro_available_date, parse_macro_period
 from quant_etf_api.infra.db.models.daily_report import MarketDailyReportModel
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
 from quant_etf_api.infra.time import CHINA_TZ, now_cn, utcnow_aware
@@ -70,6 +71,78 @@ _EXTREME_FACTOR_REFS: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("drawdown250", "drawdown", {"period": 250}),
 )
 _EXTREME_STREAK_KEY = "index.up_down_streak"
+
+# 宏观背景条目：代码 → (标签, 指标上行对 A 股的方向, 受影响板块)。
+# 方向 +1 利好、-1 利空、0 取决于语境（只标 mixed，留给解读判断）。
+_MACRO_ITEM_DEFINITIONS: dict[str, tuple[str, int, tuple[str, ...]]] = {
+    "pmi": ("制造业 PMI", 1, ("周期制造", "内需顺周期")),
+    "cpi": ("CPI 同比", 0, ("消费", "农业")),
+    "ppi_yoy": ("PPI 同比", 1, ("上游资源", "周期制造")),
+    "m1_yoy": ("M1 同比", 1, ("A股整体", "金融")),
+    "m2_yoy": ("M2 同比", 0, ("银行", "A股整体")),
+    "sf_inc": ("社融增量", 1, ("银行", "内需顺周期")),
+    "new_loans": ("新增人民币贷款", 1, ("银行", "地产链")),
+    "ip_yoy": ("工业增加值同比", 1, ("周期制造",)),
+    "retail_yoy": ("社零同比", 1, ("消费",)),
+    "exports_yoy": ("出口同比", 1, ("出口链",)),
+    "gdp_yoy": ("GDP 累计同比", 1, ("A股整体",)),
+    "us_cpi_yoy": ("美国 CPI 同比", -1, ("成长", "北向资金敏感型")),
+    "us_core_cpi_yoy": ("美国核心 CPI 同比", -1, ("成长", "北向资金敏感型")),
+    "us_nfp": ("美国非农新增", 0, ("出口链", "成长")),
+    "us_unemployment": ("美国失业率", 0, ("出口链", "成长")),
+}
+_MACRO_STRENGTH_WINDOW = 12
+
+# 隔夜外盘与利率汇率：代码 → (标签, 分组, 变化口径, 上行风险方向, 中性阈值)。
+# 变化口径 pct 为涨跌幅 %、bp 为基点、point 为点差；上行风险方向 +1 表示上行偏 risk_on，
+# -1 表示上行偏 risk_off；1 日变化绝对值低于阈值记 neutral。
+# 海外分组在 D 日存的是 D 日 A 股开盘前最近一个美国收盘（入库前已对齐），无前视。
+_OVERSEAS_ITEM_DEFINITIONS: dict[str, tuple[str, str, str, int, float]] = {
+    "spx": ("标普 500", "overseas_equity", "pct", 1, 0.3),
+    "ixic": ("纳斯达克综指", "overseas_equity", "pct", 1, 0.3),
+    "hxc": ("纳斯达克中国金龙", "overseas_equity", "pct", 1, 0.3),
+    "vix": ("VIX 波动率", "overseas_equity", "point", -1, 1.0),
+    "us2y": ("美国 2 年国债", "us_rates", "bp", -1, 3.0),
+    "us10y": ("美国 10 年国债", "us_rates", "bp", -1, 3.0),
+    "us_real10y": ("美国 10 年实际利率", "us_rates", "bp", -1, 3.0),
+    "dxy": ("美元指数", "fx", "pct", -1, 0.15),
+    "usdcnh": ("美元/离岸人民币", "fx", "pct", -1, 0.15),
+    "cgb10y": ("中国 10 年国债", "cn_rates", "bp", 0, 3.0),
+    "dr007": ("DR007", "cn_rates", "bp", -1, 5.0),
+}
+_SPREAD_KEY = "cn_us_spread10y"
+_CHANGE_UNITS = {"pct": "%", "bp": "bp", "point": "点"}
+
+
+def _macro_strength(series: list[float]) -> int:
+    """本期变化相对近 12 期变化标准差的强度档位（1–3）；样本不足 4 期记 1。"""
+    deltas = [b - a for a, b in zip(series, series[1:])][-_MACRO_STRENGTH_WINDOW:]
+    if len(deltas) < 4:
+        return 1
+    mean = sum(deltas) / len(deltas)
+    std = (sum((d - mean) ** 2 for d in deltas) / len(deltas)) ** 0.5
+    if std == 0:
+        return 1
+    ratio = abs(deltas[-1]) / std
+    return 3 if ratio > 1.5 else 2 if ratio > 0.5 else 1
+
+
+def _overseas_change(kind: str, current: float, base: float | None) -> float | None:
+    """按口径计算变化：pct 为涨跌幅 %，bp 为基点差，point 为点差。"""
+    if base is None:
+        return None
+    if kind == "pct":
+        return round((current / base - 1) * 100, 2) if base else None
+    if kind == "bp":
+        return round((current - base) * 100, 1)
+    return round(current - base, 2)
+
+
+def _overseas_tone(direction: int, change: float | None, threshold: float) -> str:
+    """按上行风险方向与中性阈值判定 risk_on / risk_off / neutral。"""
+    if direction == 0 or change is None or abs(change) < threshold:
+        return "neutral"
+    return "risk_on" if direction * change > 0 else "risk_off"
 
 
 def _extreme_specs() -> tuple[ExtremeIndicatorSpec, ...]:
@@ -252,6 +325,10 @@ class DailyReportService:
             report_date, timeline_dates, stock_stats, limit_map, pcr_map
         )
         extreme_indicators, extreme_warnings = self._extreme_indicators(report_date)
+        overseas_markets = self._overseas_markets(report_date, history_dates)
+        if not overseas_markets:
+            warnings.append(f"{report_date} 缺少外盘与利率汇率数据，隔夜外盘块为空")
+            readiness_status = "partial"
         if extreme_warnings:
             warnings.extend(extreme_warnings)
             readiness_status = "partial"
@@ -281,6 +358,7 @@ class DailyReportService:
             "watch_review": watch_review,
             "anomaly_clusters": anomaly_clusters,
             "extreme_indicators": extreme_indicators,
+            "overseas_markets": overseas_markets,
         }
         facts = DailyReportFacts.model_validate(facts_payload)
         facts_json = facts.model_dump(mode="json")
@@ -745,8 +823,8 @@ class DailyReportService:
                 {
                     "key": "if-basis",
                     "label": "IF 基差",
-                    "value": f"{value:+.2f} 点",
-                    "delta": "股指期货相对现货",
+                    "value": f"{value:+.2f}%",
+                    "delta": "股指期货主力相对现货",
                     "note": "升水通常表示期货风险偏好更强。",
                     "tone": "positive" if value >= 0 else "negative",
                     "impact": "bullish" if value >= 0 else "bearish",
@@ -1057,53 +1135,133 @@ class DailyReportService:
         return candidates[:5]
 
     def _macro_items(self, report_date: date) -> list[dict[str, Any]]:
-        """生成截至报告日已发布的最近一期四个宏观背景指标。
+        """生成截至报告日已发布的最近一期中美宏观背景指标。
 
         按 ``macro_available_date`` 叠加发布滞后过滤，历史补跑不得看到报告日后才公布的数据。
+        影响方向 = 指标上行对 A 股的方向 × 本期变化符号；方向为 0 的指标只标 ``mixed``，
+        留给解读结合语境判断。影响强度按本期变化相对近 12 期变化标准差分档。
         """
-        definitions = {
-            "pmi": ("制造业 PMI", "neutral"),
-            "cpi": ("CPI 同比", "neutral"),
-            "m1_yoy": ("M1 同比", "positive"),
-            "m2_yoy": ("M2 同比", "neutral"),
-        }
         rows = self._repo.macro_rows()
-        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        grouped: dict[str, list[tuple[date, dict[str, Any]]]] = defaultdict(list)
         for row in rows:
             code = row.get("indicator_code")
-            if code not in definitions:
+            if code not in _MACRO_ITEM_DEFINITIONS:
                 continue
-            available = macro_available_date(str(code), str(row.get("period") or ""))
+            period = str(row.get("period") or "")
+            available = macro_available_date(str(code), period)
             if available is None or available > report_date:
                 continue
-            grouped[str(code)].append(row)
+            period_day = row.get("period_date") or parse_macro_period(period)
+            if period_day is None or row.get("value") is None:
+                continue
+            grouped[str(code)].append((period_day, row))
         result = []
-        for code, (label, tone) in definitions.items():
-            values = sorted(
-                grouped.get(code, []),
-                key=lambda item: item.get("period_date")
-                or date.fromisoformat(f"{item['period']}-01"),
-            )
+        for code, (label, direction, sectors) in _MACRO_ITEM_DEFINITIONS.items():
+            values = [row for _, row in sorted(grouped.get(code, []), key=lambda item: item[0])]
             if not values:
                 continue
             latest = values[-1]
             previous = values[-2] if len(values) > 1 else latest
-            delta = float(latest["value"]) - float(previous["value"])
+            series = [float(row["value"]) for row in values]
+            unit = str(latest.get("unit") or MACRO_INDICATORS[code][1])
+            digits = 0 if unit == "亿元" else 1
+            # 变化按展示精度计算，避免「2.6 → 2.4 却显示 +0.1」的舍入不一致
+            delta = round(series[-1], digits) - round(float(previous["value"]), digits)
+            sign = (delta > 0) - (delta < 0)
+            if sign == 0:
+                impact, tone = "neutral", "neutral"
+            elif direction == 0:
+                impact, tone = "mixed", "neutral"
+            elif direction * sign > 0:
+                impact, tone = "bullish", "positive"
+            else:
+                impact, tone = "bearish", "negative"
             result.append(
                 {
                     "key": code,
                     "label": label,
-                    "value": f"{float(latest['value']):.1f}{latest.get('unit') or ''}",
-                    "previous_value": f"{float(previous['value']):.1f}{previous.get('unit') or ''}",
-                    "delta": f"{delta:+.1f}",
+                    "value": f"{series[-1]:,.{digits}f}{unit}",
+                    "previous_value": f"{float(previous['value']):,.{digits}f}{unit}",
+                    "delta": f"{delta:+,.{digits}f}",
                     "period": str(latest.get("period") or ""),
                     "tone": tone,
-                    "impact": "bullish" if delta > 0 else "bearish" if delta < 0 else "neutral",
-                    "impact_strength": 1,
-                    "affected_sectors": ["内需顺周期", "金融"],
+                    "impact": impact,
+                    "impact_strength": _macro_strength(series),
+                    "affected_sectors": list(sectors),
                 }
             )
         return result
+
+    def _overseas_markets(
+        self, report_date: date, history_dates: list[date]
+    ) -> list[dict[str, Any]]:
+        """生成报告日可见的隔夜外盘与中美利率汇率读数。
+
+        读 D、D-1、D-5（A 股交易日）三点；D 日缺值的指标省略。另派生中美 10 年利差
+        （cgb10y − us10y，bp），利差收窄（下行）记 risk_off。
+
+        Args:
+            report_date: 报告交易日。
+            history_dates: 截至报告日的 A 股交易日（升序，至少 6 天）。
+
+        Returns:
+            外盘与利率汇率事实条目。
+        """
+        window = history_dates[-6:]
+        by_day = self._repo.market_indicators_range(window[0], report_date)
+        previous_day = window[-2] if len(window) > 1 else None
+        week_day = window[0] if len(window) > 5 else None
+
+        def value_on(day: date | None, code: str) -> float | None:
+            if day is None:
+                return None
+            row = by_day.get(day, {}).get(code)
+            if row is None or row.get("value") is None:
+                return None
+            return float(row["value"])
+
+        items: list[dict[str, Any]] = []
+        for code, (label, group, kind, direction, threshold) in _OVERSEAS_ITEM_DEFINITIONS.items():
+            current = value_on(report_date, code)
+            if current is None:
+                continue
+            change_1d = _overseas_change(kind, current, value_on(previous_day, code))
+            items.append(
+                {
+                    "key": code,
+                    "label": label,
+                    "group": group,
+                    "value": round(current, 4),
+                    "unit": MARKET_INDICATORS[code][1],
+                    "change_1d": change_1d,
+                    "change_5d": _overseas_change(kind, current, value_on(week_day, code)),
+                    "change_unit": _CHANGE_UNITS[kind],
+                    "tone": _overseas_tone(direction, change_1d, threshold),
+                }
+            )
+
+        def spread_on(day: date | None) -> float | None:
+            cn, us = value_on(day, "cgb10y"), value_on(day, "us10y")
+            return None if cn is None or us is None else (cn - us) * 100
+
+        spread = spread_on(report_date)
+        if spread is not None:
+            prev_spread, week_spread = spread_on(previous_day), spread_on(week_day)
+            change_1d = None if prev_spread is None else round(spread - prev_spread, 1)
+            items.append(
+                {
+                    "key": _SPREAD_KEY,
+                    "label": "中美 10 年利差",
+                    "group": "spread",
+                    "value": round(spread, 1),
+                    "unit": "bp",
+                    "change_1d": change_1d,
+                    "change_5d": None if week_spread is None else round(spread - week_spread, 1),
+                    "change_unit": "bp",
+                    "tone": _overseas_tone(1, change_1d, 3.0),
+                }
+            )
+        return items
 
     def _sentiment_summary(self, result: Any) -> str:
         """生成情绪温度的事实性摘要。"""

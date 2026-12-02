@@ -426,7 +426,7 @@ const overlayError = ref('')
 /** 因子模板元数据（指标选择与参数表单使用；加载失败时只能添加成交量与专属指标） */
 const factorSpecs = ref<FactorSpec[]>([])
 const specsError = ref('')
-/** K 线图展示项（同步到 URL query 的 ind） */
+/** K 线图展示项（同步到 URL query 的 ind；无 ind 时取成交量 + 因子中心星标因子） */
 const chartItems = ref<IndexChartItem[]>(defaultItems())
 
 /** 展示项的数据与加载状态 */
@@ -540,7 +540,7 @@ function restoreRangeFromQuery() {
   overlaySpan.value = pickOption(q.span, spanOptions, 5)
   overlayTrendWindow.value = pickOption(q.tw, trendWindowOptions, 120)
   overlayLevelWindow.value = pickOption(q.lw, levelWindowOptions, 250)
-  chartItems.value = decodeItems(q.ind, specMap.value) ?? defaultItems()
+  chartItems.value = decodeItems(q.ind, specMap.value) ?? defaultItems(factorSpecs.value)
 }
 
 /** 从 query 取值并限制在下拉选项内，非法值回落缺省 */

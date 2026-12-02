@@ -34,6 +34,7 @@
     <div v-else-if="loadError" class="load-error">{{ loadError }}</div>
     <div v-else-if="specs.length === 0" class="empty">暂无因子数据</div>
     <template v-else>
+    <div v-if="starError" class="load-error">{{ starError }}</div>
     <section
       v-for="group in categoryGroups"
       :key="group.key"
@@ -52,7 +53,20 @@
       >
         <div class="card-top">
           <span class="factor-id" :title="spec.factor_id">{{ spec.factor_id }}</span>
-          <button v-if="!isDemoMode" class="edit-btn" @click="startEdit(spec)">编辑</button>
+          <div v-if="!isDemoMode" class="card-actions">
+            <button
+              type="button"
+              class="star-btn"
+              :class="{ starred: spec.is_starred }"
+              :disabled="starringId === spec.factor_id"
+              :title="spec.is_starred ? '取消星标' : '星标：指数详情 K 线图默认展示'"
+              :aria-pressed="spec.is_starred === true"
+              @click="toggleStar(spec)"
+            >
+              {{ spec.is_starred ? '★' : '☆' }}
+            </button>
+            <button class="edit-btn" @click="startEdit(spec)">编辑</button>
+          </div>
         </div>
         <h3 class="factor-name" :title="spec.name">{{ spec.name }}</h3>
         <div class="chip-row">
@@ -156,6 +170,7 @@
  *
  * 展示正式因子模板和个人经验卡；经验卡页签当前使用只读演示数据。
  * 模板元数据由代码同步到数据库，参数取值范围由 parameter_schema 声明。
+ * 模板卡片可星标，星标因子作为指数详情 K 线图的默认展示项。
  */
 
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -277,6 +292,30 @@ function parameterSummary(spec: FactorSpec): string {
       return `${key} ${range}，默认 ${param.default}`
     })
     .join('；')
+}
+
+/** 正在切换星标的模板 ID（防止重复点击） */
+const starringId = ref('')
+/** 星标切换失败文案 */
+const starError = ref('')
+
+/**
+ * 切换模板星标并用接口返回值更新列表。
+ *
+ * @param spec - 因子模板
+ */
+async function toggleStar(spec: FactorSpec): Promise<void> {
+  starringId.value = spec.factor_id
+  starError.value = ''
+  try {
+    const updated = await updateFactor(spec.factor_id, { is_starred: !spec.is_starred })
+    const idx = specs.value.findIndex(s => s.factor_id === spec.factor_id)
+    if (idx !== -1) specs.value[idx] = updated
+  } catch (e) {
+    starError.value = getErrorMessage(e, '星标切换失败，请稍后重试')
+  } finally {
+    starringId.value = ''
+  }
 }
 
 /** 进入编辑模式 */
@@ -491,6 +530,21 @@ onMounted(async () => {
   transition: all 0.15s;
 }
 .edit-btn:hover { color: var(--accent); border-color: var(--accent); }
+.card-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.star-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+  padding: 0 7px;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.star-btn:hover:not(:disabled) { color: #f59e0b; border-color: #f59e0b; }
+.star-btn.starred { color: #f59e0b; border-color: rgba(245, 158, 11, 0.3); }
+.star-btn:disabled { opacity: 0.5; cursor: wait; }
 
 .factor-name {
   overflow: hidden;

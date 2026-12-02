@@ -297,12 +297,31 @@ export function decodeItems(raw: unknown, specs: Map<string, FactorSpec>): Index
 }
 
 /**
- * 默认布局：只有成交量副图（与改版前外观一致）。
+ * 指数详情页默认布局：成交量副图，再按注册表登记顺序追加因子中心星标的启用因子
+ * （已登记专属预设的走预设，其余为单条折线），均取模板默认参数与默认放置。
  *
+ * @param specs - 因子模板元数据（加载失败时为空，只返回成交量）
  * @returns 展示项列表
  */
-export function defaultItems(): IndexChartItem[] {
-  return [{ uid: nextItemUid(), source: 'volume', factorId: VOLUME_ITEM_ID, placement: 'pane', params: {} }]
+export function defaultItems(specs: FactorSpec[] = []): IndexChartItem[] {
+  const items: IndexChartItem[] = [
+    { uid: nextItemUid(), source: 'volume', factorId: VOLUME_ITEM_ID, placement: 'pane', params: {} },
+  ]
+  const starred = specs
+    .filter(s => s.is_starred && s.is_active)
+    .sort((a, b) => (a.registry_order ?? Number.MAX_SAFE_INTEGER) - (b.registry_order ?? Number.MAX_SAFE_INTEGER)
+      || a.factor_id.localeCompare(b.factor_id))
+  for (const spec of starred) {
+    const source: IndexChartItem['source'] = getIndicatorPreset(spec.factor_id) ? 'preset' : 'factor'
+    items.push({
+      uid: nextItemUid(),
+      source,
+      factorId: spec.factor_id,
+      placement: defaultPlacement(source, spec.factor_id),
+      params: {},
+    })
+  }
+  return items
 }
 
 /**

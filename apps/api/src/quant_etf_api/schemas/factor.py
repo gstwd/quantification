@@ -72,6 +72,7 @@ class FactorSpecResponse(BaseModel):
         description: 计算逻辑说明。
         required_data: 依赖的数据源列表。
         is_active: 模板是否启用。
+        is_starred: 是否星标；指数详情 K 线图默认展示星标因子。
         value_shape: 因子值形态：asset=每资产值，market=市场级值。
         usage: 适用位置数组：timing/score/filter/rank。
         parameter_schema: 可覆盖参数声明，空对象表示零参数模板。
@@ -91,6 +92,7 @@ class FactorSpecResponse(BaseModel):
     description: str
     required_data: list[str]
     is_active: bool
+    is_starred: bool = False
     value_shape: Literal["asset", "market"] = "asset"
     usage: list[str] = Field(default_factory=list)
     parameter_schema: dict[str, FactorParameterSpecResponse] = Field(default_factory=dict)
@@ -110,12 +112,14 @@ class FactorUpdateRequest(BaseModel):
         description: 计算逻辑说明。
         category: 因子类别。
         is_active: 是否启用。
+        is_starred: 是否星标。
     """
 
     name: str | None = None
     description: str | None = None
     category: str | None = None
     is_active: bool | None = None
+    is_starred: bool | None = None
 
 
 class CrossSectionRow(BaseModel):

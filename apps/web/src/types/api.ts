@@ -1058,6 +1058,8 @@ export interface FactorSpec {
   description: string
   required_data: string[]
   is_active: boolean
+  /** 是否星标；指数详情 K 线图默认展示星标因子（演示数据可省略，视为未星标） */
+  is_starred?: boolean
   /** 因子值形态：asset/market */
   value_shape?: 'asset' | 'market'
   /** 适用位置：timing/score/filter/rank */
@@ -1108,6 +1110,7 @@ export interface FactorUpdatePayload {
   description?: string
   category?: string
   is_active?: boolean
+  is_starred?: boolean
 }
 
 /** IC 时间序列单点 */
@@ -2216,6 +2219,19 @@ export interface DailyReportMacroItem {
   affected_sectors: string[]
 }
 
+/** 隔夜外盘与中美利率汇率读数（报告日 A 股开盘前可见的最近海外收盘）。 */
+export interface DailyReportOverseasItem {
+  key: string
+  label: string
+  group: 'overseas_equity' | 'us_rates' | 'fx' | 'cn_rates' | 'spread'
+  value: number
+  unit: string
+  change_1d?: number | null
+  change_5d?: number | null
+  change_unit: '%' | 'bp' | '点'
+  tone: 'risk_on' | 'risk_off' | 'neutral'
+}
+
 /** 下一交易日的验证条件，不构成方向预测。 */
 export interface DailyReportWatchItem {
   key: string
@@ -2329,6 +2345,8 @@ export interface DailyReportContent {
   anomaly_clusters?: DailyReportAnomalyCluster[]
   /** 极端技术指标；存量日报没有该字段或为空。 */
   extreme_indicators?: DailyReportExtremeIndicator[]
+  /** 隔夜外盘与利率汇率；存量日报没有该字段或为空。 */
+  overseas_markets?: DailyReportOverseasItem[]
 }
 
 /** 已发布日报摘要。 */

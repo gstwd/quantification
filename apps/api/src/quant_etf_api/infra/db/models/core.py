@@ -142,6 +142,13 @@ class FactorDefinitionModel(Base):
         server_default="true",
         comment="是否启用，禁用后不参与计算且前端隐藏",
     )
+    is_starred: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=sa.text("FALSE"),
+        nullable=False,
+        comment="是否星标；指数详情 K 线图默认展示星标因子，用户维护，模板同步不改写",
+    )
     required_data: Mapped[dict | None] = mapped_column(
         JSON, nullable=True, comment="依赖的数据源列表，如 ['index_bars']，由代码同步"
     )

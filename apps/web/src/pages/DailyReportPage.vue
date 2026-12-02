@@ -595,6 +595,25 @@
               </div>
             </div>
           </div>
+
+          <div v-if="overseasGroups.length" class="overseas-block">
+            <div class="subsection-heading">
+              <h3>隔夜外盘与利率汇率</h3>
+              <span>海外为报告日 A 股开盘前最近一个美国收盘 · 变化为 1 日 / 5 个交易日</span>
+            </div>
+            <div class="overseas-grid">
+              <div v-for="group in overseasGroups" :key="group.key" class="overseas-group">
+                <small class="overseas-group-title">{{ group.label }}</small>
+                <div v-for="item in group.items" :key="item.key" class="overseas-row">
+                  <span>{{ item.label }}</span>
+                  <strong>{{ formatOverseasValue(item) }}</strong>
+                  <span :class="changeClass(item.change_1d ?? 0)">{{ formatOverseasChange(item.change_1d, item.change_unit) }}</span>
+                  <span :class="['overseas-5d', changeClass(item.change_5d ?? 0)]">{{ formatOverseasChange(item.change_5d, item.change_unit) }}</span>
+                  <em :class="`overseas-${item.tone}`">{{ overseasToneLabel(item.tone) }}</em>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section id="anomaly" class="report-section">
@@ -839,7 +858,7 @@
                 <span>{{ report.macro_items.length }} 项 · 最近发布</span>
               </div>
               <div class="macro-summary">
-                <div v-for="item in report.macro_items" :key="item.key">
+                <div v-for="item in macroHighlights" :key="item.key">
                   <span>{{ item.label }}</span>
                   <strong>{{ item.value }}</strong>
                   <small :class="`macro-${item.tone}`">{{ item.delta }}</small>
@@ -1060,6 +1079,8 @@ import type {
   DailyReportClaimStatus,
   DailyReportDetail,
   DailyReportExtremeIndicator,
+  DailyReportMacroItem,
+  DailyReportOverseasItem,
   DailyReportWatchReview,
   ForecastInvalidation,
   DailyReportImpact,
@@ -1124,6 +1145,46 @@ const sections = [
 const showAllNews = ref(false)
 const showAllAnomalies = ref(false)
 const showMacroDetails = ref(false)
+
+/** 宏观摘要只列重点，其余进明细表；条目不多（旧报告）或不含重点代码时全部列出。 */
+const MACRO_HIGHLIGHT_KEYS = ['pmi', 'ppi_yoy', 'sf_inc', 'm1_yoy', 'us_cpi_yoy', 'us_nfp']
+const macroHighlights = computed<DailyReportMacroItem[]>(() => {
+  const items = report.value?.macro_items ?? []
+  if (items.length <= MACRO_HIGHLIGHT_KEYS.length) return items
+  const picked = items.filter(item => MACRO_HIGHLIGHT_KEYS.includes(item.key))
+  return picked.length ? picked : items
+})
+
+const OVERSEAS_GROUP_LABELS: Record<DailyReportOverseasItem['group'], string> = {
+  overseas_equity: '美股与波动率',
+  us_rates: '美债收益率',
+  fx: '汇率',
+  cn_rates: '国内利率',
+  spread: '中美利差',
+}
+/** 外盘读数按分组排列，空分组不显示。 */
+const overseasGroups = computed(() => {
+  const items = report.value?.overseas_markets ?? []
+  return (Object.keys(OVERSEAS_GROUP_LABELS) as DailyReportOverseasItem['group'][])
+    .map(key => ({ key, label: OVERSEAS_GROUP_LABELS[key], items: items.filter(item => item.group === key) }))
+    .filter(group => group.items.length > 0)
+})
+
+function formatOverseasValue(item: DailyReportOverseasItem): string {
+  const digits = item.key === 'usdcnh' ? 4 : item.unit === 'bp' ? 1 : 2
+  const text = item.value.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return item.unit === '%' || item.unit === 'bp' ? `${text}${item.unit}` : text
+}
+
+function formatOverseasChange(value: number | null | undefined, unit: string): string {
+  if (value === null || value === undefined) return '—'
+  const digits = unit === 'bp' ? 1 : 2
+  return `${value > 0 ? '+' : ''}${value.toFixed(digits)}${unit}`
+}
+
+function overseasToneLabel(tone: DailyReportOverseasItem['tone']): string {
+  return tone === 'risk_on' ? '偏暖' : tone === 'risk_off' ? '偏冷' : '中性'
+}
 
 const visibleNews = computed(() =>
   report.value
@@ -3220,6 +3281,65 @@ onMounted(() => {
 
 .anomaly-clusters {
   margin-top: 26px;
+}
+
+.overseas-block {
+  margin-top: 26px;
+}
+
+.overseas-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 6px 28px;
+  margin-top: 8px;
+}
+
+.overseas-group-title {
+  display: block;
+  padding: 10px 0 4px;
+  color: var(--report-muted);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.overseas-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 64px 64px 30px;
+  gap: 8px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--report-line-soft);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overseas-row > span:first-child {
+  color: var(--report-muted);
+}
+
+.overseas-row > strong,
+.overseas-row > span:not(:first-child) {
+  text-align: right;
+}
+
+.overseas-row .overseas-5d {
+  font-size: 9px;
+  opacity: 0.8;
+}
+
+.overseas-row em {
+  font-style: normal;
+  font-size: 9px;
+  text-align: right;
+  color: var(--report-muted);
+}
+
+.overseas-row em.overseas-risk_on {
+  color: var(--rise);
+}
+
+.overseas-row em.overseas-risk_off {
+  color: var(--fall);
 }
 
 .extreme-indicators {

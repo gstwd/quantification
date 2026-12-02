@@ -441,6 +441,90 @@ class TestMacroItemsAsOf:
         latest = service._macro_items(date(2026, 12, 1))
         assert latest[0]["period"] == "2026-11"
 
+    def test_direction_mapping_and_us_release_lag(self) -> None:
+        """美国 CPI 次月 17 日起可见；上行利空；季度 GDP 不报错；中性指标标 mixed。"""
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.macro_rows.return_value = [
+            {"indicator_code": "us_cpi_yoy", "period": "2026-09", "period_date": date(2026, 9, 1), "value": 3.4, "unit": "%"},
+            {"indicator_code": "us_cpi_yoy", "period": "2026-10", "period_date": date(2026, 10, 1), "value": 3.7, "unit": "%"},
+            {"indicator_code": "gdp_yoy", "period": "2026-06", "period_date": None, "value": 4.7, "unit": "%"},
+            {"indicator_code": "gdp_yoy", "period": "2026-09", "period_date": None, "value": 4.6, "unit": "%"},
+            {"indicator_code": "cpi", "period": "2026-09", "period_date": date(2026, 9, 1), "value": 0.9, "unit": "%"},
+            {"indicator_code": "cpi", "period": "2026-10", "period_date": date(2026, 10, 1), "value": 0.7, "unit": "%"},
+            {"indicator_code": "lpr1y", "period": "2026-10-20", "period_date": None, "value": 3.0, "unit": "%"},
+        ]
+        before = {item["key"]: item for item in service._macro_items(date(2026, 11, 16))}
+        assert before["us_cpi_yoy"]["period"] == "2026-09"
+        after = {item["key"]: item for item in service._macro_items(date(2026, 11, 17))}
+        assert after["us_cpi_yoy"]["impact"] == "bearish"
+        assert after["us_cpi_yoy"]["tone"] == "negative"
+        assert after["gdp_yoy"]["period"] == "2026-09"
+        assert after["gdp_yoy"]["impact"] == "bearish"
+        assert after["cpi"]["impact"] == "mixed"
+        assert "lpr1y" not in after
+
+    def test_delta_uses_display_precision(self) -> None:
+        """变化按展示精度计算，与前后两期展示值一致。"""
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.macro_rows.return_value = [
+            {"indicator_code": "m1_yoy", "period": "2026-08", "period_date": date(2026, 8, 1), "value": 2.44, "unit": "%"},
+            {"indicator_code": "m1_yoy", "period": "2026-09", "period_date": date(2026, 9, 1), "value": 2.56, "unit": "%"},
+        ]
+        item = service._macro_items(date(2026, 11, 1))[0]
+        assert (item["previous_value"], item["value"], item["delta"]) == ("2.4%", "2.6%", "+0.2")
+
+
+class TestOverseasMarkets:
+    """隔夜外盘与利率汇率事实块。"""
+
+    _DAYS = [date(2026, 11, d) for d in (23, 24, 25, 26, 27, 30)]
+
+    def _service(self, by_day: dict[date, dict[str, float]]) -> DailyReportService:
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.market_indicators_range.return_value = {
+            day: {code: {"value": value} for code, value in values.items()}
+            for day, values in by_day.items()
+        }
+        return service
+
+    def test_changes_tone_and_spread(self) -> None:
+        """涨跌幅 / 基点口径、阈值内记 neutral、利差派生。"""
+        report_day = self._DAYS[-1]
+        service = self._service({
+            self._DAYS[0]: {"spx": 7000.0, "us10y": 4.80, "cgb10y": 1.60},
+            self._DAYS[-2]: {"spx": 7200.0, "us10y": 4.90, "cgb10y": 1.58, "dxy": 104.0},
+            report_day: {"spx": 7272.0, "us10y": 4.92, "cgb10y": 1.56, "dxy": 104.1},
+        })
+        items = {i["key"]: i for i in service._overseas_markets(report_day, self._DAYS)}
+        assert items["spx"]["change_1d"] == 1.0
+        assert items["spx"]["change_5d"] == pytest.approx(3.89)
+        assert items["spx"]["tone"] == "risk_on"
+        assert items["us10y"]["change_unit"] == "bp"
+        assert items["us10y"]["change_1d"] == 2.0
+        assert items["us10y"]["tone"] == "neutral"
+        assert items["dxy"]["tone"] == "neutral"
+        assert items["dxy"]["change_5d"] is None
+        spread = items["cn_us_spread10y"]
+        assert spread["value"] == -336.0
+        assert spread["change_1d"] == -4.0
+        assert spread["tone"] == "risk_off"
+        assert "vix" not in items
+
+    def test_empty_when_no_data(self) -> None:
+        """报告日没有任何外盘数据时返回空列表。"""
+        service = self._service({})
+        assert service._overseas_markets(self._DAYS[-1], self._DAYS) == []
+
+    def test_old_content_without_block_validates(self) -> None:
+        """旧报告没有 overseas_markets 仍可通过校验，默认空列表。"""
+        payload = _content_payload()
+        payload.pop("overseas_markets", None)
+        assert DailyReportContent.model_validate(payload).overseas_markets == []
+
+
 class TestAnomalyRadarV2:
     """异动门槛与行业 / 主题聚集。"""
 

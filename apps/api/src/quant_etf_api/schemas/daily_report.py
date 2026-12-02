@@ -287,6 +287,20 @@ class DailyReportInsightPoint(_StrictModel):
     evidence_ids: list[str] = Field(min_length=1)
 
 
+class DailyReportOverseasItem(_StrictModel):
+    """隔夜外盘与中美利率汇率读数（报告日 A 股开盘前可见的最近海外收盘）。"""
+
+    key: str
+    label: str
+    group: Literal["overseas_equity", "us_rates", "fx", "cn_rates", "spread"]
+    value: float
+    unit: str
+    change_1d: float | None = None
+    change_5d: float | None = None
+    change_unit: Literal["%", "bp", "点"]
+    tone: Literal["risk_on", "risk_off", "neutral"]
+
+
 class DailyReportFacts(_StrictModel):
     """由数据库确定性生成、skill 不允许改写的报告事实。"""
 
@@ -309,6 +323,7 @@ class DailyReportFacts(_StrictModel):
     watch_review: list[DailyReportWatchReview] = Field(default_factory=list)
     anomaly_clusters: list[DailyReportAnomalyCluster] = Field(default_factory=list)
     extreme_indicators: list[DailyReportExtremeIndicator] = Field(default_factory=list)
+    overseas_markets: list[DailyReportOverseasItem] = Field(default_factory=list)
 
 
 class DailyReportContent(DailyReportFacts):
