@@ -43,7 +43,7 @@ description: >
    改归研究线、修改基线或启用策略、组合策略，以及 `research campaign start|run|begin-step|finalize-step|next|stop`。
    新建策略必须 `strategy create ... --draft --lineage <strategy_id>`。完整规则见 `AGENTS.md`「研究战役」。
    被拒绝时不要绕路，把原因写进本步摘要。
-   诊断命令（`research factor-ic|buckets|signal-lab`）整个战役共用 `limits.max_diagnostics` 次配额
+   诊断命令（`research factor-ic|buckets`）整个战役共用 `limits.max_diagnostics` 次配额
    （`limits.diagnostics_used` 为已用），用完即拒绝：先想清楚要验证什么再诊断，不要拿诊断批量筛方向。
 4. 研究期 2016-01-01 ~ 2025-12-31、执行模型 `t_plus_1_close`（CLI 缺省即是），不碰 2026 年起的验证期数据（规则见 `AGENTS.md`）。
 5. 并行回测进程数用环境变量 `QUANT_ETF_CLI_WORKERS`（命令里写 `--workers 0` 即自动读取；

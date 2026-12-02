@@ -94,7 +94,6 @@ DIAGNOSTIC_COMMANDS: frozenset[tuple[str, str]] = frozenset(
     {
         ("research", "factor-ic"),
         ("research", "buckets"),
-        ("research", "signal-lab"),
     }
 )
 # 战役诊断次数缺省上限

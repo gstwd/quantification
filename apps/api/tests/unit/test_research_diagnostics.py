@@ -227,14 +227,6 @@ class TestResearchWindow:
         with pytest.raises(ValueError, match=keyword):
             _service().research_window(start, end)
 
-    def test_signal_lab_rejected_before_compute(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """越界请求在调用研究台计算之前就被拒绝。"""
-        called = MagicMock()
-        monkeypatch.setattr(svc_module, "SignalLabService", called)
-        with pytest.raises(ValueError, match="研究期末端"):
-            _service().signal_lab_timing("000300", "llt", None, date(2026, 2, 1), {})
-        called.assert_not_called()
-
 
 class TestFactorIcClipping:
     """因子 IC 观测截止日收缩，前瞻窗口不越过研究期末端。"""
@@ -352,7 +344,7 @@ class TestResolveFactor:
 
 
 class TestResearchDiagnosticCli:
-    """research signal-lab / factor-ic / buckets 的参数解析与边界拒绝。"""
+    """research factor-ic / buckets 的参数解析与边界拒绝。"""
 
     def test_parse_buckets(self) -> None:
         """buckets 解析切点、持有期、口径与分段参数。"""
@@ -397,7 +389,6 @@ class TestResearchDiagnosticCli:
                 "2021-01-01",
             ],
             ["research", "buckets", "--factor", "x", "--quantiles", "3", "--basis", "vwap"],
-            ["research", "signal-lab", "timing", "--signal", "llt"],  # 缺 --index
         ],
     )
     def test_parse_rejects_invalid(self, argv: list[str]) -> None:
@@ -405,18 +396,9 @@ class TestResearchDiagnosticCli:
         with pytest.raises(SystemExit):
             cli._build_parser().parse_args(argv)
 
-    def test_parse_signal_lab_and_factor_ic(self) -> None:
-        """signal-lab 嵌套子命令与 factor-ic 默认值。"""
-        parser = cli._build_parser()
-        args = parser.parse_args(
-            ["research", "signal-lab", "cross-section", "--factor", "second_order_momentum"]
-        )
-        assert (args.subcommand, args.lab_command, args.horizon) == (
-            "signal-lab",
-            "cross-section",
-            5,
-        )
-        args = parser.parse_args(["research", "factor-ic", "--factor", "ma_deviation"])
+    def test_parse_factor_ic_defaults(self) -> None:
+        """factor-ic 默认值。"""
+        args = cli._build_parser().parse_args(["research", "factor-ic", "--factor", "ma_deviation"])
         assert args.forward_days == 1 and args.min_n is None and args.start is None
 
     @pytest.mark.parametrize(
@@ -435,17 +417,6 @@ class TestResearchDiagnosticCli:
                 "2026-03-01",
             ],
             ["research", "factor-ic", "--factor", "ma_deviation", "--end", "2026-01-02"],
-            [
-                "research",
-                "signal-lab",
-                "timing",
-                "--index",
-                "000852",
-                "--signal",
-                "llt",
-                "--end",
-                "2026-01-02",
-            ],
         ],
     )
     def test_rejects_validation_period(
@@ -506,41 +477,6 @@ class TestResearchDiagnosticCli:
         )
         assert fake.factor_ic.call_args.kwargs == {"forward_days": 5}
 
-    def test_signal_lab_timing_summary_drops_series(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """signal-lab timing --summary 去掉逐日序列，定义只保留关键字段。"""
-        fake = MagicMock()
-        fake.signal_lab_timing.return_value = {
-            "signal": {"key": "llt", "label": "LLT", "principle": "长文本", "params": []},
-            "dates": ["2020-01-02"],
-            "close": [1.0],
-            "value": [0.1],
-            "on": [1.0],
-            "components": [{"key": "llt", "values": [1.0]}],
-            "metrics": {"ic_fwd20": 0.1},
-        }
-        monkeypatch.setattr(cli, "SessionLocal", lambda: MagicMock())
-        monkeypatch.setattr(cli, "ResearchDiagnosticsService", lambda db: fake)
-        args = cli._build_parser().parse_args(
-            [
-                "research",
-                "signal-lab",
-                "timing",
-                "--index",
-                "000300",
-                "--signal",
-                "llt",
-                "--summary",
-            ]
-        )
-        cli._run_research(args)
-        out = json.loads(capsys.readouterr().out)
-        assert "dates" not in out and "close" not in out
-        assert out["components"] == ["llt"]
-        assert "principle" not in out["signal"]
-        assert out["metrics"]["ic_fwd20"] == 0.1
-
     def test_bad_params_json(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -548,17 +484,7 @@ class TestResearchDiagnosticCli:
         monkeypatch.setattr(cli, "SessionLocal", lambda: MagicMock())
         monkeypatch.setattr(cli, "ResearchDiagnosticsService", lambda db: MagicMock())
         args = cli._build_parser().parse_args(
-            [
-                "research",
-                "signal-lab",
-                "timing",
-                "--index",
-                "000300",
-                "--signal",
-                "llt",
-                "--params",
-                "[1]",
-            ]
+            ["research", "factor-ic", "--factor", "ma_deviation", "--params", "[1]"]
         )
         with pytest.raises(SystemExit):
             cli._run_research(args)

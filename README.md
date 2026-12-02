@@ -55,7 +55,7 @@ T+1 收盘模式先成交昨日指令，再以今日成交后的持仓合成下�
 | 个人预测 | 日报页“个人预测”Tab；只读 API `/api/market-forecasts`；生成入口为 Codex skill `personal-market-forecast` |
 | 经验卡 | 因子中心“经验卡”Tab；只读 API `/api/experience-cards`；生成入口为 Codex skill `market-experience-card` |
 | 数据维护 | `/data-management`、`/indexes`、`/industries`、`/stocks`、`/macro` |
-| 策略与因子 | `/strategies`、`/factors`、`/lifecycle`、`/tools/rrg-lab`、`/tools/signal-lab` |
+| 策略与因子 | `/strategies`、`/factors`、`/lifecycle` |
 | 回测与研究 | 页面 `/backtests`、`/research`（研究看板：台账、战役、候选）；API `/api/robustness`、`/api/research/*`、`/api/queue`；CLI 提供批量研究和优化命令 |
 | 运营辅助 | `/runs` |
 

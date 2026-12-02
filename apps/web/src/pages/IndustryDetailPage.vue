@@ -7,7 +7,6 @@
           <RouterLink to="/industries" class="back-link">← 返回申万行业列表</RouterLink>
           <h1 class="page-title">{{ summary?.name_cn ?? industryCode }}</h1>
           <span class="code-badge">{{ industryCode }}</span>
-          <RouterLink to="/tools/rrg-lab" class="research-link">RRG 研究 →</RouterLink>
         </div>
         <div class="stat-row">
           <div class="stat-item">
@@ -137,7 +136,7 @@
  * 申万一级行业详情页。
  *
  * 展示行业基本信息、数据质量快照（含 OHLC/change_pct 字段完整性）与
- * K 线图；单行业维护统一由数据管理页承接，并链向 RRG 调试页。
+ * K 线图；单行业维护统一由数据管理页承接。
  */
 
 import { onMounted, ref, watch } from 'vue'
@@ -449,12 +448,6 @@ onMounted(async () => {
   padding: 3px 10px;
   border-radius: 20px;
   font-family: var(--font-mono);
-}
-.research-link {
-  margin-left: auto;
-  font-size: 13px;
-  color: var(--accent);
-  text-decoration: none;
 }
 .stat-row {
   display: flex;

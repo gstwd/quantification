@@ -24,7 +24,6 @@ from quant_etf_api.api.routers import (
     research,
     robustness,
     runs,
-    signal_lab,
     strategies,
     system,
 )
@@ -113,7 +112,6 @@ app.include_router(market_data.router, prefix=settings.api_prefix)
 app.include_router(strategies.router, prefix=settings.api_prefix)
 
 app.include_router(factors.router, prefix=settings.api_prefix)
-app.include_router(signal_lab.router, prefix=settings.api_prefix)
 app.include_router(runs.router, prefix=settings.api_prefix)
 app.include_router(queue_router.router, prefix=settings.api_prefix)
 app.include_router(backtests.router, prefix=settings.api_prefix)

@@ -1,8 +1,8 @@
 """行业轮动分析服务：单日决策与逐期选择分析（研究预览）。
 
-行业轮动已退化为研究工作台与数据输入：策略资产统一为指数，不再存在
-行业域回测。本服务只保留研究页需要的轮动选择预览（analyze_selections）
-与单日决策，供 /industry/rotation 与 RRG 研究页消费。
+行业轮动只作为研究预览与数据输入：策略资产统一为指数，不再存在
+行业域回测。本服务只保留轮动选择预览（analyze_selections）与单日决策，
+供 /industry/rotation 消费。
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ class IndustryRotationService:
         industry_codes: list[str] | None = None,
         monthly: bool = True,
     ) -> dict[str, Any]:
-        """只输出轮动选择序列（不做收益模拟，供调试页/API 使用）。"""
+        """只输出轮动选择序列（不做收益模拟，供 API 使用）。"""
         panels, decision_dates, _targets, selections = self._prepare(
             start=start,
             end=end,

@@ -1,4 +1,4 @@
-"""QuantsPlaybook 第一批晋升因子：计算器、模板登记、择时变换与 usage 校验测试。"""
+"""量价类因子：计算器、模板登记、择时变换与 usage 校验测试。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_etf_api.domain.research import signal_lab
+from quant_etf_api.domain.technical import volume_price
 from quant_etf_api.engine.transforms import list_transform_names, resonance_score
 from quant_etf_api.factors.base import FactorContext
 from quant_etf_api.factors.builtins.volume_price import (
@@ -64,12 +64,12 @@ def _frame(days: list[date], close: np.ndarray, volume: np.ndarray) -> pd.DataFr
 
 
 def test_amount_volatility_matches_domain() -> None:
-    """成交额波动与研究台领域函数逐日一致，预热期为空且带原因。"""
+    """成交额波动与领域函数逐日一致，预热期为空且带原因。"""
     days, close, volume = _series(80)
     result = AmountVolatilityComputer(period=20).compute_batch(
         CODE, days, _ctx(days, close, volume)
     )
-    expected = signal_lab.factor_amount_volatility(_frame(days, close, volume), {"d": 20})
+    expected = volume_price.amount_volatility(_frame(days, close, volume), 20)
     assert result[days[10]].numeric is None
     assert "不足" in result[days[10]].payload["reason"]
     for d in days[19:]:
@@ -81,7 +81,7 @@ def test_price_volume_corr_matches_domain_and_sign() -> None:
     """量价相关与领域函数一致；放量上涨（正相关）时取值为负。"""
     days, close, volume = _series(60)
     result = PriceVolumeCorrComputer(period=20).compute_batch(CODE, days, _ctx(days, close, volume))
-    expected = signal_lab.factor_price_volume_corr(_frame(days, close, volume), {"d": 20})
+    expected = volume_price.price_volume_corr(_frame(days, close, volume), 20)
     for d in days[19:]:
         assert result[d].numeric == pytest.approx(expected.loc[pd.Timestamp(d)], abs=1e-6)
     trend = np.linspace(100, 130, 40)
@@ -114,11 +114,11 @@ def test_missing_trade_date_reports_reason() -> None:
 
 
 def test_pv_resonance_ratio_matches_domain() -> None:
-    """价量共振比 = 指标 / 阈值，与研究台一致；payload 给出市场划分与分量。"""
+    """价量共振比 = 指标 / 阈值，与领域函数一致；payload 给出市场划分与分量。"""
     days, close, volume = _series(320, seed=3)
-    params = signal_lab.resolve_params(signal_lab.TIMING_SIGNALS["pv_resonance"], None)
+    params = volume_price.resolve_pv_resonance_params(None)
     result = PvResonanceComputer().compute_batch(CODE, days, _ctx(days, close, volume))
-    out = signal_lab.signal_pv_resonance(_frame(days, close, volume), params)
+    out = volume_price.pv_resonance(_frame(days, close, volume), params)
     valid = [d for d in days if result[d].numeric is not None]
     assert len(valid) > 150
     for d in valid[-50:]:
@@ -154,28 +154,16 @@ def test_templates_registered_with_expected_usage() -> None:
     assert pv.resolve_params({})["bull_threshold"] == pytest.approx(1.125)
 
 
-def test_template_params_match_research_lab() -> None:
-    """模板参数默认值与范围和研究台声明一致，保证两处口径不漂移。"""
-    registry = build_default_registry()
-    pairs = {
-        "amount_volatility": (signal_lab.CROSS_SECTION_FACTORS["amount_volatility"][0], "d"),
-        "price_volume_corr": (signal_lab.CROSS_SECTION_FACTORS["price_volume_corr"][0], "d"),
-    }
-    for template_id, (definition, lab_name) in pairs.items():
-        spec = registry.get(template_id).parameter_schema["period"]
-        lab_spec = next(p for p in definition.params if p.name == lab_name)
+def test_pv_resonance_template_params_match_domain() -> None:
+    """价量共振模板参数默认值与范围和领域参数声明一致，保证两处口径不漂移。"""
+    pv_schema = build_default_registry().get("pv_resonance").parameter_schema
+    assert set(pv_schema) == {p.name for p in volume_price.PV_RESONANCE_PARAMS}
+    for param in volume_price.PV_RESONANCE_PARAMS:
+        spec = pv_schema[param.name]
         assert (spec.default, spec.minimum, spec.maximum) == (
-            lab_spec.default,
-            lab_spec.minimum,
-            lab_spec.maximum,
-        )
-    pv_schema = registry.get("pv_resonance").parameter_schema
-    for lab_spec in signal_lab.TIMING_SIGNALS["pv_resonance"].params:
-        spec = pv_schema[lab_spec.name]
-        assert (spec.default, spec.minimum, spec.maximum) == (
-            lab_spec.default,
-            lab_spec.minimum,
-            lab_spec.maximum,
+            param.default,
+            param.minimum,
+            param.maximum,
         )
 
 

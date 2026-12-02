@@ -163,10 +163,6 @@ optimization / robustness 的台账行只是关联，不重复计数。研究诊
 
 | 命令 | 说明 |
 | --- | --- |
-| `research signal-lab catalog` | 研究台目录：研报择时信号（llt / amplitude_scissors / pv_resonance / existing_composite）、市场级信号（gsisi）、截面因子、可选的策略择时口径与指数 |
-| `research signal-lab timing --index <code> --signal <key> [--strategy <id>] [--params JSON] [--start] [--end] [--summary]` | 单指数择时信号评估：IC fwd20 / past20（past20 高说明信号滞后）、翻转频率、持有占比、持仓 vs 基准收益、分年、regime 占比；`existing_composite --strategy <id>` 读取该策略 timing 块走**引擎**逐日计算（与回测同一实现，不接受 `--params`），持仓收益在 `--index` 上评估 |
-| `research signal-lab market [--signal gsisi] [--proxy 000300] [--params JSON] [...]` | 市场级信号（GSISI）在代理指数上的评估，指标同上 |
-| `research signal-lab cross-section --factor <key> [--horizon 5] [--index-codes a,b] [--params JSON] [...]` | 研报截面因子的周频 Rank IC、ICIR、分年 IC、三分组收益、与现有评分因子的相关性 |
 | `research factor-ic (--factor <模板ID> [--params JSON] \| --strategy <id> --ref <别名>) [--aliases JSON] [--forward-days 1] [--min-n 20] [--start] [--end] [--summary]` | 因子模板截面 Rank IC（与因子中心 `GET /factors/{id}/ic` 同一实现）：`summary`（ic_mean / ic_ir / t_stat 已按重叠折算 / effective_n / 横截面规模）、`yearly` 分年 IC、`series`（`--summary` 时省略）；收益窗口为 T+1 收盘入场、持有 forward_days 日（`summary.entry_lag_days`），观测截止日自动收缩到 `observation_end`，保证窗口不越过研究期末端 |
 | `research buckets (--factor <模板ID> [--params JSON] \| --strategy <id> --ref <别名>) [--index <code>] [--return-index <code>] (--edges a,b,c \| --quantiles K) [--horizons 1,5,20] [--basis t_plus_1_open\|t_plus_1_close\|close_to_close] [--split-halves \| --split-date YYYY-MM-DD] [...]` | 按因子值分桶的未来 N 日收益：每桶 `n` / `share` / `mean_pct` / `excess_pct`（相对全样本均值）/ `hit_rate` / `t_stat`（按 `n // N` 折算重叠）/ `t_stat_raw` / `low_sample`（<30），每个持有期给 `spread_pct`（最高桶 − 最低桶）与 `monotonicity`（桶序 vs 桶均值的 Spearman）；分段时追加 `segments` 与 `consistency`（两段桶均值秩相关、超额同号占比、价差是否同号） |
 
@@ -183,7 +179,7 @@ optimization / robustness 的台账行只是关联，不重复计数。研究诊
   （切点重合会合并），分段一致性沿用同一组边界。`distribution` 给出 p05~p95 帮助选切点。
 - 收益口径：`t_plus_1_close` = close[T+1]→close[T+1+N]（缺省，与研究缺省执行模型一致）；
   `t_plus_1_open` = open[T+1]→open[T+1+N]；`close_to_close` = close[T]→close[T+N]
-  （与因子 IC / 研究台同口径）。单位为 %，不计成本。
+  （与因子 IC 同口径）。单位为 %，不计成本。
 - 诊断只用来提出假设；**不要按分桶结果反复微调切点再直接写进候选**，阈值稳健性仍以
   `research batch` 与 `robustness scan` 为准。诊断次数不进入 `n_trials` 台账；按诊断结果
   反复挑切点时，把挑选过的切点组数用 `research trial add` 补记。

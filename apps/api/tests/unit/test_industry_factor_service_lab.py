@@ -1,4 +1,4 @@
-"""行业因子服务调试元信息路径测试（不依赖真库）。"""
+"""行业因子服务面板构建测试（不依赖真库）。"""
 
 from __future__ import annotations
 
@@ -137,8 +137,8 @@ def test_build_panels_slices_empty_panels_with_timestamp() -> None:
 
 
 
-def test_diffusion_panel_built_per_industry_with_stats() -> None:
-    """单行业分批构建返回扩散宽表、逐日统计与覆盖项。"""
+def test_diffusion_panel_built_per_industry() -> None:
+    """单行业分批构建返回扩散宽表。"""
     trading_dates = [
         date(2024, 1, 2),
         date(2024, 1, 3),
@@ -160,14 +160,13 @@ def test_diffusion_panel_built_per_industry_with_stats() -> None:
         _event("000002", "801010", date(2014, 2, 21)),
     ]
     service = _build_service(rows, events)
-    frame, extra = service._build_diffusion_panel_with_stats(
+    frame = service._build_diffusion_panel(
         start=trading_dates[0],
         end=trading_dates[-1],
         codes=["801010"],
         lookback=1,
         smooth_window=1,
         market_dates=trading_dates,
-        collect_daily=True,
     )
     assert list(frame.columns) == ["801010"]
     # 首日无 t-1 收盘 → NaN；其后 0.5 / 1.0 / 1.0
@@ -176,30 +175,18 @@ def test_diffusion_panel_built_per_industry_with_stats() -> None:
     assert frame["801010"].iloc[2] == 1.0
     assert frame["801010"].iloc[3] == 1.0
 
-    daily = extra["daily"]
-    assert daily["member"] is not None and daily["valid"] is not None
-    assert daily["member"]["801010"].iloc[0] == 2
-    assert daily["valid"]["801010"].iloc[0] == 0
-    item = extra["items"][0]
-    assert item["member_count"] == 2
-    assert item["no_sample_days"] == 1
-    assert item["valid_count"] == 3
-    assert item["valid_from"] == trading_dates[1]
-    assert item["valid_until"] == trading_dates[-1]
-
 
 def test_diffusion_panel_reports_missing_membership_issue() -> None:
-    """所选行业均无成分事件时给出明确报错（对应 API 422 提示）。"""
+    """所选行业均无成分事件时给出明确报错。"""
     trading_dates = [date(2024, 1, 2), date(2024, 1, 3)]
     events = [_event("000001", "801010", date(2014, 2, 21))]
     service = _build_service([], events)
     with pytest.raises(ValueError, match="均无成分事件"):
-        service._build_diffusion_panel_with_stats(
+        service._build_diffusion_panel(
             start=trading_dates[0],
             end=trading_dates[-1],
             codes=["801780"],
             lookback=1,
             smooth_window=1,
             market_dates=trading_dates,
-            collect_daily=True,
         )

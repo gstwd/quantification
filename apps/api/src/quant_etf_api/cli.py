@@ -756,7 +756,6 @@ def _build_research_group(subparsers: argparse._SubParsersAction) -> None:
     _add_over_budget_flag(p)
     _add_json_flag(p)
 
-    _build_signal_lab_parsers(sub)
     _build_ledger_parsers(sub)
     _build_campaign_parsers(sub)
     _build_factor_diagnostic_parsers(sub)
@@ -798,53 +797,6 @@ def _add_factor_target(parser: argparse.ArgumentParser) -> None:
         "'{\"dev60\": {\"template_id\": \"ma_deviation\", \"params\": {\"period\": 60}}}'；"
         "与 --strategy 的 factor_aliases 叠加",
     )
-
-
-def _build_signal_lab_parsers(sub: argparse._SubParsersAction) -> None:
-    """注册 research signal-lab 子命令组（研究台诊断，只读，复用 SignalLabService）。"""
-    group = sub.add_parser(
-        "signal-lab", help="研究台诊断：研报择时信号 / 市场级信号 / 截面因子（只读，不落库）"
-    )
-    lab_sub = group.add_subparsers(dest="lab_command", required=True)
-
-    p = lab_sub.add_parser("catalog", help="研究台目录：可用信号 / 截面因子 / 策略择时 / 指数")
-    _add_json_flag(p)
-
-    p = lab_sub.add_parser(
-        "timing",
-        help="单指数择时信号评估（IC fwd20/past20、翻转频率、持仓收益、分年）；"
-        "existing_composite + --strategy 时按该策略 timing 块走引擎口径",
-    )
-    p.add_argument("--index", dest="index_code", required=True, help="评估指数代码")
-    p.add_argument("--signal", required=True, help="择时信号键（见 catalog.timing_signals）")
-    p.add_argument(
-        "--strategy",
-        dest="strategy_id",
-        help="按该策略 timing 块计算（仅 existing_composite，不接受 --params）",
-    )
-    p.add_argument("--params", help="信号参数 JSON 对象")
-    _add_research_window(p)
-    _add_summary_flag(p)
-    _add_json_flag(p)
-
-    p = lab_sub.add_parser("market", help="市场级信号（GSISI）在代理指数上的评估")
-    p.add_argument("--signal", default="gsisi", help="市场级信号键（默认 gsisi）")
-    p.add_argument("--proxy", dest="proxy_code", default="000300", help="代理指数（默认 000300）")
-    p.add_argument("--params", help="信号参数 JSON 对象")
-    _add_research_window(p)
-    _add_summary_flag(p)
-    _add_json_flag(p)
-
-    p = lab_sub.add_parser(
-        "cross-section", help="研报截面因子的周频 Rank IC、三分组收益与现有评分因子相关性"
-    )
-    p.add_argument("--factor", dest="factor_key", required=True, help="截面因子键（见 catalog）")
-    p.add_argument("--horizon", type=int, default=5, help="未来收益窗口（交易日，1~60，默认 5）")
-    p.add_argument("--index-codes", dest="index_codes", help="逗号分隔指数代码，默认全部活跃指数")
-    p.add_argument("--params", help="因子参数 JSON 对象")
-    _add_research_window(p)
-    _add_summary_flag(p)
-    _add_json_flag(p)
 
 
 def _build_factor_diagnostic_parsers(sub: argparse._SubParsersAction) -> None:
@@ -1080,7 +1032,7 @@ def _build_campaign_parsers(sub: argparse._SubParsersAction) -> None:
         "--max-diagnostics",
         type=int,
         default=DEFAULT_MAX_DIAGNOSTICS,
-        help=f"诊断命令（factor-ic/buckets/signal-lab）次数上限（默认 {DEFAULT_MAX_DIAGNOSTICS}）",
+        help=f"诊断命令（factor-ic/buckets）次数上限（默认 {DEFAULT_MAX_DIAGNOSTICS}）",
     )
     p.add_argument("--max-step-usd", type=float, help="单步 agent 花费上限（美元）")
     p.add_argument("--model", help="agent 模型（缺省用 Claude Code 默认模型）")
@@ -2084,37 +2036,6 @@ def _parse_number_list(raw: str, flag: str, cast: type[float] | type[int] = floa
     return values
 
 
-# 研究台 --summary 去掉的逐日序列字段
-_TIMING_SERIES_KEYS = ("dates", "close", "value", "on", "regime", "strategy_nav", "benchmark_nav")
-_CROSS_SECTION_SERIES_KEYS = ("dates", "ic", "cum_ic", "n_assets")
-
-
-def _summarize_signal_lab(data: dict[str, Any], kind: str) -> dict[str, Any]:
-    """研究台结果的精简视图：去掉逐日序列与长文本定义，保留指标、分年、覆盖与提示。
-
-    Args:
-        data: 研究台响应（JSON dict）。
-        kind: ``timing``（含 market）或 ``cross_section``。
-
-    Returns:
-        精简后的新字典（不修改入参）。
-    """
-    drop = _TIMING_SERIES_KEYS if kind == "timing" else _CROSS_SECTION_SERIES_KEYS
-    out = {k: v for k, v in data.items() if k not in drop}
-    for key in ("signal", "factor"):
-        if isinstance(out.get(key), dict):
-            definition = out[key]
-            out[key] = {k: definition.get(k) for k in ("key", "label", "source", "formula")}
-    if kind == "timing":
-        out["components"] = [c.get("key") for c in data.get("components", [])]
-    else:
-        # 截面覆盖只保留被剔除的指数，最新截面只保留前后各 3 名
-        out["coverage"] = [c for c in data.get("coverage", []) if not c.get("used", True)]
-        latest = data.get("latest", [])
-        out["latest"] = latest[:3] + latest[-3:] if len(latest) > 6 else latest
-    return out
-
-
 def _summarize_buckets(data: dict[str, Any]) -> dict[str, Any]:
     """分桶诊断的精简视图：每桶只保留核心字段，两段只保留均值 / t 值 / 样本数。"""
     keep = ("label", "n", "share", "mean_pct", "excess_pct", "hit_rate", "t_stat", "low_sample")
@@ -2146,42 +2067,6 @@ def _summarize_buckets(data: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in data.items() if k not in ("tables", "notes")}
     out["tables"] = tables
     return out
-
-
-def _run_signal_lab(svc: Any, args: argparse.Namespace) -> None:
-    """执行 research signal-lab 子命令（研究台诊断，只读）。
-
-    Args:
-        svc: ResearchDiagnosticsService 实例。
-        args: argparse 解析结果。
-    """
-    as_json = not args.no_json
-    command = args.lab_command
-    if command == "catalog":
-        _emit(svc.signal_lab_catalog(), as_json)
-        return
-    params = _parse_json_object(args.params)
-    if command == "timing":
-        data = svc.signal_lab_timing(
-            args.index_code, args.signal, args.start, args.end, params, args.strategy_id
-        )
-        kind = "timing"
-    elif command == "market":
-        data = svc.signal_lab_market(args.signal, args.proxy_code, args.start, args.end, params)
-        kind = "timing"
-    elif command == "cross-section":
-        data = svc.signal_lab_cross_section(
-            args.factor_key,
-            args.start,
-            args.end,
-            args.horizon,
-            _split_codes(args.index_codes),
-            params,
-        )
-        kind = "cross_section"
-    else:
-        raise ValueError(f"未知的 research signal-lab 子命令: {command}")
-    _emit(_summarize_signal_lab(data, kind) if args.summary else data, as_json)
 
 
 def _run_factor_diagnostic(
@@ -2340,12 +2225,8 @@ def _run_research(args: argparse.Namespace) -> None:
     """执行 research 命令组（研究批量评估 D-1 + 只读研究诊断）。"""
     db = SessionLocal()
     try:
-        if args.subcommand in ("signal-lab", "factor-ic", "buckets"):
-            svc = ResearchDiagnosticsService(db)
-            if args.subcommand == "signal-lab":
-                _run_signal_lab(svc, args)
-            else:
-                _run_factor_diagnostic(svc, args, ResearchLedgerService(db))
+        if args.subcommand in ("factor-ic", "buckets"):
+            _run_factor_diagnostic(ResearchDiagnosticsService(db), args, ResearchLedgerService(db))
             return
         if args.subcommand in ("hypothesis", "trial", "ledger"):
             _run_ledger(ResearchLedgerService(db), args)

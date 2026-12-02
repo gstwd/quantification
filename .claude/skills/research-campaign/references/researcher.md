@@ -17,13 +17,12 @@
 ## 2. 先诊断，再登记
 
 诊断命令只读、不计入 N，用来形成假设；但整个战役共用 `limits.max_diagnostics` 次配额
-（每条 `factor-ic` / `buckets` / `signal-lab` 计一次，失败也算），本轮通常 2~4 次足够：
+（每条 `factor-ic` / `buckets` 计一次，失败也算），本轮通常 2~4 次足够：
 
 ```bash
 python -m quant_etf_api.cli strategy show <strategy_id>
 python -m quant_etf_api.cli research buckets --strategy <strategy_id> --ref <因子别名> --quantiles 5 --horizons 1,5,20 --split-halves --summary
 python -m quant_etf_api.cli research factor-ic --factor <模板ID> --forward-days 5 --summary
-python -m quant_etf_api.cli research signal-lab timing --index <指数> --signal existing_composite --strategy <strategy_id> --summary
 ```
 
 想用派生因子（`expr` 模板，如 `dev250 - dev60`）时，先对表达式本身做诊断，否则后面的

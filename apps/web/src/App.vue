@@ -37,14 +37,6 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/><circle cx="20" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
           因子中心
         </RouterLink>
-        <RouterLink to="/tools/rrg-lab" class="nav-item nav-item-sub">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="12" x2="16" y2="8"/><line x1="12" y1="12" x2="12" y2="7"/><line x1="12" y1="12" x2="15.5" y2="14.5"/></svg>
-          RRG / 扩散研究
-        </RouterLink>
-        <RouterLink to="/tools/signal-lab" class="nav-item nav-item-sub">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="4" y2="12"/><line x1="10" y1="20" x2="10" y2="6"/><line x1="16" y1="20" x2="16" y2="14"/><polyline points="3 9 9 4 15 10 21 5"/></svg>
-          量价 / 择时研究
-        </RouterLink>
         <RouterLink to="/runs" class="nav-item">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           运行记录
@@ -169,11 +161,6 @@ nav {
   border-left-color: var(--accent);
 }
 
-.nav-item-sub {
-  padding-left: 28px;
-  font-size: 13px;
-}
-
 .content {
   min-width: 0;
   padding: 28px 32px;
@@ -225,11 +212,6 @@ nav {
     padding: 7px 10px;
     border-bottom: 2px solid transparent;
     border-left: 0;
-    font-size: 12px;
-  }
-
-  .report-mobile-shell .nav-item-sub {
-    padding-left: 10px;
     font-size: 12px;
   }
 

@@ -3,8 +3,8 @@
 - 成交额波动（标准化）、量价相关：华西《行业有效量价因子与行业轮动》；
 - 价量共振：华创《成交量的奥秘：另类价量共振指标》。
 
-计算口径直接复用 ``domain.research.signal_lab`` 的纯函数，与因子中心研究台、
-离线沙箱保持一致；量额 ≤ 0 视为缺失，数据不足时 numeric 为 None 并给出中文原因。
+计算口径在 ``domain.technical.volume_price`` 纯函数中；量额 ≤ 0 视为缺失，
+数据不足时 numeric 为 None 并给出中文原因。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from quant_etf_api.domain.research import signal_lab
+from quant_etf_api.domain.technical import volume_price
 from quant_etf_api.factors.base import (
     FactorContext,
     FactorSpec,
@@ -157,7 +157,7 @@ class AmountVolatilityComputer:
             key=交易日, value=FactorValue 的字典。
         """
         frame = _positive_frame(index_code, ctx, ("turnover",))
-        values = signal_lab.factor_amount_volatility(frame, {"d": self._period})
+        values = volume_price.amount_volatility(frame, self._period)
         return _map_series(values, dates, self.spec.factor_id, {"period": self._period})
 
 
@@ -220,7 +220,7 @@ class PriceVolumeCorrComputer:
             key=交易日, value=FactorValue 的字典。
         """
         frame = _positive_frame(index_code, ctx, ("close_price", "volume"))
-        values = signal_lab.factor_price_volume_corr(frame, {"d": self._period})
+        values = volume_price.price_volume_corr(frame, self._period)
         return _map_series(values, dates, self.spec.factor_id, {"period": self._period})
 
 
@@ -264,8 +264,7 @@ class PvResonanceComputer:
         Raises:
             ValueError: 参数未声明或越界。
         """
-        definition = signal_lab.TIMING_SIGNALS["pv_resonance"]
-        self._params = signal_lab.resolve_params(definition, dict(params or {}))
+        self._params = volume_price.resolve_pv_resonance_params(params)
         self._lookback = pv_resonance_lookback_days(self._params)
 
     @property
@@ -302,7 +301,7 @@ class PvResonanceComputer:
             key=交易日, value=FactorValue 的字典；payload 附指标值、阈值与市场划分。
         """
         frame = _positive_frame(index_code, ctx, ("close_price", "volume"))
-        out = signal_lab.signal_pv_resonance(frame, self._params)
+        out = volume_price.pv_resonance(frame, self._params)
         ratio = out["value"] / out["threshold"]
         bull = float(self._params["bull_threshold"])
 

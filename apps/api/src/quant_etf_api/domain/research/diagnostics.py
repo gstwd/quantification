@@ -6,7 +6,7 @@
 - 前瞻收益按执行口径构造（与回测执行模型同名）：
   ``t_plus_1_open`` 为 T 日收盘出信号、T+1 开盘成交，收益 ``open[T+1+N] / open[T+1] − 1``；
   ``t_plus_1_close`` 为 T+1 收盘成交，收益 ``close[T+1+N] / close[T+1] − 1``；
-  ``close_to_close`` 为 ``close[T+N] / close[T] − 1``，与因子 IC / 研究台 fwd 同口径。
+  ``close_to_close`` 为 ``close[T+N] / close[T] − 1``，与因子 IC 同口径。
 - 分桶边界要么由调用方给定内部切点（自动补 ±inf），要么按全样本分位数等分；
   分段一致性检验沿用全样本边界，保证两段的桶含义相同。
 - ``N > 1`` 时相邻观测的前瞻窗口重叠，``t_stat`` 按 ``effective_n = n // N`` 折算

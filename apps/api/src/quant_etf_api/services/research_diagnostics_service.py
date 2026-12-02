@@ -1,9 +1,9 @@
-"""研究诊断服务（只读）：把研究台、因子 IC 与分桶收益诊断暴露给 CLI。
+"""研究诊断服务（只读）：把因子 IC 与分桶收益诊断暴露给 CLI。
 
 AI 在 CLI-only 环境下探索策略时，过去每轮都在 ``candidates/`` 里手写 pandas 原型
-（分桶收益、IC、择时信号评估），口径与平台不一致。本服务统一入口：
+（分桶收益、IC），口径与平台不一致。本服务统一入口：
 
-- 研究台（``SignalLabService``）与因子 IC（``factors.evaluation.analyze_ic``）原样复用；
+- 因子 IC（``factors.evaluation.analyze_ic``）原样复用；
 - 分桶收益统计的计算放在 ``domain.research.diagnostics`` 纯函数，这里只负责取数；
 - 研究期边界为硬约束：区间必须落在研究期内（与 ``purpose=research`` 回测、优化会话
   同一条规则），前瞻收益所需行情也不越过研究期末端，避免验证期数据经由前瞻窗口泄漏。
@@ -44,7 +44,6 @@ from quant_etf_api.factors.templates import FactorParameterError
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.strategy_config import StrategyConfigRepository
 from quant_etf_api.services.period_config import load_period_boundaries
-from quant_etf_api.services.signal_lab_service import SignalLabService
 from quant_etf_api.services.strategy_config_service import StrategyConfigService
 
 # 分桶诊断单个持有期上限（交易日）
@@ -54,7 +53,7 @@ MAX_IC_FORWARD_DAYS = 20
 
 
 class ResearchDiagnosticsService:
-    """研究诊断服务：研究期守卫 + 复用研究台 / 因子 IC + 分桶收益取数。"""
+    """研究诊断服务：研究期守卫 + 复用因子 IC + 分桶收益取数。"""
 
     def __init__(
         self,
@@ -96,71 +95,6 @@ class ResearchDiagnosticsService:
         except ValueError as exc:
             raise ValueError(f"研究诊断区间不合法（与研究类回测同一边界）：{exc}") from exc
         return start, end
-
-    # ------------------------------------------------------------------ 研究台
-
-    def signal_lab_catalog(self) -> dict[str, Any]:
-        """研究台目录（``SignalLabService.catalog``）。"""
-        return SignalLabService(self._db).catalog().model_dump(mode="json")
-
-    def signal_lab_timing(
-        self,
-        index_code: str,
-        signal_key: str,
-        start: date | None,
-        end: date | None,
-        params: dict[str, Any],
-        strategy_id: str | None = None,
-    ) -> dict[str, Any]:
-        """研究台单指数择时信号评估（``SignalLabService.timing``）。
-
-        Raises:
-            ValueError: 区间越界或研究台参数错误。
-            LookupError: 指数或策略不存在。
-        """
-        start, end = self.research_window(start, end)
-        result = SignalLabService(self._db).timing(
-            index_code, signal_key, start, end, params, strategy_id=strategy_id
-        )
-        return result.model_dump(mode="json")
-
-    def signal_lab_market(
-        self,
-        signal_key: str,
-        proxy_code: str,
-        start: date | None,
-        end: date | None,
-        params: dict[str, Any],
-    ) -> dict[str, Any]:
-        """研究台市场级信号评估（``SignalLabService.market``）。
-
-        Raises:
-            ValueError: 区间越界或研究台参数错误。
-            LookupError: 代理指数不存在。
-        """
-        start, end = self.research_window(start, end)
-        result = SignalLabService(self._db).market(signal_key, proxy_code, start, end, params)
-        return result.model_dump(mode="json")
-
-    def signal_lab_cross_section(
-        self,
-        factor_key: str,
-        start: date | None,
-        end: date | None,
-        horizon: int,
-        index_codes: list[str] | None,
-        params: dict[str, Any],
-    ) -> dict[str, Any]:
-        """研究台截面因子周频 Rank IC（``SignalLabService.cross_section``）。
-
-        Raises:
-            ValueError: 区间越界或研究台参数错误。
-        """
-        start, end = self.research_window(start, end)
-        result = SignalLabService(self._db).cross_section(
-            factor_key, start, end, horizon, index_codes, params
-        )
-        return result.model_dump(mode="json")
 
     # ------------------------------------------------------------------ 因子解析
 

@@ -75,9 +75,6 @@ description: >
    # 截面 Rank IC（与因子中心同一实现）：汇总 + 分年
    python -m quant_etf_api.cli research factor-ic --factor <模板ID> --params '{"period": 60}' \
        --forward-days 5 --summary
-   # 策略 timing 块走引擎口径的择时评估（IC fwd20/past20、翻转频率、持仓收益、分年）
-   python -m quant_etf_api.cli research signal-lab timing --index <评估指数> \
-       --signal existing_composite --strategy <id> --summary
    ```
 
    `research buckets` 的 `--ref` 是策略择时因子时缺省在其代理指数上计算；收益口径

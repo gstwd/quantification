@@ -319,7 +319,7 @@ class DefaultScoreCalculator:
         return round(max(0.0, min(100.0, score)), 1)
 
 
-# 规则模式下各 regime 的占位综合分：供明细、研究台与择时统计使用（无连续含义）
+# 规则模式下各 regime 的占位综合分：供明细与择时统计使用（无连续含义）
 RULES_REGIME_SCORES: dict[str, float] = {"offensive": 100.0, "neutral": 50.0, "defensive": 0.0}
 
 

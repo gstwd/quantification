@@ -217,7 +217,7 @@ class TestCommandAllowlist:
     def test_diagnostic_quota(self) -> None:
         """诊断命令识别与配额判定。"""
         assert rules.is_diagnostic_command("research", "buckets")
-        assert rules.is_diagnostic_command("research", "signal-lab")
+        assert rules.is_diagnostic_command("research", "factor-ic")
         assert not rules.is_diagnostic_command("research", "batch")
         assert rules.check_diagnostic_quota(29, 30) is None
         assert "30/30" in (rules.check_diagnostic_quota(30, 30) or "")

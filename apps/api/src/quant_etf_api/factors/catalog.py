@@ -87,7 +87,7 @@ _MONTHLY_RETURN_MONTHS = ParameterSpec("integer", 1, 12, 2, "月线动量回望�
 _PMI_MONTHS = ParameterSpec("integer", 1, 12, 3, "PMI 动量回看月数")
 _AMOUNT_VOLATILITY_PERIOD = ParameterSpec("integer", 5, 250, 20, "成交额波动窗口（交易日）")
 _PRICE_VOLUME_CORR_PERIOD = ParameterSpec("integer", 5, 250, 20, "量价相关窗口（交易日）")
-# 价量共振参数取研报默认值，范围与研究台（domain.research.signal_lab）一致
+# 价量共振参数取研报默认值，范围与 domain.technical.volume_price 的参数声明一致
 _PV_RESONANCE_SCHEMA = {
     "bma_window": ParameterSpec("integer", 5, 200, 50, "价格 HMA 窗口（交易日）"),
     "ama_window": ParameterSpec("integer", 10, 250, 100, "量能 HMA 长窗口（交易日）"),
@@ -1314,7 +1314,7 @@ def build_default_templates() -> list[FactorTemplate]:
             ),
             category="macro",
         ),
-        # ── QuantsPlaybook 第一批晋升因子（研究结论见因子中心「量价 / 择时研究」）──
+        # ── 量价类因子（QuantsPlaybook 第一批晋升）──
         build_template(
             "amount_volatility",
             lambda p: AmountVolatilityComputer(period=int(p["period"])),
