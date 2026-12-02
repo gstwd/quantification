@@ -41,57 +41,6 @@
 
       <div class="chart-card">
         <div class="card-header">
-          <span class="card-title">数据质量</span>
-          <button class="btn-secondary" :disabled="qualityLoading" @click="loadDataQuality">
-            {{ qualityLoading ? '加载中...' : '刷新' }}
-          </button>
-        </div>
-        <div v-if="qualityLoading" class="chart-placeholder">加载中...</div>
-        <div v-else-if="qualitySnapshots.length > 0" class="quality-body">
-          <div class="quality-grid">
-            <div v-for="item in qualitySnapshots" :key="item.dataset_key" class="quality-block">
-              <div class="quality-block-title">
-                {{ item.display_name }}
-                <span class="health-badge" :class="healthClass(item.health_status)">{{ healthLabel(item.health_status) }}</span>
-              </div>
-              <div class="quality-row">
-                <span>记录数</span>
-                <span class="mono">{{ item.record_count }}</span>
-              </div>
-              <div class="quality-row">
-                <span>覆盖范围</span>
-                <span class="mono">{{ rangeText(item.earliest_date, item.latest_date) }}</span>
-              </div>
-              <div class="quality-row">
-                <span>缺口 / 字段异常</span>
-                <span class="mono" :class="item.missing_count + item.invalid_count > 0 ? 'text-warn' : 'text-ok'">
-                  {{ item.missing_count }} / {{ item.invalid_count }}
-                </span>
-              </div>
-              <div class="quality-row">
-                <span>最近检查</span>
-                <span class="mono">{{ item.last_checked_at ? formatCnTime(item.last_checked_at) : '尚未检查' }}</span>
-              </div>
-              <div class="quality-sub">
-                目标日期 {{ item.expected_date ?? '—' }}{{ item.source_name ? ` · 来源 ${item.source_name}` : '' }}
-              </div>
-            </div>
-          </div>
-          <div class="quality-note">
-            口径与「数据管理」页同源（data_health_snapshot 健康快照）；补齐缺口或修复字段异常请在数据管理页发起。
-          </div>
-        </div>
-        <div v-else class="chart-placeholder">暂无健康快照，请在数据管理页执行「检查全部质量」</div>
-        <div class="quality-actions">
-          <RouterLink
-            :to="{ path: '/data-management', query: { dataset: 'index_daily_bar', partition: props.indexCode } }"
-            class="btn-secondary"
-          >数据维护</RouterLink>
-        </div>
-      </div>
-
-      <div class="chart-card">
-        <div class="card-header">
           <span class="card-title">K 线图</span>
           <span v-if="rangeError" class="range-error">{{ rangeError }}</span>
           <div class="range-controls">
@@ -252,12 +201,10 @@ import {
   fetchIndexValuation,
   fetchPreviousTradingDay,
 } from '../api/market_data'
-import { fetchDataSetDetail } from '../api/dataManagement'
 import { fetchFactorSpecs, fetchFactorTimeSeries } from '../api/factors'
 import { getErrorMessage } from '../api/client'
 import type {
   DailyBar,
-  DataPartitionHealth,
   DateRange,
   FactorParameterValue,
   FactorRow,
@@ -272,7 +219,7 @@ import IndexMultiPaneChart from '../components/market/IndexMultiPaneChart.vue'
 import IndicatorParamsDialog from '../components/market/IndicatorParamsDialog.vue'
 import IndicatorPicker from '../components/market/IndicatorPicker.vue'
 import { getIndicator } from '../utils/indicatorDescriptions'
-import { formatCnTime, shiftDateCn, todayCn } from '../utils/date'
+import { shiftDateCn, todayCn } from '../utils/date'
 import { useChart } from '../composables/useChart'
 import type { PresetParams } from '../utils/factorPresets'
 import { buildIndicatorContext } from '../utils/indicatorSeries'
@@ -316,30 +263,6 @@ const valuationChart = useChart(valuationChartEl)
 const snapshot = ref<IndexSummary | null>(null)
 /** 前一交易日（来自交易日历，用于数据新鲜度判断） */
 const prevTradingDay = ref<string | null>(null)
-
-/** 数据健康快照（与数据管理页同源：后端 data_health_snapshot） */
-const qualitySnapshots = ref<DataPartitionHealth[]>([])
-const qualityLoading = ref(false)
-
-/** 健康状态中文标签（与后端 health_status 取值对齐） */
-function healthLabel(status: string): string {
-  const labels: Record<string, string> = {
-    healthy: '正常',
-    warning: '需关注',
-    error: '异常',
-    unknown: '尚未检查',
-    unsupported: '上游不支持',
-  }
-  return labels[status] ?? status
-}
-
-/** 健康状态样式类 */
-function healthClass(status: string): string {
-  if (status === 'healthy') return 'health-ok'
-  if (status === 'warning') return 'health-warn'
-  if (status === 'error') return 'health-error'
-  return 'health-unknown'
-}
 
 /** 最新收盘（来自独立快照，不随图表区间变化） */
 const latestBar = computed(() =>
@@ -674,12 +597,6 @@ async function loadValuation(params: { limit?: number; startDate?: string; endDa
   }
 }
 
-/** 格式化日期范围文本 */
-function rangeText(minDate: string | null, maxDate: string | null): string {
-  if (minDate && maxDate) return `${minDate} ~ ${maxDate}`
-  return '—'
-}
-
 /** 加载页头最新快照（指数名称 + 最新行情/估值 + 数据新鲜度） */
 async function loadSnapshot() {
   try {
@@ -695,22 +612,6 @@ async function loadSnapshot() {
     prevTradingDay.value = prevDay
   } catch {
     // 元数据获取失败不影响主流程
-  }
-}
-
-/** 加载指数日线与估值的数据健康快照（数据管理页同一口径，不自行重算质量） */
-async function loadDataQuality() {
-  qualityLoading.value = true
-  try {
-    const [bars, valuations] = await Promise.all([
-      fetchDataSetDetail('index_daily_bar', 0, 1, { partitionKey: props.indexCode }),
-      fetchDataSetDetail('index_valuation', 0, 1, { partitionKey: props.indexCode }),
-    ])
-    qualitySnapshots.value = [...bars.items, ...valuations.items]
-  } catch {
-    qualitySnapshots.value = []
-  } finally {
-    qualityLoading.value = false
   }
 }
 
@@ -1146,7 +1047,7 @@ onMounted(async () => {
   await Promise.all([loadSnapshot(), loadFactorSpecs()])
   restoreRangeFromQuery()
 
-  await Promise.all([loadChart(), loadValuation(currentValuationRange.value), loadDataQuality()])
+  await Promise.all([loadChart(), loadValuation(currentValuationRange.value)])
   loading.value = false
 })
 
@@ -1334,85 +1235,4 @@ onMounted(async () => {
   transition: background 0.15s;
 }
 .retry-btn:hover { background: rgba(239, 68, 68, 0.22); }
-
-/* 数据质量卡片 */
-.quality-body { padding: 16px 20px; }
-.quality-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 24px;
-}
-.quality-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  background: var(--surface-2, rgba(255,255,255,0.04));
-  border-radius: var(--radius-sm);
-}
-.quality-block-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--accent);
-}
-.health-badge {
-  font-size: 11px;
-  font-weight: 500;
-  padding: 1px 8px;
-  border-radius: 20px;
-  white-space: nowrap;
-}
-.health-ok { background: rgba(74, 222, 128, 0.12); color: #4ade80; }
-.health-warn { background: rgba(251, 191, 36, 0.12); color: #fbbf24; }
-.health-error { background: rgba(248, 113, 113, 0.12); color: #f87171; }
-.health-unknown { background: rgba(148, 163, 184, 0.12); color: var(--text-muted); }
-.quality-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 13px;
-}
-.quality-row span:first-child { color: var(--text-muted); }
-.quality-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-  line-height: 1.6;
-}
-.quality-note {
-  margin-top: 14px;
-  font-size: 12px;
-  color: var(--text-muted);
-  line-height: 1.6;
-}
-.mono { font-family: var(--font-mono); font-size: 13px; }
-.text-ok { color: #4ade80; }
-.text-warn { color: #fbbf24; }
-.text-err { color: #f87171; }
-
-.quality-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--border);
-  flex-wrap: wrap;
-}
-.btn-secondary {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 7px 14px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: var(--accent); }
-.btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

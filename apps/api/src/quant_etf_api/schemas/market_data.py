@@ -87,11 +87,35 @@ class BenchmarkIndex(BaseModel):
     index_name: str
 
 
+class IndexSparkBar(BaseModel):
+    """指数列表 K 线小图使用的精简日线（OHLC）。"""
+
+    trade_date: date
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    close: float | None = None
+
+
+class IndexBarHealth(BaseModel):
+    """指数日线的数据健康摘要，直接取自 data_health_snapshot（index_daily_bar 分区）。"""
+
+    health_status: str
+    earliest_date: date | None = None
+    latest_date: date | None = None
+    record_count: int = 0
+    missing_count: int = 0
+    invalid_count: int = 0
+    last_checked_at: UtcDatetime | None = None
+
+
 class IndexSummary(BaseModel):
-    """指数列表汇总数据，包含最新行情和估值快照。
+    """指数列表汇总数据，包含最新行情、估值快照、近期 K 线和日线健康摘要。
 
     所有行情/估值字段均可为 None，当对应数据表无记录时返回 null，
-    前端通过 — 占位符展示。不触发数据冷启动拉取。
+    前端通过 — 占位符展示；``recent_bars`` 为最近若干交易日日线（升序），
+    无数据时为空列表；``bar_health`` 在尚未生成健康快照时为 null。
+    不触发数据冷启动拉取，也不重算质量。
     """
 
     index_code: str
@@ -105,6 +129,8 @@ class IndexSummary(BaseModel):
     pb_percentile: float | None = None
     dividend_yield: float | None = None
     valuation_date: date | None = None
+    recent_bars: list[IndexSparkBar] = []
+    bar_health: IndexBarHealth | None = None
 
 
 class DateRangeResponse(BaseModel):

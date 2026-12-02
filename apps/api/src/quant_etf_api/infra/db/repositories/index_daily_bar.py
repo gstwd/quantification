@@ -24,6 +24,45 @@ class IndexDailyBarRepository(BaseRepository):
         )
         return list(reversed(rows))
 
+    def find_recent_by_codes(
+        self, index_codes: list[str], limit: int
+    ) -> dict[str, list[IndexDailyBarModel]]:
+        """批量查询多个指数各自最近 N 条日线，单次查询。
+
+        Args:
+            index_codes: 指数代码列表。
+            limit: 每个指数返回的最大条数。
+
+        Returns:
+            index_code → 日线列表（按交易日升序）；无数据的指数不出现在结果中。
+        """
+        if not index_codes or limit <= 0:
+            return {}
+        rn = (
+            func.row_number()
+            .over(
+                partition_by=IndexDailyBarModel.index_code,
+                order_by=IndexDailyBarModel.trade_date.desc(),
+            )
+            .label("rn")
+        )
+        ranked = (
+            self._db.query(IndexDailyBarModel.id, rn)
+            .filter(IndexDailyBarModel.index_code.in_(index_codes))
+            .subquery("ranked_bars")
+        )
+        rows = (
+            self._db.query(IndexDailyBarModel)
+            .join(ranked, IndexDailyBarModel.id == ranked.c.id)
+            .filter(ranked.c.rn <= limit)
+            .order_by(IndexDailyBarModel.index_code, IndexDailyBarModel.trade_date)
+            .all()
+        )
+        result: dict[str, list[IndexDailyBarModel]] = {}
+        for row in rows:
+            result.setdefault(row.index_code, []).append(row)
+        return result
+
     def find_all_date_range(
         self, start: date, end: date, index_codes: list[str] | None = None
     ) -> dict[tuple[str, date], IndexDailyBarModel]:

@@ -30,22 +30,44 @@ from quant_etf_api.infra.clients.tushare_market import (
 from quant_etf_api.infra.db.base import utcnow
 from quant_etf_api.infra.db.models.core import (
     BenchmarkIndexModel,
+    DataHealthSnapshotModel,
     IndexDailyBarModel,
     IndexValuationModel,
     MacroIndicatorModel,
 )
+from quant_etf_api.infra.db.repositories.data_health import DataHealthSnapshotRepository
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.index_valuation import IndexValuationRepository
 from quant_etf_api.infra.db.repositories.macro_indicator import MacroIndicatorRepository
 from quant_etf_api.infra.trading_calendar import resolve_trading_calendar
 from quant_etf_api.schemas.market_data import (
     DailyBar,
+    IndexBarHealth,
+    IndexSparkBar,
     IndexSummary,
     IndexValuation,
     MacroIndicatorSchema,
 )
 
 logger = logging.getLogger(__name__)
+
+# 指数列表 K 线小图展示的交易日数
+_SUMMARY_SPARK_BARS = 20
+
+
+def _to_bar_health(row: DataHealthSnapshotModel | None) -> IndexBarHealth | None:
+    """把日线健康快照行转换为指数列表使用的健康摘要；无快照时返回 None。"""
+    if row is None:
+        return None
+    return IndexBarHealth(
+        health_status=row.health_status,
+        earliest_date=row.earliest_date,
+        latest_date=row.latest_date,
+        record_count=row.record_count,
+        missing_count=row.missing_count,
+        invalid_count=row.invalid_count,
+        last_checked_at=row.last_checked_at,
+    )
 
 # 宏观指标单条 INSERT 的行数上限（每行 8 个绑定参数，远低于 65535）
 _MACRO_INSERT_CHUNK = 500
@@ -492,10 +514,12 @@ class IngestService:
         return kept, dropped
 
     def get_index_summaries(self) -> list["IndexSummary"]:
-        """返回所有活跃指数的汇总数据（最新行情 + 估值快照），单次查询。
+        """返回所有活跃指数的汇总数据（最新行情 + 估值快照 + 近 20 日 K 线 + 日线健康摘要）。
 
         使用子查询分别取每个指数的最新 bar 和最新 valuation，
-        通过 OUTER JOIN 关联，无数据时对应字段返回 None。
+        通过 OUTER JOIN 关联，无数据时对应字段返回 None；近期日线由一次
+        窗口函数查询批量取得，供列表 K 线小图使用；日线健康摘要按
+        ``index_daily_bar`` 分区批量读取 data_health_snapshot，不重算质量。
         不触发冷启动拉取 —— 仅查询 DB 已有数据。
 
         Returns:
@@ -558,6 +582,12 @@ class IngestService:
             .all()
         )
 
+        codes = [r.index_code for r in rows]
+        recent = self._index_bar_repo.find_recent_by_codes(codes, _SUMMARY_SPARK_BARS)
+        health = DataHealthSnapshotRepository(self._db).find_by_dataset_and_partitions(
+            "index_daily_bar", codes
+        )
+
         return [
             IndexSummary(
                 index_code=r.index_code,
@@ -571,6 +601,17 @@ class IngestService:
                 pb_percentile=float(r.pb_percentile) if r.pb_percentile is not None else None,
                 dividend_yield=float(r.dividend_yield) if r.dividend_yield is not None else None,
                 valuation_date=r.valuation_date,
+                recent_bars=[
+                    IndexSparkBar(
+                        trade_date=b.trade_date,
+                        open=b.open_price,
+                        high=b.high_price,
+                        low=b.low_price,
+                        close=b.close_price,
+                    )
+                    for b in recent.get(r.index_code, [])
+                ],
+                bar_health=_to_bar_health(health.get(r.index_code)),
             )
             for r in rows
         ]

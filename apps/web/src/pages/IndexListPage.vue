@@ -23,11 +23,8 @@
             <th>最新收盘</th>
             <th>涨跌幅</th>
             <th title="最新收盘与涨跌幅对应的交易日；早于全市场最新交易日的标黄">行情日</th>
-            <th>PE(TTM) <HelpTip :text="marketHelp('pe')" /></th>
-            <th>PE分位 <HelpTip :text="factorHelp('pe_percentile')" /></th>
-            <th>PB <HelpTip :text="marketHelp('pb')" /></th>
-            <th>PB分位 <HelpTip :text="factorHelp('pb_percentile')" /></th>
-            <th title="PE/PB 及分位对应的估值日期；比行情日落后超过 5 个自然日的标黄">估值日</th>
+            <th title="库内日线的最早 ~ 最新交易日（来自数据健康快照）">覆盖范围</th>
+            <th title="日线缺口数 / 字段异常数（来自数据健康快照，与数据管理页同源）；点击进入数据管理处理">缺口 / 异常</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -39,7 +36,12 @@
             @click="$router.push(`/indexes/${item.index_code}`)"
           >
             <td><span class="code-mono">{{ item.index_code }}</span></td>
-            <td>{{ item.index_name }}</td>
+            <td>
+              <div class="name-cell">
+                <span class="name-text" :title="item.index_name">{{ item.index_name }}</span>
+                <MiniKline :bars="item.recent_bars ?? []" />
+              </div>
+            </td>
             <td class="num-cell">{{ getLatestClose(item.index_code) }}</td>
             <td class="num-cell" :class="getChangePctClass(item.index_code)">
               {{ getChangePct(item.index_code) }}
@@ -47,12 +49,17 @@
             <td class="num-cell date-cell" :class="{ stale: isBarStale(item) }" :title="item.bar_date ?? ''">
               {{ shortDate(item.bar_date) }}
             </td>
-            <td class="num-cell">{{ getPE(item.index_code) }}</td>
-            <td class="num-cell">{{ getPEPercentile(item.index_code) }}</td>
-            <td class="num-cell">{{ getPB(item.index_code) }}</td>
-            <td class="num-cell">{{ getPBPercentile(item.index_code) }}</td>
-            <td class="num-cell date-cell" :class="{ stale: isValuationStale(item) }" :title="item.valuation_date ?? ''">
-              {{ shortDate(item.valuation_date) }}
+            <td class="num-cell date-cell">{{ coverageText(item) }}</td>
+            <td class="num-cell">
+              <RouterLink
+                v-if="item.bar_health"
+                class="gap-link"
+                :class="gapClass(item)"
+                :title="gapTitle(item)"
+                :to="{ path: '/data-management', query: { dataset: 'index_daily_bar', partition: item.index_code } }"
+                @click.stop
+              >{{ item.bar_health.missing_count }} / {{ item.bar_health.invalid_count }}</RouterLink>
+              <span v-else class="date-cell" title="尚未生成健康快照，请在数据管理页执行质量检查">未检查</span>
             </td>
             <td>
               <button class="btn-delete" @click.stop="handleDelete(item.index_code, item.index_name)">停用</button>
@@ -112,17 +119,8 @@ import {
   fetchIndexSummaries,
 } from '../api/market_data'
 import type { IndexSummary } from '../types/api'
-import HelpTip from '../components/HelpTip.vue'
-import { getIndicator } from '../utils/indicatorDescriptions'
-import { parseDateCn } from '../utils/date'
-
-/** 获取指标描述的快捷方法 */
-function marketHelp(key: string): string {
-  return getIndicator('market_data', key)?.description ?? ''
-}
-function factorHelp(key: string): string {
-  return getIndicator('factors', key)?.description ?? ''
-}
+import MiniKline from '../components/market/MiniKline.vue'
+import { formatCnTime } from '../utils/date'
 
 const summaries = ref<IndexSummary[]>([])
 const loading = ref(false)
@@ -164,11 +162,37 @@ function isBarStale(item: IndexSummary): boolean {
   return !!item.bar_date && !!latestBarDate.value && item.bar_date < latestBarDate.value
 }
 
-/** 估值日是否比该指数行情日落后超过 5 个自然日 */
-function isValuationStale(item: IndexSummary): boolean {
-  if (!item.valuation_date || !item.bar_date) return false
-  const lagDays = (parseDateCn(item.bar_date).getTime() - parseDateCn(item.valuation_date).getTime()) / 86_400_000
-  return lagDays > 5
+/** 日线覆盖范围文本（最早 ~ 最新交易日），无健康快照时显示 — */
+function coverageText(item: IndexSummary): string {
+  const h = item.bar_health
+  if (!h || !h.earliest_date || !h.latest_date) return '—'
+  return `${h.earliest_date} ~ ${h.latest_date}`
+}
+
+/** 健康状态中文标签（与后端 health_status 取值对齐） */
+const HEALTH_LABELS: Record<string, string> = {
+  healthy: '正常',
+  warning: '需关注',
+  error: '异常',
+  unknown: '尚未检查',
+  unsupported: '上游不支持',
+}
+
+/** 缺口 / 异常单元格样式：有缺口或异常时按健康状态标色 */
+function gapClass(item: IndexSummary): string {
+  const h = item.bar_health
+  if (!h) return ''
+  if (h.health_status === 'error') return 'text-err'
+  if (h.missing_count + h.invalid_count > 0 || h.health_status === 'warning') return 'text-warn'
+  return 'text-ok'
+}
+
+/** 缺口 / 异常单元格悬停说明 */
+function gapTitle(item: IndexSummary): string {
+  const h = item.bar_health
+  if (!h) return ''
+  const checked = h.last_checked_at ? formatCnTime(h.last_checked_at) : '尚未检查'
+  return `健康状态：${HEALTH_LABELS[h.health_status] ?? h.health_status}\n缺口 ${h.missing_count} · 字段异常 ${h.invalid_count} · 记录 ${h.record_count}\n最近检查：${checked}`
 }
 
 /** 获取最新收盘价 */
@@ -188,28 +212,6 @@ function getChangePctClass(code: string): string {
   const s = summaryMap.value[code]
   if (!s || s.change_pct === null || s.change_pct === undefined) return ''
   return s.change_pct >= 0 ? 'text-rise' : 'text-fall'
-}
-
-/** 获取 PE 值 */
-function getPE(code: string): string {
-  return summaryMap.value[code]?.pe?.toFixed(1) ?? '—'
-}
-
-/** 获取 PE 分位 */
-function getPEPercentile(code: string): string {
-  const p = summaryMap.value[code]?.pe_percentile
-  return p !== null && p !== undefined ? p.toFixed(0) + '%' : '—'
-}
-
-/** 获取 PB 值 */
-function getPB(code: string): string {
-  return summaryMap.value[code]?.pb?.toFixed(2) ?? '—'
-}
-
-/** 获取 PB 分位 */
-function getPBPercentile(code: string): string {
-  const p = summaryMap.value[code]?.pb_percentile
-  return p !== null && p !== undefined ? p.toFixed(0) + '%' : '—'
 }
 
 onMounted(loadIndexes)
@@ -263,6 +265,8 @@ async function submitAdd() {
       pb_percentile: null,
       dividend_yield: null,
       valuation_date: null,
+      recent_bars: [],
+      bar_health: null,
     })
     summaries.value.sort((a, b) => a.index_code.localeCompare(b.index_code))
     closeAddModal()
@@ -357,12 +361,20 @@ async function handleDelete(indexCode: string, indexName: string) {
 .data-table th:last-child { text-align: left; }
 .date-cell { color: var(--text-muted); font-size: 12px; }
 .date-cell.stale { color: var(--warning); }
-.data-table td { padding: 12px 16px; border-bottom: 1px solid rgba(51,65,85,0.5); }
+.data-table td { padding: 12px 16px; border-bottom: 1px solid rgba(51,65,85,0.5); white-space: nowrap; }
 .data-table tr:last-child td { border-bottom: none; }
 .clickable-row { cursor: pointer; transition: background 0.1s; }
 .clickable-row:hover td { background: rgba(59,130,246,0.06); }
+/* 名称定宽，保证各行 K 线小图纵向对齐 */
+.name-cell { display: flex; align-items: center; gap: 16px; white-space: nowrap; }
+.name-text { width: 10em; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; }
 .code-mono { font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--accent); }
 .num-cell { font-family: var(--font-mono); font-size: 13px; text-align: right; }
+.gap-link { text-decoration: none; padding: 2px 4px; border-radius: var(--radius-sm); }
+.gap-link:hover { background: rgba(59, 130, 246, 0.12); text-decoration: underline; }
+.text-ok { color: var(--text-muted); }
+.text-warn { color: var(--warning); }
+.text-err { color: var(--danger); }
 .text-rise { color: var(--rise); }
 .text-fall { color: var(--fall); }
 

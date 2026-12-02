@@ -918,6 +918,30 @@ export interface IndexSummary {
   pb_percentile: number | null
   dividend_yield: number | null
   valuation_date: string | null
+  /** 最近 20 个交易日日线（升序），供列表 K 线小图使用 */
+  recent_bars: IndexSparkBar[]
+  /** 日线健康摘要（data_health_snapshot 的 index_daily_bar 分区）；尚未检查时为 null */
+  bar_health: IndexBarHealth | null
+}
+
+/** 指数日线健康摘要 */
+export interface IndexBarHealth {
+  health_status: string
+  earliest_date: string | null
+  latest_date: string | null
+  record_count: number
+  missing_count: number
+  invalid_count: number
+  last_checked_at: string | null
+}
+
+/** 指数列表 K 线小图使用的精简日线 */
+export interface IndexSparkBar {
+  trade_date: string
+  open: number | null
+  high: number | null
+  low: number | null
+  close: number | null
 }
 
 export interface IndexCreatePayload {
