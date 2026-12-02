@@ -138,6 +138,7 @@ OHLC_DEPENDENT_TEMPLATE_IDS: frozenset[str] = frozenset(
         "price_level",
         "price_position_ir",
         "rsrs",
+        "td_sequential",
         "trendline",
     }
 )
@@ -744,10 +745,12 @@ def _technical_structure_templates() -> list[FactorTemplate]:
         PatternEventComputer,
         PriceLevelComputer,
         RoundNumberDistanceComputer,
+        TDSequentialComputer,
         TrendlineComputer,
         TrendRegimeComputer,
     )
     from quant_etf_api.domain.technical.regime import regime_required_bars
+    from quant_etf_api.domain.technical.td_sequential import td_required_bars
 
     def _choice(default: str, desc: str, choices: tuple[str, ...]) -> ParameterSpec:
         return ParameterSpec("choice", None, None, default, desc, choices=choices)
@@ -802,6 +805,17 @@ def _technical_structure_templates() -> list[FactorTemplate]:
             "trend_strength",
             "输出：趋势强度（带符号效率比 -1~1）/ 横盘强度（1 - R²）",
             TrendRegimeComputer.outputs,
+        ),
+    }
+    td_schema = {
+        # 回放另需 5 根前置 K 线，上限取 395 使回望不超过 400 根
+        "window": ParameterSpec("integer", 40, 395, 120, "状态回放窗口（交易日）"),
+        "output": _choice(
+            "setup_count",
+            "输出：结构计数（-9~+9，负为买入结构）/ 计数（-13~+13）/ 买入结构完成 / "
+            "卖出结构完成 / 完美化（±1）/ 买入计数 13 / 卖出计数 13 / "
+            "距 TDST 支撑% / 距 TDST 阻力%",
+            TDSequentialComputer.outputs,
         ),
     }
     return [
@@ -880,6 +894,23 @@ def _technical_structure_templates() -> list[FactorTemplate]:
             instance_label=lambda p: f"整数关口距离（步长 {p['step']:g}）",
             name="整数关口距离",
             description="收盘价相对最近整数关口（步长 step 的整数倍）的有符号百分比距离。",
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "td_sequential",
+            lambda p: TDSequentialComputer(**p),
+            parameter_schema=td_schema,
+            compute_lookback_days=lambda p: period_lookback_days(
+                td_required_bars(int(p["window"]))
+            ),
+            instance_label=lambda p: f"TD 序列（{p['window']}）{p['output']}",
+            name="TD 序列（DeMark）",
+            description=(
+                "DeMark TD 序列原版口径：结构计数（连续 9 根收盘对比 4 根前收盘，含翻转与完美化）、"
+                "TDST 支撑阻力、计数 13（收盘对比 2 根前高低价，含第 8 根限定与取消规则）；"
+                "状态在固定窗口内回放。"
+            ),
             category="technical",
             usage=_LEVEL_USAGE,
         ),

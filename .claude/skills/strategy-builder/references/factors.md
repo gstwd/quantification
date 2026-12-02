@@ -28,7 +28,7 @@
 
 - 价格位置类 `sma`、`close_price`、`atr`、`donchian_high`、`donchian_low`、`monthly_ma`、`pv_resonance` **只能用于 T / F**
   （它们的原值是价格水平或开仓信号，不适合横截面评分）；
-- 技术结构类 `trendline`、`price_level`、`pattern_event`、`trend_regime`、`round_number_distance` 只能用于 T / F；
+- 技术结构类 `trendline`、`price_level`、`pattern_event`、`trend_regime`、`round_number_distance`、`td_sequential` 只能用于 T / F；
 - 市场级模板 `breadth_ma_pct`、`macro_series`、`market_series` 只能用于 T / F，同一交易日所有指数取值相同；
 - `amount_volatility`、`price_volume_corr`、`index_diffusion_ratio`、`rrg_industry_match_score` 只能用于 S / F / R；
 - 其余模板 T / S / F / R 均可。
@@ -51,6 +51,7 @@
 | `pattern_event` | `window`（250）、`swing_span`（5）、`tolerance_pct`（1.5）、`break_pct`（2.0）、`event_window`（10）、`output`（breakout_retest_hold） | TF | 0/1 事件：pullback_hold / breakout_retest_hold / support_break_reclaim / double_top_confirmed / double_bottom_confirmed |
 | `trend_regime` | `period`（60）、`smooth_period`（1）、`output`（trend_strength） | TF | 带符号效率比（−1~1）或横盘强度 1 − R² |
 | `round_number_distance` | `step`（100） | TF | 收盘价距最近整数关口的有符号百分比 |
+| `td_sequential` | `window`（120）、`output`（setup_count） | TF | DeMark TD 序列（神奇九转是其结构计数部分）；`output` 选 setup_count / countdown / buy_setup / sell_setup / setup_perfected / buy_countdown_13 / sell_countdown_13 / tdst_support_distance_pct / tdst_resistance_distance_pct；事件型分量取值 0/1（完美化 ±1），条件写 `gt 0.5` |
 | `monthly_return` | `months`（2） | TSFR | 近 N 月收益率（月线由日线聚合） |
 | `monthly_up_streak` | — | TSFR | 连续收阳月数，正 = 连阳、负 = 连阴，不足 2 个月为空 |
 | `days_down_up` | — | TSFR | \|连涨天数 − 连跌天数\| − 1，衡量趋势持续性 |

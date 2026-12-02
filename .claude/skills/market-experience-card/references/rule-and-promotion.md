@@ -104,6 +104,9 @@
   `double_top_confirmed`、`double_bottom_confirmed`，取值 0/1，条件写 `gt 0.5`。
 - `trend_regime`：`output` 为 `trend_strength`（−1~1）或 `range_strength`（0~1）。
 - `round_number_distance`：参数 `step`，输出收盘距最近整数关口的有符号百分比。
+- `td_sequential`：参数 `window`（回放窗口，默认 120）；`output` 为 `setup_count`（−9~+9，负为买入结构）、
+  `countdown`（−13~+13）、`buy_setup`、`sell_setup`、`buy_countdown_13`、`sell_countdown_13`（0/1，仅触发当日为 1，
+  条件写 `gt 0.5`）、`setup_perfected`（±1）、`tdst_support_distance_pct`、`tdst_resistance_distance_pct`。
 
 窗口内未形成对应结构时取值为空，条件按不满足处理。
 

@@ -1567,6 +1567,69 @@ const PATTERN_EVENT_PRESET: IndicatorPreset = {
   },
 }
 
+/** TD 序列主图事件定义：输出名、标签、标记文字、颜色 */
+const TD_EVENTS: { output: string; label: string; short: string; color: string }[] = [
+  { output: 'buy_setup', label: '买入结构 9', short: '9', color: FALL_COLOR },
+  { output: 'sell_setup', label: '卖出结构 9', short: '9', color: RISE_COLOR },
+  { output: 'buy_countdown_13', label: '买入计数 13', short: '13', color: FALL_COLOR },
+  { output: 'sell_countdown_13', label: '卖出计数 13', short: '13', color: RISE_COLOR },
+]
+
+const TD_SEQUENTIAL_PRESET: IndicatorPreset = {
+  factorId: 'td_sequential',
+  title: 'TD 序列',
+  components: () => [
+    { key: 'setup', label: '结构计数', params: { output: 'setup_count' }, kind: 'bar', color: RISE_COLOR },
+    { key: 'countdown', label: '计数 13 进度', params: { output: 'countdown' }, kind: 'line', color: '#a855f7', width: 1.6 },
+    ...TD_EVENTS.map(e => ({
+      key: e.output,
+      label: e.label,
+      params: { output: e.output },
+      kind: 'event' as const,
+      pane: 'main' as const,
+      color: e.color,
+      eventShort: e.short,
+    })),
+  ],
+  referenceLines: [
+    { value: 0, label: '0' },
+    { value: 9, label: '9' },
+    { value: -9, label: '-9' },
+  ],
+  bands: [],
+  yRange: [-13, 13],
+  guide: [
+    '柱为结构计数：向下为买入结构（收盘连续低于 4 根前收盘），向上为卖出结构，±9 即结构完成（神奇九转只看这一部分）。',
+    '紫线为计数 13 的进度：结构完成后统计收盘不高于（卖出为不低于）2 根前最低价（最高价）的 K 线，不要求连续，负为买入计数。',
+    '主图在结构完成当日标「9」、计数 13 成立当日标「13」；状态在固定窗口内回放，参数取顶部设置。',
+    'TDST 支撑 / 阻力距离不在图中绘制，可在策略规则或经验卡中以 output 选用。',
+  ],
+  describe(snapshot) {
+    const setup = snapshot.values.setup ?? []
+    const countdown = snapshot.values.countdown ?? []
+    const end = lastValidIndex(setup)
+    if (end < 0) return []
+    const s = setup[end] as number
+    const lines = [
+      s === 0
+        ? '当前没有进行中的结构计数'
+        : `${s < 0 ? '买入' : '卖出'}结构计数 ${Math.abs(s)}${Math.abs(s) === 9 ? '（已完成）' : ''}`,
+    ]
+    const c = countdown[end]
+    if (c !== null && c !== undefined && c !== 0) {
+      lines.push(`${c < 0 ? '买入' : '卖出'}计数 13 进度 ${Math.abs(c)}/13`)
+    }
+    const recent: string[] = []
+    for (const e of TD_EVENTS) {
+      const triggers = eventTriggers(snapshot.values[e.output] ?? [])
+      const last = triggers[triggers.length - 1]
+      if (last !== undefined) recent.push(`${e.label}：${whenText(snapshot.dates, snapshot.dates[last])}`)
+    }
+    lines.push(recent.length > 0 ? `区间内最近触发 —— ${recent.join('；')}` : '查询区间内未出现 9 或 13')
+    return lines
+  },
+}
+
 const MONTHLY_MA_PRESET: IndicatorPreset = {
   factorId: 'monthly_ma',
   title: '月线均线',
@@ -1909,6 +1972,7 @@ const PRESETS: Record<string, IndicatorPreset> = Object.fromEntries(
     makeVolatilityPreset('return_std', '收益率标准差', '', '收益率标准差 = 近 N 日日收益率的标准差（不年化）。'),
     makeVolatilityPreset('high_low', '区间宽度', '%', '区间宽度 =（近 N 日最高收盘 − 最低收盘）/ 最低收盘 × 100（%）。'),
     PATTERN_EVENT_PRESET,
+    TD_SEQUENTIAL_PRESET,
     MONTHLY_MA_PRESET,
     ...ZERO_BAR_PRESETS,
     ROUND_NUMBER_PRESET,

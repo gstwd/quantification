@@ -1,4 +1,4 @@
-"""技术结构因子：趋势线、水平支撑阻挡、形态事件、趋势环境与整数关口。
+"""技术结构因子：趋势线、水平支撑阻挡、形态事件、趋势环境、整数关口与 TD 序列。
 
 几何判定全部委托 ``domain/technical``，与指数 K 线叠加接口共用同一口径。每个模板以
 ``output`` 参数选择数值分量；同一上下文内参数相同（不计 output）的实例共享一次逐日状态
@@ -22,6 +22,11 @@ from quant_etf_api.domain.technical.regime import (
     trend_regime,
 )
 from quant_etf_api.domain.technical.series import PriceSeries
+from quant_etf_api.domain.technical.td_sequential import (
+    TD_OUTPUTS,
+    td_required_bars,
+    td_sequential,
+)
 from quant_etf_api.domain.technical.trendlines import (
     TrendlineParams,
     fit_trendline,
@@ -480,6 +485,41 @@ class RoundNumberDistanceComputer(_StructureComputer):
             f"round_number_distance_{step}",
             f"整数关口距离({step})",
             "收盘价相对最近整数关口（步长 step）的有符号百分比距离。",
+        )
+
+
+class TDSequentialComputer(_StructureComputer):
+    """DeMark TD 序列（结构 9、完美化、TDST、计数 13）状态因子。"""
+
+    template_id = "td_sequential"
+    outputs = TD_OUTPUTS
+
+    def __init__(self, window: int = 120, output: str = "setup_count") -> None:
+        """初始化 TD 序列因子。
+
+        Raises:
+            ValueError: 窗口越界或 output 非法。
+        """
+        if int(window) < 40:
+            raise ValueError("td_sequential window 不得小于 40")
+        self._window = int(window)
+        super().__init__({"window": self._window}, output)
+
+    @property
+    def required_bars(self) -> int:
+        """回放窗口加翻转判定的前置根数。"""
+        return td_required_bars(self._window)
+
+    def _evaluate(self, series: PriceSeries, t: int) -> dict[str, float | None] | None:
+        """回放窗口计算全部分量。"""
+        return td_sequential(series, t, self._window)
+
+    def _spec_fields(self) -> tuple[str, str, str]:
+        """返回元数据字段。"""
+        return (
+            f"td_sequential_{self._window}_{self._output}",
+            f"TD 序列({self._window}) {self._output}",
+            "DeMark TD 序列：结构计数（9）、完美化、TDST 支撑阻力与计数（13）。",
         )
 
 

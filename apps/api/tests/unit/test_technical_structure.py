@@ -409,6 +409,8 @@ class TestStructureFactors:
             ("pattern_event", {"output": "double_bottom_confirmed"}),
             ("trend_regime", {"smooth_period": 3, "output": "range_strength"}),
             ("round_number_distance", {"step": 50.0}),
+            ("td_sequential", {"output": "countdown"}),
+            ("td_sequential", {"window": 200, "output": "tdst_support_distance_pct"}),
         ],
     )
     def test_short_context_matches_long_context(
