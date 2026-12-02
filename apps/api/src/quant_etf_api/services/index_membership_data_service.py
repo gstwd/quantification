@@ -9,14 +9,13 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from quant_etf_api.infra.time import today_cn
-
 from quant_etf_api.infra.clients.index_member_client import (
     AkShareIndexMemberClient,
     BaostockIndexMemberClient,
 )
 from quant_etf_api.infra.clients.tushare_market import TushareIndexMemberClient
 from quant_etf_api.infra.db.repositories.index_member import IndexMemberEventRepository
+from quant_etf_api.infra.time import today_cn
 from quant_etf_api.infra.trading_calendar import TradingCalendar
 
 logger = logging.getLogger(__name__)

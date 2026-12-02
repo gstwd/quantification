@@ -25,7 +25,6 @@ from quant_etf_api.engine.transforms import (  # noqa: F401, E402
     get_transform,
 )
 
-
 # ── Protocol ──────────────────────────────────────────────────────────────
 
 

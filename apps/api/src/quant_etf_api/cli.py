@@ -21,6 +21,11 @@ from quant_etf_api.domain.common.enums import (
     EXECUTION_MODELS,
     RESEARCH_DEFAULT_EXECUTION_MODEL,
 )
+from quant_etf_api.domain.research.campaign import DEFAULT_MAX_DIAGNOSTICS
+from quant_etf_api.domain.research.ledger import ALL_STATUSES as HYPOTHESIS_STATUSES
+from quant_etf_api.domain.research.ledger import CLOSED_STATUSES as HYPOTHESIS_VERDICTS
+from quant_etf_api.domain.research.ledger import HYPOTHESIS_CATEGORIES
+from quant_etf_api.engine.config import FactorAliasConfig
 from quant_etf_api.factors.catalog import build_default_registry
 from quant_etf_api.infra.clients.akshare_index import _calc_percentile
 from quant_etf_api.infra.db.base import SessionLocal
@@ -29,17 +34,12 @@ from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.backtest import BacktestCreateRequest
 from quant_etf_api.schemas.daily_report import DailyReportContent
 from quant_etf_api.schemas.market_research import ExperienceCardDraft, MarketForecastContent
-from quant_etf_api.domain.research.campaign import DEFAULT_MAX_DIAGNOSTICS
-from quant_etf_api.domain.research.ledger import ALL_STATUSES as HYPOTHESIS_STATUSES
-from quant_etf_api.domain.research.ledger import CLOSED_STATUSES as HYPOTHESIS_VERDICTS
-from quant_etf_api.domain.research.ledger import HYPOTHESIS_CATEGORIES
-from quant_etf_api.engine.config import FactorAliasConfig
 from quant_etf_api.schemas.strategy import StrategyConfigCreate, StrategyConfigUpdate
 from quant_etf_api.services.backtest_reconcile_service import BacktestReconcileService
 from quant_etf_api.services.backtest_service import BacktestService, IndexDetailPrunedError
+from quant_etf_api.services.daily_report_service import DailyReportBlockedError, DailyReportService
 from quant_etf_api.services.dsr_calibration_service import DsrCalibrationService
 from quant_etf_api.services.dsr_calibration_service import render_markdown as render_dsr_markdown
-from quant_etf_api.services.daily_report_service import DailyReportBlockedError, DailyReportService
 from quant_etf_api.services.factor_admin_service import FactorAdminService
 from quant_etf_api.services.market_experience_service import (
     MarketExperienceError,
@@ -51,8 +51,8 @@ from quant_etf_api.services.market_forecast_service import (
 )
 from quant_etf_api.services.optimization_service import OptimizationService
 from quant_etf_api.services.research_batch_service import ResearchBatchService
-from quant_etf_api.services.research_diagnostics_service import ResearchDiagnosticsService
 from quant_etf_api.services.research_campaign_service import ResearchCampaignService
+from quant_etf_api.services.research_diagnostics_service import ResearchDiagnosticsService
 from quant_etf_api.services.research_ledger_service import ResearchLedgerService
 from quant_etf_api.services.robustness_service import SCAN_PRESETS, RobustnessService
 from quant_etf_api.services.strategy_config_service import compute_config_hash

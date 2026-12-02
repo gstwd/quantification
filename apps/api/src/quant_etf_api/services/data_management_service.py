@@ -19,9 +19,12 @@ from typing import Any
 from sqlalchemy import Date, and_, case, cast, func, literal, not_, or_, select
 from sqlalchemy.orm import Session
 
-from quant_etf_api.infra.db.base import utcnow
+from quant_etf_api.domain.common.errors import compact_error_text, describe_exception
+from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
+from quant_etf_api.domain.market_data.indicators import MACRO_INDICATOR_CODES, MARKET_INDICATORS
 from quant_etf_api.infra.clients.akshare_index import AkShareIndexClient
 from quant_etf_api.infra.clients.tushare_market import TushareIndexValuationClient
+from quant_etf_api.infra.db.base import utcnow
 from quant_etf_api.infra.db.models.core import (
     BenchmarkIndexModel,
     DataHealthSnapshotModel,
@@ -45,8 +48,6 @@ from quant_etf_api.infra.db.models.stock import (
 )
 from quant_etf_api.infra.time import today_cn
 from quant_etf_api.infra.trading_calendar import TradingCalendar, validate_calendar_completeness
-from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
-from quant_etf_api.domain.market_data.indicators import MACRO_INDICATOR_CODES, MARKET_INDICATORS
 from quant_etf_api.schemas.data_management import (
     DataManagementOverview,
     DataPartitionHealth,
@@ -82,6 +83,8 @@ _UPSTREAM_EXEMPT_DAILY_DATASETS = _STOCK_DAILY_DATASETS | {
 _STOCK_REPAIR_COMMIT_BATCH_SIZE = 20
 _DAILY_REPAIR_COMMIT_BATCH_SIZE = 8
 _INDEX_REPAIR_WINDOW_GAP_DAYS = 10
+# 运行指标中请求区间的样例分区数；总数另记 requested_ranges_total
+_REQUESTED_RANGES_SAMPLE = 20
 # 指数日线修复请求起点回退的交易日数：首个目标日需要前一根 bar 才能算昨收与涨跌幅
 _REPAIR_LEAD_TRADING_DAYS = 5
 # 指数/行业日线涨跌幅分级：超过告警线需人工确认，超过错误线视为脏数据
@@ -414,7 +417,7 @@ class DataManagementService:
                     run_service.add_item(run_id, definition.key, status, metrics=metrics)
                 except Exception as exc:
                     self._db.rollback()
-                    message = f"{type(exc).__name__}: {exc}"
+                    message = describe_exception(exc)
                     # 质量检查依赖本地交易日历快照；日历不可用时不能把未知状态
                     # 覆盖成错误快照，否则会丢失上一次有效检查结果。
                     if not (
@@ -504,6 +507,7 @@ class DataManagementService:
             "failed_partitions": [],
             "source_usage": {},
             "requested_ranges": [],
+            "requested_ranges_total": 0,
             "fallbacks": [],
         }
         if operation != "check":
@@ -539,6 +543,7 @@ class DataManagementService:
             "failed_partitions": list(sync_result.get("failed_partitions") or []),
             "source_usage": dict(sync_result.get("source_usage") or {}),
             "requested_ranges": list(sync_result.get("requested_ranges") or []),
+            "requested_ranges_total": int(sync_result.get("requested_ranges_total") or 0),
             "fallbacks": list(sync_result.get("fallbacks") or []),
         }
 
@@ -583,13 +588,14 @@ class DataManagementService:
             "failed_partitions": [],
             "source_usage": {},
             "requested_ranges": [],
+            "requested_ranges_total": 0,
             "fallbacks": [],
         }
 
         def _fail(scope: str, exc: Exception) -> None:
             """回滚当前会话并记录分区级失败。"""
             self._db.rollback()
-            errors.append(f"{scope}: {type(exc).__name__}: {exc}")
+            errors.append(f"{scope}: {describe_exception(exc)}")
             stats["failed_partitions"].append(scope)
 
         def _add_records(count: int, *, updated: int = 0) -> None:
@@ -740,6 +746,7 @@ class DataManagementService:
                 for source, count in result["sources"].items():
                     stats["source_usage"][source] = stats["source_usage"].get(source, 0) + count
                 stats["requested_ranges"] = result["ranges"]
+                stats["requested_ranges_total"] = len(result["ranges"])
         elif dataset_key == "index_membership":
             codes = self._partitions(dataset_key) if not partition_key else [partition_key]
             if operation == "sync_latest" and codes and not force:
@@ -940,7 +947,7 @@ class DataManagementService:
                 stats["source_usage"] = {"tushare": records} if records else {}
             else:
                 stats["source_usage"] = self._source_counts(dataset_key, partition_key)
-            stats["requested_ranges"] = self._requested_ranges(
+            stats["requested_ranges"], stats["requested_ranges_total"] = self._requested_ranges(
                 dataset_key, partition_key, expected, operation
             )
         stats.update({"records": records, "errors": errors, "skipped": skipped})
@@ -1042,8 +1049,16 @@ class DataManagementService:
         partition_key: str | None,
         expected: date,
         operation: str,
-    ) -> list[dict[str, Any]]:
-        """Return compact request-range metadata for a maintenance run."""
+    ) -> tuple[list[dict[str, Any]], int]:
+        """返回维护运行的请求区间样例与覆盖分区总数。
+
+        运行指标写入 ``research_run`` / ``research_run_item`` 并在运行记录页展开，
+        全市场个股同步有数千个分区；只保留前 ``_REQUESTED_RANGES_SAMPLE`` 个分区的
+        区间作为样例，聚合与来源查询也只处理样例分区。
+
+        Returns:
+            ``(区间样例, 覆盖分区总数)``。
+        """
         if dataset_key not in {
             "index_daily_bar",
             "index_valuation",
@@ -1053,11 +1068,9 @@ class DataManagementService:
             "stock_moneyflow",
             "macro_indicator",
         }:
-            return []
+            return [], 0
         keys = [partition_key] if partition_key else self._partitions(dataset_key)
-        # 运行指标最多返回 2,000 个分区；聚合和来源查询也只处理这部分，
-        # 避免全市场操作为不会返回的分区额外扫描大表。
-        display_keys = keys[:2000]
+        display_keys = keys[:_REQUESTED_RANGES_SAMPLE]
         model, partition_column, date_column, _ = self._model_columns(dataset_key)
         counts: dict[str, int] = {}
         earliest: dict[str, date] = {}
@@ -1096,7 +1109,7 @@ class DataManagementService:
                 .all()
             )
             source_by_key = {str(key): source for key, source in source_rows}
-        return [
+        ranges = [
             {
                 "partition_key": key,
                 "source": source_by_key.get(key),
@@ -1111,6 +1124,7 @@ class DataManagementService:
             }
             for key in display_keys
         ]
+        return ranges, len(keys)
 
     def _industry_code_behind(self, industry_code: str, expected: date) -> bool:
         """判断单行业日线是否落后于目标交易日。"""
@@ -2331,7 +2345,7 @@ class DataManagementService:
                     trade_date, datasets=[dataset_key], commit=False
                 )
             except Exception as exc:  # upstream request did not establish a negative result
-                errors.append(f"{trade_date.isoformat()}: {type(exc).__name__}: {exc}")
+                errors.append(f"{trade_date.isoformat()}: {describe_exception(exc)}")
                 continue
             records += int((result.get("records") or {}).get(dataset_key) or 0)
             request_errors = list(result.get("errors") or [])
@@ -2465,7 +2479,7 @@ class DataManagementService:
                         )
                     except Exception as exc:
                         failed_windows.append((start, end))
-                        errors.append(f"{code}/{source}: {type(exc).__name__}: {exc}")
+                        errors.append(f"{code}/{source}: {describe_exception(exc)}")
                         continue
                     for bar in bars:
                         if bar.trade_date not in targets:
@@ -2608,7 +2622,7 @@ class DataManagementService:
                     values = client.fetch_index_valuation(code)
                 except Exception as exc:
                     request_failed = True
-                    errors.append(f"{code}/{source}: {type(exc).__name__}: {exc}")
+                    errors.append(f"{code}/{source}: {describe_exception(exc)}")
                     continue
                 for value in values:
                     if value.trade_date in targets and self._valid_repair_item("index_valuation", value):
@@ -2658,7 +2672,7 @@ class DataManagementService:
                 result = service.repair_industry_dates(code, targets, commit=False)
             except Exception as exc:
                 self._db.rollback()
-                errors.append(f"{code}: {type(exc).__name__}: {exc}")
+                errors.append(f"{code}: {describe_exception(exc)}")
                 continue
             returned = set(result.get("returned_dates") or set())
             records += int(result.get("upserted_rows") or 0)
@@ -3068,7 +3082,8 @@ class DataManagementService:
             setattr(row, key, value)
         if last_error and run_status != "success":
             summary = dict(row.issue_summary) if isinstance(row.issue_summary, dict) else {}
-            summary["last_error"] = last_error
+            # 多条错误以分号拼接，整体仍需限长，避免快照与页面被异常文本撑爆
+            summary["last_error"] = compact_error_text(last_error, max_length=1000)
             row.issue_summary = summary
         now = utcnow()
         row.last_run_id = run_id
@@ -3197,7 +3212,7 @@ class DataManagementService:
                 row = DataHealthSnapshotModel(dataset_key=definition.key, partition_key=key)
                 self._db.add(row)
             row.health_status = "error"
-            row.issue_summary = {"last_error": message}
+            row.issue_summary = {"last_error": compact_error_text(message)}
             row.last_run_id = run_id
             row.last_run_status = "failed"
             row.last_synced_at = utcnow()

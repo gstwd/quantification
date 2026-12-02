@@ -20,12 +20,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.strategies.timing_proxy import TimingProxySelection
+from quant_etf_api.engine.config import iter_factor_refs
 from quant_etf_api.factors.base import FactorContext
 from quant_etf_api.factors.builtins.derived import with_dependencies
 from quant_etf_api.factors.catalog import FactorInstance, FactorTemplateRegistry
 from quant_etf_api.factors.compute import FactorComputeService, FactorMatrix
-
-from quant_etf_api.engine.config import iter_factor_refs
 
 if TYPE_CHECKING:
     from quant_etf_api.engine.config import StrategyConfig

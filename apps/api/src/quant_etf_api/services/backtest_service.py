@@ -22,15 +22,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from quant_etf_api.config.settings import get_settings
+from quant_etf_api.domain.common.enums import (
+    DEFAULT_EXECUTION_MODEL,
+    RESEARCH_DEFAULT_EXECUTION_MODEL,
+)
 from quant_etf_api.domain.common.numeric import (
     price_invalid as _price_invalid,
 )
 from quant_etf_api.domain.common.numeric import (
     sanitize_metric_value as _sanitize_metric_value,
-)
-from quant_etf_api.domain.common.enums import (
-    DEFAULT_EXECUTION_MODEL,
-    RESEARCH_DEFAULT_EXECUTION_MODEL,
 )
 from quant_etf_api.domain.common.signal_level import determine_signal_level
 from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
@@ -93,12 +93,12 @@ from quant_etf_api.domain.strategies.risk_overlay import (
     resolve_day_target,
 )
 from quant_etf_api.domain.strategies.timing_state import TimingState
+from quant_etf_api.engine.base import EngineResult
 from quant_etf_api.engine.config import (
     StrategyConfig,
     is_composite_config,
     iter_factor_refs,
 )
-from quant_etf_api.engine.base import EngineResult
 from quant_etf_api.engine.context_builder import ContextBuilder
 from quant_etf_api.engine.factor_provider import FactorProvider
 from quant_etf_api.engine.orchestrator import StrategyEngine

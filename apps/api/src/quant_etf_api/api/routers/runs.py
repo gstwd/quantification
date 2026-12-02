@@ -9,11 +9,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from quant_etf_api.infra.time import today_cn
-
 from quant_etf_api.api.deps import get_db
 from quant_etf_api.infra.db.base import SessionLocal
 from quant_etf_api.infra.job_queue.queue import get_job_queue
+from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.pagination import PaginatedResponse
 from quant_etf_api.schemas.run import ResearchRunDetail, ResearchRunItemSchema, ResearchRunSummary
 from quant_etf_api.services.run_service import RunService

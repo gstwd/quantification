@@ -12,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 
 from quant_etf_api.config.settings import get_settings
+from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.infra.db.models.core import BackgroundJobModel
 from quant_etf_api.infra.job_queue.context import (
     JobCancelledError,
@@ -541,7 +542,7 @@ class JobQueue:
         except Exception as exc:
             logger.exception("后台任务执行失败: job_id=%s job_type=%s", job.job_id, job.job_type)
             if (job.attempts or 0) >= (job.max_attempts or 1):
-                self._repo.mark_failed(job.job_id, f"{type(exc).__name__}: {exc}")
+                self._repo.mark_failed(job.job_id, describe_exception(exc))
             else:
                 self._repo.reset_to_pending(job.job_id)
         finally:

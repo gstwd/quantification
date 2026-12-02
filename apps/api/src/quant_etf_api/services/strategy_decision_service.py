@@ -23,8 +23,6 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from quant_etf_api.infra.time import today_cn
-
 from quant_etf_api.domain.strategies.models import TimingSignal
 from quant_etf_api.domain.strategies.rebalance import select_active_legs
 from quant_etf_api.engine.config import RebalanceScheduleConfig, StrategyConfig
@@ -34,6 +32,7 @@ from quant_etf_api.factors.base import MissingReason
 from quant_etf_api.factors.catalog import get_factor_template_registry
 from quant_etf_api.infra.db.repositories.index_signal import IndexSignalRepository
 from quant_etf_api.infra.db.repositories.research_run import ResearchRunRepository
+from quant_etf_api.infra.time import today_cn
 from quant_etf_api.infra.trading_calendar import TradingCalendar, resolve_trading_calendar
 from quant_etf_api.schemas.backtest import BacktestWarning
 from quant_etf_api.schemas.strategy import (

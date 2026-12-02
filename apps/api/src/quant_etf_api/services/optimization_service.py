@@ -27,15 +27,15 @@ from quant_etf_api.domain.common.enums import (
     parse_execution_model,
 )
 from quant_etf_api.domain.common.numeric import mean_or_none, median_or_none
-from quant_etf_api.domain.research.periods import (
-    PURPOSE_RESEARCH,
-    validate_backtest_period,
-)
 from quant_etf_api.domain.research.acceptance import (
     difference_episodes,
     yearly_sharpe_comparison,
 )
 from quant_etf_api.domain.research.ledger import total_trials
+from quant_etf_api.domain.research.periods import (
+    PURPOSE_RESEARCH,
+    validate_backtest_period,
+)
 from quant_etf_api.domain.research.robustness import deflated_sharpe_ratio
 from quant_etf_api.domain.research.stability import (
     compute_stability_metrics,

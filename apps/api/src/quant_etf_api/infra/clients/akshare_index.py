@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import bisect
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -12,10 +13,10 @@ from quant_etf_api.infra.clients.base import BaseDataClient, HealthStatus
 from quant_etf_api.infra.clients.index_daily_common import (
     IndexDailyBar,
     _build_index_bars,
-    incremental_start_date,
     _index_code_to_market_symbol,
     _ohlc_missing_ratio,  # noqa: F401  # 兼容旧测试导入的共享助手
     _parse_bar_date,  # noqa: F401  # 兼容旧测试导入的共享助手
+    incremental_start_date,
     ohlc_missing_count,
 )
 from quant_etf_api.infra.clients.retry_decorator import with_retry

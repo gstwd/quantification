@@ -19,15 +19,15 @@ from sqlalchemy.orm import Session
 from quant_etf_api.api.deps import get_db, get_factor_registry
 from quant_etf_api.factors.catalog import FactorResolutionError, FactorTemplateRegistry
 from quant_etf_api.factors.compute import FactorComputeService
-from quant_etf_api.factors.guides import get_factor_guide
-from quant_etf_api.factors.templates import FactorParameterError
-from quant_etf_api.infra.db.repositories.factor_definition import FactorDefinitionRepository
-from quant_etf_api.infra.time import today_cn
 from quant_etf_api.factors.evaluation import (
     MIN_CROSS_SECTION_N,
     analyze_ic,
     calc_factor_correlation_matrix,
 )
+from quant_etf_api.factors.guides import get_factor_guide
+from quant_etf_api.factors.templates import FactorParameterError
+from quant_etf_api.infra.db.repositories.factor_definition import FactorDefinitionRepository
+from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.factor import (
     CorrelationResponse,
     CrossSectionResponse,

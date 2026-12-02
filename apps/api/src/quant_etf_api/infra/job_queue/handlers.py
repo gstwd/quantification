@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.infra.time import today_cn
 
 logger = logging.getLogger(__name__)
@@ -220,7 +221,7 @@ def handle_data_management_operation(payload: dict) -> dict[str, Any]:
     except Exception as exc:
         logger.exception("统一数据管理任务异常: run_id=%s", run_id)
         db.rollback()
-        RunService(db).mark_failed(run_id, f"数据管理异常: {type(exc).__name__}: {exc}")
+        RunService(db).mark_failed(run_id, f"数据管理异常: {describe_exception(exc)}")
         raise
     finally:
         db.close()

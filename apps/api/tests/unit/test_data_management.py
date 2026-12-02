@@ -504,6 +504,24 @@ def test_daily_sync_skips_per_stock_exact_history_gap_queries() -> None:
     assert inspect.call_args.kwargs == {"exact_missing": False}
 
 
+def test_requested_ranges_keep_sample_and_total_for_full_market_sync() -> None:
+    """全市场同步的运行指标只保留样例分区区间，总数单独记录。"""
+    svc = _make_service()
+    keys = [f"{i:06d}" for i in range(5000)]
+    svc._partitions = MagicMock(return_value=keys)
+
+    ranges, total = svc._requested_ranges(
+        "stock_daily_close", None, date(2026, 12, 1), "sync_latest"
+    )
+
+    assert total == 5000
+    assert [item["partition_key"] for item in ranges] == keys[
+        : data_management_module._REQUESTED_RANGES_SAMPLE
+    ]
+    in_clause = svc._db.query.return_value.filter.call_args_list[0].args[0]
+    assert len(in_clause.right.value) == data_management_module._REQUESTED_RANGES_SAMPLE
+
+
 def test_dataset_status_derivation() -> None:
     """数据集状态应由分区错误与写入记录数共同决定。"""
     assert _dataset_status({"records": 0, "errors": []}) == "success"

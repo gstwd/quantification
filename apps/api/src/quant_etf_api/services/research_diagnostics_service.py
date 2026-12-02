@@ -21,13 +21,13 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.research import diagnostics as diag
-from quant_etf_api.engine.config import FactorAliasConfig
-from quant_etf_api.factors.builtins.derived import DERIVED_TEMPLATE_ID
 from quant_etf_api.domain.research.periods import (
     PURPOSE_RESEARCH,
     PeriodBoundaries,
     validate_backtest_period,
 )
+from quant_etf_api.engine.config import FactorAliasConfig
+from quant_etf_api.factors.builtins.derived import DERIVED_TEMPLATE_ID
 from quant_etf_api.factors.catalog import (
     FactorInstance,
     FactorResolutionError,

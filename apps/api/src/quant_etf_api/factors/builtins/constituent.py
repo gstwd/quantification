@@ -18,10 +18,10 @@ from typing import Any
 import numpy as np
 
 from quant_etf_api.factors.base import (
+    VALUE_SHAPE_ASSET,
     FactorContext,
     FactorSpec,
     FactorValue,
-    VALUE_SHAPE_ASSET,
     period_lookback_days,
 )
 

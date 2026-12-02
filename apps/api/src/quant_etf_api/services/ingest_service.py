@@ -10,13 +10,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from quant_etf_api.config.settings import get_settings
+from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
 from quant_etf_api.infra.clients.akshare_index import AkShareIndexClient
 from quant_etf_api.infra.clients.akshare_macro import AkShareMacroClient
 from quant_etf_api.infra.clients.baostock_index import BaostockIndexClient
 from quant_etf_api.infra.clients.index_daily_common import (
     IndexDailyBar,
-    incremental_start_date,
     compare_index_bar_overlap,
+    incremental_start_date,
     ohlc_missing_count,
 )
 from quant_etf_api.infra.clients.overseas_client import UsMacroClient
@@ -26,8 +27,6 @@ from quant_etf_api.infra.clients.tushare_market import (
     TushareIndexValuationClient,
     TushareMacroClient,
 )
-from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
-from quant_etf_api.infra.trading_calendar import resolve_trading_calendar
 from quant_etf_api.infra.db.base import utcnow
 from quant_etf_api.infra.db.models.core import (
     BenchmarkIndexModel,
@@ -38,6 +37,7 @@ from quant_etf_api.infra.db.models.core import (
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.index_valuation import IndexValuationRepository
 from quant_etf_api.infra.db.repositories.macro_indicator import MacroIndicatorRepository
+from quant_etf_api.infra.trading_calendar import resolve_trading_calendar
 from quant_etf_api.schemas.market_data import (
     DailyBar,
     IndexSummary,

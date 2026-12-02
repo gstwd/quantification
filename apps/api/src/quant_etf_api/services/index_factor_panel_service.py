@@ -19,7 +19,6 @@ from datetime import date
 from typing import Any
 
 import numpy as np
-
 import pandas as pd
 from sqlalchemy.orm import Session
 
@@ -33,13 +32,13 @@ from quant_etf_api.factors.builtins.constituent import STOCK_PANEL_FIELDS
 from quant_etf_api.factors.builtins.index_panel_factors import _UNMAPPED_INDUSTRY
 from quant_etf_api.infra.db.models.industry import IndustryMembershipEventModel
 from quant_etf_api.infra.db.repositories.index_member import IndexMemberEventRepository
-from quant_etf_api.infra.db.repositories.stock_daily import (
-    StockDailyBasicRepository,
-    StockMoneyflowRepository,
-)
 from quant_etf_api.infra.db.repositories.industry import (
     IndustryDailyBarRepository,
     StockDailyCloseRepository,
+)
+from quant_etf_api.infra.db.repositories.stock_daily import (
+    StockDailyBasicRepository,
+    StockMoneyflowRepository,
 )
 
 logger = logging.getLogger(__name__)

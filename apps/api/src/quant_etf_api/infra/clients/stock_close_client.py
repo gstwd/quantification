@@ -13,6 +13,7 @@ from typing import Any
 import akshare as ak
 import pandas as pd
 
+from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.infra.clients.base import BaseDataClient, HealthStatus
 from quant_etf_api.infra.clients.retry_decorator import with_retry
 
@@ -308,7 +309,7 @@ class StockCloseClient(BaseDataClient):
             except Exception as exc:
                 elapsed = (time.perf_counter() - start) * 1000
                 self._log_error(endpoint, exc, elapsed)
-                errors.append(f"{endpoint}: {type(exc).__name__}: {exc}")
+                errors.append(f"{endpoint}: {describe_exception(exc)}")
                 continue
             elapsed = (time.perf_counter() - start) * 1000
             if rows:

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import bisect
 from collections.abc import Callable
-from enum import Enum
 from dataclasses import dataclass, field
 from datetime import date
+from enum import Enum
 from typing import Any, Literal, Protocol, runtime_checkable
-
 
 # 值形态：决定因子值在实时/回测中的加载与计算方式。
 VALUE_SHAPE_ASSET = "asset"  # 每资产一个独立值（如 return_20d）

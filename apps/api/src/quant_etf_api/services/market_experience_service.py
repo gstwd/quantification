@@ -12,10 +12,6 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.research.market_experience import (
     ExperienceCaseResult,
-    ExperienceCondition as DomainCondition,
-    ExperienceOutcome as DomainOutcome,
-    ExperienceRule as DomainRule,
-    ExperienceTrigger as DomainTrigger,
     PromotionThresholds,
     assess_promotion,
     evaluate_trigger_series,
@@ -23,6 +19,18 @@ from quant_etf_api.domain.research.market_experience import (
     outcome_value,
     select_independent_events,
     summarize_evidence,
+)
+from quant_etf_api.domain.research.market_experience import (
+    ExperienceCondition as DomainCondition,
+)
+from quant_etf_api.domain.research.market_experience import (
+    ExperienceOutcome as DomainOutcome,
+)
+from quant_etf_api.domain.research.market_experience import (
+    ExperienceRule as DomainRule,
+)
+from quant_etf_api.domain.research.market_experience import (
+    ExperienceTrigger as DomainTrigger,
 )
 from quant_etf_api.infra.db.models.market_research import (
     MarketExperienceCardModel,

@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from .factor import FactorSpecResponse
 from .market_data import DailyBar, IndexValuation, MacroIndicatorSchema
 from .run import ResearchRunSummary

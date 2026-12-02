@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from quant_etf_api.domain.market_data.indicators import MACRO_INDICATORS, MARKET_INDICATORS
 from quant_etf_api.domain.research.daily_report import (
     SentimentObservation,
     anomaly_score,
@@ -21,16 +22,15 @@ from quant_etf_api.domain.research.daily_report import (
     cluster_anomalies,
     is_index_anomaly,
     is_stock_anomaly,
-    summarize_report_trends,
     sentiment_state,
     summarize_anomaly_history,
+    summarize_report_trends,
 )
 from quant_etf_api.domain.research.extreme_indicators import (
     ExtremeIndicatorSpec,
     detect_extremes,
     up_down_streaks,
 )
-from quant_etf_api.domain.market_data.indicators import MACRO_INDICATORS, MARKET_INDICATORS
 from quant_etf_api.factors.macro_period import macro_available_date, parse_macro_period
 from quant_etf_api.infra.db.models.daily_report import MarketDailyReportModel
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
@@ -38,13 +38,13 @@ from quant_etf_api.infra.time import CHINA_TZ, now_cn, utcnow_aware
 from quant_etf_api.schemas.daily_report import (
     DailyReportAnomalyHistory,
     DailyReportContent,
-    DailyReportWatchItem,
     DailyReportDetail,
     DailyReportFacts,
     DailyReportListResponse,
     DailyReportSnapshot,
     DailyReportSummary,
     DailyReportTrendsResponse,
+    DailyReportWatchItem,
 )
 from quant_etf_api.services.data_management_service import DataManagementService
 from quant_etf_api.services.market_feature_service import MarketFeatureService

@@ -741,6 +741,8 @@ def _technical_structure_templates() -> list[FactorTemplate]:
     Returns:
         技术结构模板列表。
     """
+    from quant_etf_api.domain.technical.regime import regime_required_bars
+    from quant_etf_api.domain.technical.td_sequential import td_required_bars
     from quant_etf_api.factors.builtins.technical_structure import (
         PatternEventComputer,
         PriceLevelComputer,
@@ -749,8 +751,6 @@ def _technical_structure_templates() -> list[FactorTemplate]:
         TrendlineComputer,
         TrendRegimeComputer,
     )
-    from quant_etf_api.domain.technical.regime import regime_required_bars
-    from quant_etf_api.domain.technical.td_sequential import td_required_bars
 
     def _choice(default: str, desc: str, choices: tuple[str, ...]) -> ParameterSpec:
         return ParameterSpec("choice", None, None, default, desc, choices=choices)
@@ -935,12 +935,6 @@ def build_default_templates() -> list[FactorTemplate]:
         RRGIndustryMatchComputer,
     )
     from quant_etf_api.factors.builtins.macro import PMIMomentumComputer, pmi_lookback_days
-    from quant_etf_api.factors.builtins.monthly import (
-        MonthlyMAComputer,
-        MonthlyReturnComputer,
-        MonthlyStreakComputer,
-        monthly_lookback_days,
-    )
     from quant_etf_api.factors.builtins.momentum import (
         DaysDownUpComputer,
         LowAmplitudeMomentumComputer,
@@ -951,6 +945,12 @@ def build_default_templates() -> list[FactorTemplate]:
         low_amplitude_lookback_days,
         rsrs_lookback_days,
     )
+    from quant_etf_api.factors.builtins.monthly import (
+        MonthlyMAComputer,
+        MonthlyReturnComputer,
+        MonthlyStreakComputer,
+        monthly_lookback_days,
+    )
     from quant_etf_api.factors.builtins.oscillators import KDJComputer, MACDComputer
     from quant_etf_api.factors.builtins.price import ChangePctComputer, ClosePriceComputer
     from quant_etf_api.factors.builtins.technical import (
@@ -959,8 +959,8 @@ def build_default_templates() -> list[FactorTemplate]:
         DonchianHighComputer,
         DonchianLowComputer,
         DrawdownComputer,
-        MADeviationComputer,
         MAComputer,
+        MADeviationComputer,
         RSIComputer,
     )
     from quant_etf_api.factors.builtins.valuation import (

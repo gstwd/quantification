@@ -25,7 +25,6 @@ from quant_etf_api.infra.db.repositories.daily_report import DailyReportReposito
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.index_valuation import IndexValuationRepository
 
-
 if TYPE_CHECKING:
     from quant_etf_api.schemas.market_research import StructuredRule
 

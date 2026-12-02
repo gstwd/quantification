@@ -27,6 +27,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
 from quant_etf_api.domain.market_data.indicators import (
     FUTURES_PRODUCTS,
@@ -133,7 +134,7 @@ class MarketIndicatorService:
                 # 分组失败不影响其他分组，也不覆盖已有数据
                 self._db.rollback()
                 logger.warning("市场指标分组同步失败: group=%s", group, exc_info=True)
-                errors.append(f"{group}: {type(exc).__name__}: {exc}")
+                errors.append(f"{group}: {describe_exception(exc)}")
                 continue
             records += written
             failed_days = (

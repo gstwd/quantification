@@ -33,7 +33,11 @@ from typing import Any
 from scipy.stats import spearmanr
 from sqlalchemy.orm import Session
 
-from quant_etf_api.factors.catalog import FactorInstance, FactorTemplateRegistry, get_factor_template_registry
+from quant_etf_api.factors.catalog import (
+    FactorInstance,
+    FactorTemplateRegistry,
+    get_factor_template_registry,
+)
 from quant_etf_api.factors.compute import FactorComputeService, FactorMatrix
 from quant_etf_api.infra.db.repositories.backtest import BacktestRepository
 from quant_etf_api.infra.db.repositories.benchmark_index import BenchmarkIndexRepository

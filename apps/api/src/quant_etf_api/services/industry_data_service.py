@@ -27,8 +27,8 @@ from quant_etf_api.infra.db.repositories.industry import (
     IndustryUniverseRepository,
 )
 from quant_etf_api.infra.db.repositories.stock import StockUniverseRepository
-from quant_etf_api.infra.trading_calendar import TradingCalendar, load_db_trading_days
 from quant_etf_api.infra.time import today_cn
+from quant_etf_api.infra.trading_calendar import TradingCalendar, load_db_trading_days
 from quant_etf_api.schemas.industry import IndustrySummaryItem
 
 logger = logging.getLogger(__name__)

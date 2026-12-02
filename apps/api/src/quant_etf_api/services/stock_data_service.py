@@ -8,21 +8,22 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.infra.clients.tushare_market import TushareStockClient
 from quant_etf_api.infra.db.base import utcnow
+from quant_etf_api.infra.db.repositories.data_health import DataHealthSnapshotRepository
 from quant_etf_api.infra.db.repositories.industry import (
     IndustryDailyBarRepository,
     IndustryUniverseRepository,
     StockDailyCloseRepository,
 )
-from quant_etf_api.infra.db.repositories.data_health import DataHealthSnapshotRepository
 from quant_etf_api.infra.db.repositories.stock import StockUniverseRepository
 from quant_etf_api.infra.db.repositories.stock_daily import (
     StockDailyBasicRepository,
     StockMoneyflowRepository,
 )
-from quant_etf_api.infra.trading_calendar import TradingCalendar
 from quant_etf_api.infra.time import today_cn
+from quant_etf_api.infra.trading_calendar import TradingCalendar
 from quant_etf_api.schemas.stock import StockSummary
 
 logger = logging.getLogger(__name__)
@@ -648,7 +649,7 @@ class StockDataService:
                     empty.append("stock_daily_close")
                 records["stock_daily_close"] = self._close_repo.bulk_upsert(values)
             except Exception as exc:  # noqa: PERF203
-                errors.append(f"stock_daily_close: {type(exc).__name__}: {exc}")
+                errors.append(f"stock_daily_close: {describe_exception(exc)}")
                 logger.warning("个股日线同步失败 %s: %s", trade_date, exc)
         if "stock_daily_basic" in selected:
             try:
@@ -667,7 +668,7 @@ class StockDataService:
                     empty.append("stock_daily_basic")
                 records["stock_daily_basic"] = self._basic_repo.bulk_upsert(values)
             except Exception as exc:  # noqa: PERF203
-                errors.append(f"stock_daily_basic: {type(exc).__name__}: {exc}")
+                errors.append(f"stock_daily_basic: {describe_exception(exc)}")
                 logger.warning("个股每日指标同步失败 %s: %s", trade_date, exc)
         if "stock_moneyflow" in selected:
             try:
@@ -686,7 +687,7 @@ class StockDataService:
                     empty.append("stock_moneyflow")
                 records["stock_moneyflow"] = self._moneyflow_repo.bulk_upsert(values)
             except Exception as exc:  # noqa: PERF203
-                errors.append(f"stock_moneyflow: {type(exc).__name__}: {exc}")
+                errors.append(f"stock_moneyflow: {describe_exception(exc)}")
                 logger.warning("个股资金流向同步失败 %s: %s", trade_date, exc)
         if commit:
             self._db.commit()
@@ -970,7 +971,7 @@ class StockDataService:
                     result = self.fill_stock(code, start_date=start_date, datasets=selected)
                 records += int(result.get("upserted_total") or 0)
             except Exception as exc:
-                errors.append(f"{code}: {type(exc).__name__}: {exc}")
+                errors.append(f"{code}: {describe_exception(exc)}")
                 logger.warning("个股 %s 批量补全失败: %s", code, exc)
         return {
             "codes": len(target_codes),

@@ -9,7 +9,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from quant_etf_api.api.middleware import RequestIdMiddleware, RequestLoggingMiddleware
-from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
 from quant_etf_api.api.routers import (
     alerts,
     backtests,
@@ -22,7 +21,6 @@ from quant_etf_api.api.routers import (
     industry,
     market_data,
     market_forecasts,
-    queue as queue_router,
     research,
     robustness,
     runs,
@@ -30,8 +28,12 @@ from quant_etf_api.api.routers import (
     strategies,
     system,
 )
+from quant_etf_api.api.routers import (
+    queue as queue_router,
+)
 from quant_etf_api.config.logging_config import setup_logging
 from quant_etf_api.config.settings import get_settings
+from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
 from quant_etf_api.factors.catalog import FactorTemplateRegistry, get_factor_template_registry
 from quant_etf_api.infra.job_queue.queue import get_job_queue
 from quant_etf_api.infra.scheduler import get_scheduler

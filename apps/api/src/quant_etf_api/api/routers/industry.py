@@ -7,8 +7,8 @@ import time
 from datetime import date, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
 import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from quant_etf_api.api.deps import get_db
@@ -21,31 +21,31 @@ from quant_etf_api.domain.industry.correlation import compute_industry_index_cor
 from quant_etf_api.domain.industry.selection import IndustrySelectionConfig
 from quant_etf_api.factors.base import FactorContext
 from quant_etf_api.factors.builtins.index_panel_factors import IndexDiffusionRatioComputer
+from quant_etf_api.infra.db.repositories.benchmark_index import BenchmarkIndexRepository
+from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.industry import (
     IndustryDailyBarRepository,
     IndustryUniverseRepository,
 )
-from quant_etf_api.infra.db.repositories.benchmark_index import BenchmarkIndexRepository
-from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
-from quant_etf_api.schemas.market_data import DailyBar
 from quant_etf_api.schemas.industry import (
+    IndexDiffusionDebugResponse,
     IndustryDiffusionMeta,
     IndustryDiffusionPoint,
     IndustryDiffusionResponse,
-    IndexDiffusionDebugResponse,
-    IndustryIndexSummary,
     IndustryIndexCorrelationItem,
     IndustryIndexCorrelationResponse,
+    IndustryIndexSummary,
+    IndustryRotationResponse,
     IndustryRRGMeta,
     IndustryRRGPoint,
     IndustryRRGResponse,
-    IndustryRotationResponse,
     IndustrySummaryItem,
 )
-from quant_etf_api.services.industry_factor_service import IndustryFactorService
-from quant_etf_api.services.industry_data_service import IndustryDataService
-from quant_etf_api.services.industry_rotation_service import IndustryRotationService
+from quant_etf_api.schemas.market_data import DailyBar
 from quant_etf_api.services.index_factor_panel_service import IndexFactorPanelService
+from quant_etf_api.services.industry_data_service import IndustryDataService
+from quant_etf_api.services.industry_factor_service import IndustryFactorService
+from quant_etf_api.services.industry_rotation_service import IndustryRotationService
 
 router = APIRouter(prefix="/industry", tags=["industry"])
 logger = logging.getLogger("quant_etf_api.api.industry")

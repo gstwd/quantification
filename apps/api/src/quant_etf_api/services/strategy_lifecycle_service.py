@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.config.settings import get_settings
 from quant_etf_api.domain.common.enums import DEFAULT_EXECUTION_MODEL
+from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.domain.portfolio.execution import ACCOUNTING_MODEL_DRIFT, ACCOUNTING_MODEL_LEGACY
 from quant_etf_api.domain.research.lifecycle import (
     SCORE_IC_DECAY_MIN_HALF_N,
@@ -369,7 +370,7 @@ class StrategyLifecycleService:
                     severity="warning",
                     strategy_id=strategy_id,
                     title=f"{strategy_id} 定时健康刷新失败",
-                    detail={"error": f"{type(exc).__name__}: {exc}"},
+                    detail={"error": describe_exception(exc)},
                     dedupe_key=f"{KIND_REFRESH_FAILED}:{strategy_id}:{today}",
                 )
                 continue

@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-
-from quant_etf_api.infra.time import today_cn
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.strategy import (
     AllocationResponse,
     StarredSummaryResponse,

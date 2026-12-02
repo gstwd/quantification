@@ -17,12 +17,12 @@ from __future__ import annotations
 from datetime import date
 
 from quant_etf_api.factors.base import (
-    FactorContext,
-    FactorSpec,
-    FactorValue,
     USAGE_FILTER,
     USAGE_TIMING,
     VALUE_SHAPE_MARKET,
+    FactorContext,
+    FactorSpec,
+    FactorValue,
     index_on,
     period_lookback_days,
 )

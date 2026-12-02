@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from .core import (
     BacktestComparisonModel,
     BacktestDailyResultModel,
@@ -13,19 +14,19 @@ from .core import (
     IndexValuationModel,
     MacroIndicatorModel,
     MarketIndicatorModel,
-    SystemAlertModel,
     ResearchRunItemModel,
     ResearchRunModel,
     StrategyConfigModel,
+    SystemAlertModel,
     TradingCalendarModel,
 )
+from .daily_report import MarketDailyReportModel
 from .industry import (
     IndustryDailyBarModel,
     IndustryMembershipEventModel,
     IndustryUniverseModel,
     StockDailyCloseModel,
 )
-from .daily_report import MarketDailyReportModel
 from .market_research import (
     MarketExperienceCardModel,
     MarketExperienceCaseModel,

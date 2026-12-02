@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from quant_etf_api.domain.common.numeric import price_invalid, safe_metric_diff, sanitize_metric_value
+from quant_etf_api.domain.common.numeric import (
+    price_invalid,
+    safe_metric_diff,
+    sanitize_metric_value,
+)
 
 __all__ = ["price_invalid", "safe_metric_diff", "sanitize_metric_value"]
 

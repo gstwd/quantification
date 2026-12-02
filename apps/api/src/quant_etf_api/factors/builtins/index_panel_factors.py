@@ -19,12 +19,12 @@ from typing import Any
 import numpy as np
 
 from quant_etf_api.factors.base import (
-    FactorContext,
-    FactorSpec,
-    FactorValue,
     USAGE_FILTER,
     USAGE_RANK,
     USAGE_SCORE,
+    FactorContext,
+    FactorSpec,
+    FactorValue,
 )
 
 logger = logging.getLogger(__name__)
