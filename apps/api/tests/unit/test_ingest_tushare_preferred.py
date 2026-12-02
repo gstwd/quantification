@@ -311,6 +311,21 @@ class TestMacroPreferred:
         assert ("pmi", "tushare") in sources
         assert ("lpr1y", "akshare") in sources
 
+    def test_cpi_never_falls_back_to_akshare(self, monkeypatch) -> None:
+        """Tushare CPI 失败或为空时不回退 AkShare，CPI 组本次无数据、不记降级。"""
+        ts_client = _FakeMacroClient(cpi_error=RuntimeError("频次超限"))
+        ak_client = _FakeMacroClient(cpi=[_macro("cpi", "akshare")], configured=False)
+        monkeypatch.setattr(
+            "quant_etf_api.services.ingest_service.TushareMacroClient", lambda: ts_client
+        )
+        monkeypatch.setattr(
+            "quant_etf_api.services.ingest_service.AkShareMacroClient", lambda: ak_client
+        )
+        service = _service()
+        rows = service._fetch_macro_indicators_preferred()
+        assert not any(row.indicator_code == "cpi" for row in rows)
+        assert "cpi" not in {item["partition_key"] for item in service._last_fallbacks}
+
     def test_tushare_empty_falls_back(self, monkeypatch) -> None:
         """Tushare 某组返回空时该组回退 AkShare。"""
         monkeypatch.setattr(

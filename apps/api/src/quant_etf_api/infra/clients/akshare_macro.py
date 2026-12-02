@@ -73,52 +73,12 @@ def _is_missing(value: Any) -> bool:
 class AkShareMacroClient(BaseDataClient):
     """宏观指标客户端（基于 AkShare SDK）。
 
-    封装 akshare 的 CPI（月度）、PMI（月度）、LPR 接口，
-    统一返回 MacroIndicator 列表。
+    封装 akshare 的 PMI（月度）、LPR 及东方财富月度/季度宏观表接口，
+    统一返回 MacroIndicator 列表。不提供 CPI：AkShare 的 macro_china_cpi_monthly
+    是按发布日排列的环比月率，与系统 CPI 同比口径不同，CPI 只取 Tushare cn_cpi。
     """
 
     source_name = "akshare_macro"
-
-    # ------------------------------------------------------------------
-    # CPI 月度
-    # ------------------------------------------------------------------
-
-    def fetch_cpi_monthly(self) -> list[MacroIndicator]:
-        """拉取中国月度 CPI 同比数据。
-
-        Returns:
-            MacroIndicator 列表，period 格式为 'YYYY-MM'
-        """
-        endpoint = "macro_china_cpi_monthly"
-        self._log_request(endpoint)
-        start = time.perf_counter()
-        try:
-            df = ak.macro_china_cpi_monthly()
-        except Exception as e:
-            self._log_error(endpoint, e, (time.perf_counter() - start) * 1000)
-            raise
-
-        results: list[MacroIndicator] = []
-        for _, row in df.iterrows():
-            d = row["日期"]
-            val = row["今值"]
-            if val is None or (isinstance(val, float) and val != val):
-                continue
-            period = d if isinstance(d, str) else d.strftime("%Y-%m")
-            period_date = f"{period}-01"  # 统一为当月首日
-            results.append(
-                MacroIndicator(
-                    indicator_code="cpi",
-                    indicator_name="居民消费价格指数(CPI)同比",
-                    period=period,
-                    value=float(val),
-                    unit="%",
-                    period_date=period_date,
-                )
-            )
-        elapsed = (time.perf_counter() - start) * 1000
-        self._log_response(endpoint, len(results), elapsed)
-        return results
 
     # ------------------------------------------------------------------
     # PMI 月度
@@ -350,14 +310,13 @@ class AkShareMacroClient(BaseDataClient):
     # ------------------------------------------------------------------
 
     def fetch_all(self) -> list[MacroIndicator]:
-        """拉取所有宏观指标（CPI + PMI + LPR）。
+        """拉取 PMI 与 LPR 宏观指标。
 
         Returns:
             合并后的 MacroIndicator 列表
         """
         all_indicators: list[MacroIndicator] = []
         for name, fetcher in [
-            ("CPI", self.fetch_cpi_monthly),
             ("PMI", self.fetch_pmi),
             ("LPR", self.fetch_lpr),
         ]:

@@ -193,10 +193,11 @@ class Settings(BaseSettings):
         ),
     )
     index_daily_source_order: str = Field(
-        default="tushare,akshare,tickflow,baostock",
+        default="tushare,tickflow,baostock",
         description=(
             "指数日线多数据源优先级（逗号分隔），可选 akshare/tickflow/tushare/baostock；"
-            "tushare 未配置 Token 时自动跳过，akshare 内部仍有五级降级链"
+            "tushare 未配置 Token 时自动跳过。缺省不含 akshare：tushare 覆盖全部基准指数，"
+            "tickflow/baostock 与 tushare 逐日一致，akshare 既补不了 OHLC 缺口又有单位口径差异"
         ),
     )
 

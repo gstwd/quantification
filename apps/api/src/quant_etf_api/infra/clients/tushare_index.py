@@ -22,6 +22,35 @@ _TUSHARE_MIN_INTERVAL = float(os.getenv("TUSHARE_INDEX_MIN_INTERVAL", "1.0"))
 # 全量历史默认起点：Tushare 指数日线数据自 1991 年起
 _TUSHARE_HISTORY_START = "19910101"
 
+# 已确认有数据的 ts_code 后缀（进程级缓存）：000 开头的中证指数需按 .CSI 回退探测，
+# 记住结果后后续请求直接命中，不再多打一次空请求
+_RESOLVED_SUFFIX: dict[str, str] = {}
+
+
+def _candidate_suffixes(index_code: str) -> list[str]:
+    """按优先级列出指数代码可能的 Tushare ts_code 后缀。
+
+    - 9/H 开头为中证指数公司发布的策略/行业/主题指数，只用 .CSI；
+    - 其余按交易所归属取 .SH / .SZ，并以 .CSI 兜底：中证公司发布的部分 000 开头指数
+      （如 000813 细分化工、000941 新能源）在 Tushare 只登记为 .CSI，按 .SH 请求恒为空；
+    - 进程内已确认过的后缀只请求该后缀：节假日或上游尚未更新时请求窗口本就为空，
+      不必再多打一次 .CSI 探测。
+
+    Args:
+        index_code: 指数代码，如 000300。
+
+    Returns:
+        按请求顺序排列的后缀列表，如 [".SH", ".CSI"]。
+    """
+    resolved = _RESOLVED_SUFFIX.get(index_code)
+    if resolved is not None:
+        return [resolved]
+    if index_code.startswith(("9", "H", "h")):
+        return [".CSI"]
+    if index_code_market_prefix(index_code) == "sh":
+        return [".SH", ".CSI"]
+    return [".SZ", ".CSI"]
+
 
 class TushareIndexClient(BaseDataClient):
     """Tushare Pro 指数日线客户端（基于 tushare SDK）。
@@ -30,7 +59,8 @@ class TushareIndexClient(BaseDataClient):
     财务等其余接口。数据来自 Tushare Pro：
     - 需配置 TUSHARE_TOKEN（QUANT_ETF_TUSHARE_TOKEN），未配置时该源不可用；
     - ts_code 格式为 代码 + 交易所后缀：9/H 开头中证指数用 .CSI（如 H30269.CSI），
-      其余沪市指数用 .SH（如 000001.SH）、深市指数用 .SZ（如 399001.SZ）；
+      其余沪市指数用 .SH（如 000001.SH）、深市指数用 .SZ（如 399001.SZ），
+      交易所后缀无数据时回退 .CSI（中证公司发布的 000 开头指数，如 000813.CSI）；
     - 成交量单位手、成交额单位千元，本客户端将成交额 ×1000 归一化为元，
       与 index_daily_bar 表口径保持一致；
     - 免费档有频次限制，调用间按 _TUSHARE_MIN_INTERVAL 节流。
@@ -81,6 +111,9 @@ class TushareIndexClient(BaseDataClient):
     ) -> list[IndexDailyBar]:
         """通过 Tushare Pro 拉取指数日线。
 
+        按 _candidate_suffixes 顺序请求，首个返回数据的后缀即为该指数的 ts_code，
+        并记入进程级缓存；全部后缀为空时返回空列表。
+
         Args:
             index_code: 指数代码，如 000300。
             start_date: 起始日 'YYYYMMDD'，None 表示 19910101。
@@ -90,24 +123,22 @@ class TushareIndexClient(BaseDataClient):
             按日期升序排列的日线数据列表。
         """
         endpoint = "index_daily"
-        if index_code.startswith(("9", "H", "h")):
-            # 中证指数公司发布的策略/行业/主题指数（930/931/932/H 系列）使用 .CSI 后缀
-            suffix = ".CSI"
-        elif index_code_market_prefix(index_code) == "sh":
-            suffix = ".SH"
-        else:
-            suffix = ".SZ"
-        ts_code = f"{index_code}{suffix}"
-        self._log_request(endpoint, {"index_code": index_code, "ts_code": ts_code})
         start = time.perf_counter()
         try:
             pro = self._get_pro()
-            self._throttle()
-            df = pro.index_daily(
-                ts_code=ts_code,
-                start_date=start_date or _TUSHARE_HISTORY_START,
-                end_date=end_date or date.today().strftime("%Y%m%d"),
-            )
+            df = None
+            for suffix in _candidate_suffixes(index_code):
+                ts_code = f"{index_code}{suffix}"
+                self._log_request(endpoint, {"index_code": index_code, "ts_code": ts_code})
+                self._throttle()
+                df = pro.index_daily(
+                    ts_code=ts_code,
+                    start_date=start_date or _TUSHARE_HISTORY_START,
+                    end_date=end_date or date.today().strftime("%Y%m%d"),
+                )
+                if df is not None and not df.empty:
+                    _RESOLVED_SUFFIX[index_code] = suffix
+                    break
             if df is None or df.empty:
                 elapsed = (time.perf_counter() - start) * 1000
                 self._log_response(endpoint, 0, elapsed)

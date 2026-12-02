@@ -24,17 +24,11 @@ class TestSourceName:
         assert client.source_name == "akshare_macro"
 
 
-class TestCPI:
-    """CPI 月度数据。"""
+class TestNoCPI:
+    """AkShare 不提供 CPI（其接口为按发布日排列的环比月率，与同比口径不同）。"""
 
-    def test_fetch_cpi_returns_data(self, client: AkShareMacroClient) -> None:
-        indicators = client.fetch_cpi_monthly()
-        assert len(indicators) > 0
-        assert all(i.indicator_code == "cpi" for i in indicators)
-        assert all(i.unit == "%" for i in indicators)
-        # 验证 period 格式为 YYYY-MM
-        for i in indicators[:5]:
-            assert "-" in i.period, f"period 格式错误: {i.period}"
+    def test_client_has_no_cpi_fetcher(self, client: AkShareMacroClient) -> None:
+        assert not hasattr(client, "fetch_cpi_monthly")
 
 
 class TestPMI:
@@ -67,7 +61,7 @@ class TestFetchAll:
         indicators = client.fetch_all()
         assert len(indicators) > 0
         codes = {i.indicator_code for i in indicators}
-        assert "cpi" in codes, "fetch_all 应包含 CPI"
+        assert "cpi" not in codes, "fetch_all 不应包含 CPI"
         assert "pmi" in codes, "fetch_all 应包含 PMI"
         assert "lpr1y" in codes or "lpr5y" in codes, "fetch_all 应包含 LPR"
         # 验证每条数据都有必要字段

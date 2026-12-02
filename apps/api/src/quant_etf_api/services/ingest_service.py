@@ -274,7 +274,7 @@ class IngestService:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> tuple[list[IndexDailyBar], str]:
-        """多数据源拉取指数日线：OHLC 与成交量都完整才直接采用，否则取缺失最少的来源。
+        """多数据源拉取指数日线：OHLC 与成交量都完整才直接采用，否则取可用日最多的来源。
 
         切换规则（与 AkShareIndexClient.fetch_index_daily 内部降级链口径一致）：
         - 按配置优先级依次调用各 SDK 客户端，任一源抛错或返回空数据时继续降级；
@@ -282,8 +282,9 @@ class IngestService:
         - 成交量缺失或为 0 的交易日超过 1% 也视为不合格（AkShare 历史行情不提供
           成交量，只看 OHLC 会选出整段成交量为 0 的来源）；
         - 首个 OHLC 完整且成交量基本完整的数据源直接采用；
-        - 所有源均不合格时按 (OHLC 缺失日数, 成交量缺失日数) 取最少者，同分时
-          保持配置优先级，并告警（尽量保证有数据可用）；
+        - 所有源均不合格时按 (OHLC 完整日数, 成交量有效日数) 取最多者，同分时
+          保持配置优先级，并告警（尽量保证有数据可用）。按有效日数而非缺失日数比较，
+          是因为各源历史起点不同，只比缺失日数会让历史更短的源胜出；
         - 命中候选源时与前一候选对比共同交易日收盘点位，记录跨源一致性日志。
 
         Args:
@@ -305,6 +306,7 @@ class IngestService:
         best_source = ""
         best_bars: list[IndexDailyBar] = []
         best_missing: tuple[int, int] = (-1, -1)
+        best_valid: tuple[int, int] = (-1, -1)
         for source, client in sources:
             try:
                 bars = client.fetch_index_daily(index_code, start_date, end_date)
@@ -326,6 +328,7 @@ class IngestService:
             volume_missing = _volume_missing_count(bars)
             volume_ok = volume_missing <= len(bars) * _VOLUME_MISSING_TOLERANCE
             missing = (ohlc_missing, volume_missing)
+            valid = (len(bars) - ohlc_missing, len(bars) - volume_missing)
             if ohlc_missing:
                 attempts.append((source, "invalid_ohlc"))
             elif not volume_ok:
@@ -346,7 +349,7 @@ class IngestService:
                 logger.info("指数 %s 日线最终由 %s 提供，共 %d 条", index_code, source, len(bars))
                 self._record_fallbacks(index_code, source, attempts)
                 return bars, source
-            if best_bars and missing < best_missing:
+            if best_bars and valid > best_valid:
                 common, max_diff = compare_index_bar_overlap(best_bars, bars)
                 if max_diff is not None:
                     logger.info(
@@ -357,10 +360,11 @@ class IngestService:
                         common,
                         max_diff,
                     )
-            if not best_bars or missing < best_missing:
+            if not best_bars or valid > best_valid:
                 best_source = source
                 best_bars = bars
                 best_missing = missing
+                best_valid = valid
             logger.warning(
                 "指数 %s 日线源 %s OHLC 缺失 %d 日、成交量缺失 %d 日，视为不合格，继续降级",
                 index_code,
@@ -371,7 +375,7 @@ class IngestService:
 
         if best_bars:
             logger.warning(
-                "指数 %s 所有日线源均不完整，回退到缺失最少的数据源 %s"
+                "指数 %s 所有日线源均不完整，回退到可用日最多的数据源 %s"
                 "（OHLC 缺失 %d 日、成交量缺失 %d 日，共 %d 条）",
                 index_code,
                 best_source,
@@ -810,7 +814,8 @@ class IngestService:
 
         各组独立降级：LPR 接口（shibor_lpr）在 2000 积分档位约 1 次/小时，被限频时只影响
         LPR 组。新增贷款、工业增加值、社零与出口只有 AkShare 来源；美国月度宏观只有 FRED
-        来源（主来源位置为 None 的组直接调用唯一来源）。
+        来源（主来源位置为 None 的组直接调用唯一来源）。CPI 只取 Tushare（兜底位置为 None）：
+        AkShare 可用的 CPI 接口是按发布日排列的环比月率，与同比口径不同，不能混入同一序列。
 
         Returns:
             MacroIndicator 列表（source 标识实际来源）。
@@ -819,7 +824,7 @@ class IngestService:
         akshare_client = AkShareMacroClient()
         us_client = UsMacroClient()
         groups: list[tuple[str, Any, Any]] = [
-            ("CPI", tushare_client.fetch_cpi_monthly, akshare_client.fetch_cpi_monthly),
+            ("CPI", tushare_client.fetch_cpi_monthly, None),
             ("PPI", tushare_client.fetch_ppi, akshare_client.fetch_ppi),
             ("PMI", tushare_client.fetch_pmi, akshare_client.fetch_pmi),
             ("GDP", tushare_client.fetch_gdp, akshare_client.fetch_gdp),
@@ -849,7 +854,7 @@ class IngestService:
                         name,
                         exc,
                     )
-            if not rows:
+            if not rows and akshare_fetch is not None:
                 try:
                     rows = list(akshare_fetch() or [])
                 except Exception as exc:

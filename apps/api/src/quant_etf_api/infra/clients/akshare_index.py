@@ -34,6 +34,13 @@ _FULL_HISTORY_START_EM = "19700101"
 _FULL_HISTORY_START_CSI = "20100101"
 _FULL_HISTORY_END = "20500101"
 
+# 上游成交量/成交额换算到入库口径（手、元）的乘数，按 tushare 同日数据实测：
+# - 中证官网、新浪成交量单位为股，÷100 换算为手；
+# - 中证官网成交金额单位为亿元，×1e8 换算为元；
+# - 腾讯、东方财富成交量本身为手，东方财富成交额本身为元，无需换算。
+_SHARES_TO_LOTS = 0.01
+_YI_TO_YUAN = 1e8
+
 # 模块级共享线程池：超时保护的东财调用复用线程，避免每次调用新建线程池
 _EM_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="akshare-em")
 
@@ -290,7 +297,8 @@ class AkShareIndexClient(BaseDataClient):
 
         使用 ak.stock_zh_index_hist_csindex，覆盖所有中证指数
         （含 930/931/932 自定义指数），同时返回 PE 估值数据。
-        直接使用指数代码（无 sh/sz 前缀）。
+        直接使用指数代码（无 sh/sz 前缀）。成交量单位为股、成交金额单位为亿元，
+        入库前换算为手、元。
 
         Args:
             index_code: 指数代码，如 931743
@@ -320,6 +328,8 @@ class AkShareIndexClient(BaseDataClient):
                 amount_col="成交金额",
                 start_date=start_date,
                 end_date=end_date,
+                volume_scale=_SHARES_TO_LOTS,
+                amount_scale=_YI_TO_YUAN,
             )
             elapsed = (time.perf_counter() - start) * 1000
             self._log_response(endpoint, len(bars), elapsed)
@@ -430,9 +440,9 @@ class AkShareIndexClient(BaseDataClient):
     ) -> list[IndexDailyBar]:
         """通过腾讯源拉取指数日线（主源）。
 
-        ak.stock_zh_index_daily_tx 支持服务端日期过滤，但无成交量列
-        （仅 date/OHLC/amount），且全量历史按年分页请求，拉全量较慢；
-        限定期望日期范围时单请求即可返回。
+        ak.stock_zh_index_daily_tx 支持服务端日期过滤，返回 date/OHLC/amount 列，
+        其中 amount 实为成交量（单位手，与 tushare vol 逐日相等），本源无成交额（补 0）；
+        全量历史按年分页请求，拉全量较慢，限定期望日期范围时单请求即可返回。
 
         Args:
             index_code: 指数代码，如 000300
@@ -457,7 +467,7 @@ class AkShareIndexClient(BaseDataClient):
                 close_col="close",
                 high_col="high",
                 low_col="low",
-                amount_col="amount",
+                volume_col="amount",
                 start_date=start_date,
                 end_date=end_date,
             )
@@ -542,7 +552,8 @@ class AkShareIndexClient(BaseDataClient):
 
         ak.stock_zh_index_daily 无日期参数，始终返回全量历史（本地过滤）；
         深证指数（399xxx）覆盖好且全量拉取快（约 0.5s），但无成交额列（补 0），
-        且上游对大量抓取有封 IP 风险，仅作为其他源全部失败时的兜底。
+        成交量单位为股（入库前换算为手），且上游对大量抓取有封 IP 风险，
+        仅作为其他源全部失败时的兜底。
 
         Args:
             index_code: 指数代码，如 399001
@@ -568,6 +579,7 @@ class AkShareIndexClient(BaseDataClient):
                 volume_col="volume",
                 start_date=start_date,
                 end_date=end_date,
+                volume_scale=_SHARES_TO_LOTS,
             )
             elapsed = (time.perf_counter() - start) * 1000
             self._log_response(endpoint, len(bars), elapsed)
@@ -595,14 +607,11 @@ class AkShareIndexClient(BaseDataClient):
         OHLC 完整性采用严格口径（与 IngestService 多源切换一致）：
         - 请求窗口内开盘/最高/最低/收盘任一缺失（含 NaN、非正值）即视为数据源不合格；
         - 任一源返回空数据或不合格时继续降级到下一源；
-        - 首个 OHLC 完全完整的数据源直接采用（缺失 0 即理论最小值）；
-        - 若所有源均不完整，回退缺失交易日最少的数据源并告警；
+        - 首个 OHLC 完全完整的数据源直接采用；
+        - 若所有源均不完整，回退 OHLC 完整交易日最多的数据源并告警，同分保持降级顺序。
+          按完整日数而非缺失日数比较，是因为各源历史起点不同（中证官网自 2010 年起），
+          只比缺失日数会让历史更短的源胜出；
         - 全部源失败时抛出最后一个源的异常。
-
-        与历史行为差异：
-        - 任一源返回空数据时继续降级（不在空数据处提前结束）；
-        - 完整性阈值从"缺失比例 > 2%"改为"任一缺失即不合格"，
-          兜底策略从"首个有数据的源"改为"缺失交易日最少的数据源"。
 
         Args:
             index_code: 指数代码，如 000300
@@ -623,6 +632,7 @@ class AkShareIndexClient(BaseDataClient):
         best_source: str | None = None
         best_bars: list[IndexDailyBar] | None = None
         best_missing = -1
+        best_valid = -1
         for source_name, fetcher in sources:
             try:
                 bars = fetcher(index_code, start_date, end_date)
@@ -642,11 +652,13 @@ class AkShareIndexClient(BaseDataClient):
                 continue
             missing = ohlc_missing_count(bars)
             if missing > 0:
-                # 数据不完整（如官方源部分历史区间仅收盘价）：记录缺失最少者作为兜底并继续降级
-                if best_bars is None or missing < best_missing:
+                # 数据不完整（如官方源部分历史区间仅收盘价）：记录完整日最多者作为兜底并继续降级
+                valid = len(bars) - missing
+                if best_bars is None or valid > best_valid:
                     best_source = source_name
                     best_bars = bars
                     best_missing = missing
+                    best_valid = valid
                 self._logger.warning(
                     "指数 %s 日线源 %s OHLC 缺失 %d 日，视为不合格，继续降级",
                     index_code,
@@ -663,7 +675,7 @@ class AkShareIndexClient(BaseDataClient):
             return bars
         if best_bars is not None:
             self._logger.warning(
-                "指数 %s 所有日线源 OHLC 均不完整，回退到缺失最少的数据源 %s（缺失 %d 日，共 %d 条）",
+                "指数 %s 所有日线源 OHLC 均不完整，回退到完整日最多的数据源 %s（缺失 %d 日，共 %d 条）",
                 index_code,
                 best_source,
                 best_missing,

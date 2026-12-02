@@ -141,13 +141,14 @@ class TestTushareMacroClient:
         assert rows[0].source == "tushare"
 
     def test_fetch_pmi(self, monkeypatch) -> None:
-        """cn_pmi 取制造业 PMI010000 列。"""
-        df = pd.DataFrame({"MONTH": ["202608"], "PMI010000": [49.8]})
-        fake, _ = _make_fake_tushare({"cn_pmi": lambda **kw: df})
+        """cn_pmi 按小写字段请求并取制造业 pmi010000 列（接口返回小写列名）。"""
+        df = pd.DataFrame({"month": ["202608"], "pmi010000": [49.8]})
+        fake, pro = _make_fake_tushare({"cn_pmi": lambda **kw: df})
         with monkeypatch.context() as mp:
             mp.setitem(sys.modules, "tushare", fake)
             client = TushareMacroClient(token="test-token")
             rows = client.fetch_pmi()
+        assert pro.calls["cn_pmi"][0]["fields"] == "month,pmi010000"
         assert rows[0].period == "2026-08"
         assert rows[0].value == 49.8
         assert rows[0].indicator_code == "pmi"

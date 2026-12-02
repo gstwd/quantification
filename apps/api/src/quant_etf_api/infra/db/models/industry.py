@@ -90,8 +90,9 @@ class IndustryDailyBarModel(Base):
     close_price: Mapped[float | None] = mapped_column(Float, comment="收盘点位")
     prev_close_price: Mapped[float | None] = mapped_column(Float, comment="前收盘点位")
     change_pct: Mapped[float | None] = mapped_column(Float, comment="涨跌幅，单位 %")
-    volume: Mapped[float | None] = mapped_column(Float, comment="成交量")
-    turnover: Mapped[float | None] = mapped_column(Float, comment="成交额")
+    # 单位沿用申万上游口径（亿股/亿元），与 index_daily_bar 的手/元不同，跨表比较前需换算
+    volume: Mapped[float | None] = mapped_column(Float, comment="成交量，单位 亿股")
+    turnover: Mapped[float | None] = mapped_column(Float, comment="成交额，单位 亿元")
     source: Mapped[str] = mapped_column(String(32), default="akshare_sw", comment="数据来源")
     ingested_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, comment="数据入库时间（UTC）"

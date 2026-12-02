@@ -216,6 +216,99 @@ class TestBuildIndexBars:
         bars = _build_index_bars(pd.DataFrame(), "date", "open", "close", "high", "low")
         assert bars == []
 
+    def test_volume_and_amount_scale(self) -> None:
+        """换算系数分别作用于成交量与成交额，缺失值补 0 后不受影响。"""
+        df = pd.DataFrame(
+            {
+                "date": ["2026-01-05", "2026-01-06"],
+                "open": [1.0, 2.0],
+                "close": [1.0, 2.0],
+                "high": [1.0, 2.0],
+                "low": [1.0, 2.0],
+                "volume": [12345600.0, None],
+                "amount": [3.5, None],
+            }
+        )
+        bars = _build_index_bars(
+            df,
+            "date",
+            "open",
+            "close",
+            "high",
+            "low",
+            volume_col="volume",
+            amount_col="amount",
+            volume_scale=0.01,
+            amount_scale=1e8,
+        )
+        assert bars[0].volume == pytest.approx(123456.0)
+        assert bars[0].turnover == pytest.approx(3.5e8)
+        assert bars[1].volume == 0.0
+        assert bars[1].turnover == 0.0
+
+
+# 沪深300 2026-09-15 的 tushare 口径：成交量 142,718,095 手，成交额约 3947.76 亿元
+_HS300_LOTS = 142_718_095.0
+_HS300_YUAN = 394_776_000_000.0
+
+
+class TestEndpointUnitNormalization:
+    """各 AkShare 接口的成交量/成交额按实测单位归一化为手、元（mock 上游，无需网络）。"""
+
+    _MODULE = "quant_etf_api.infra.clients.akshare_index.ak"
+
+    def test_tx_amount_column_is_volume_in_lots(self, client: AkShareIndexClient) -> None:
+        """腾讯源 amount 列实为成交量（手），映射到 volume，成交额补 0。"""
+        df = pd.DataFrame(
+            {
+                "date": ["2026-09-15"],
+                "open": [4473.81],
+                "close": [4450.04],
+                "high": [4496.96],
+                "low": [4444.63],
+                "amount": [_HS300_LOTS],
+            }
+        )
+        with patch(f"{self._MODULE}.stock_zh_index_daily_tx", return_value=df):
+            bars = client._fetch_index_daily_tx("000300", "20260915", "20260915")
+        assert bars[0].volume == pytest.approx(_HS300_LOTS)
+        assert bars[0].turnover == 0.0
+
+    def test_csindex_shares_and_yi_yuan(self, client: AkShareIndexClient) -> None:
+        """中证官网成交量（股）÷100 为手，成交金额（亿元）×1e8 为元。"""
+        df = pd.DataFrame(
+            {
+                "日期": ["2026-09-15"],
+                "开盘": [4473.81],
+                "收盘": [4450.04],
+                "最高": [4496.96],
+                "最低": [4444.63],
+                "成交量": [_HS300_LOTS * 100],
+                "成交金额": [_HS300_YUAN / 1e8],
+            }
+        )
+        with patch(f"{self._MODULE}.stock_zh_index_hist_csindex", return_value=df):
+            bars = client._fetch_index_daily_csi("000300", "20260915", "20260915")
+        assert bars[0].volume == pytest.approx(_HS300_LOTS)
+        assert bars[0].turnover == pytest.approx(_HS300_YUAN)
+
+    def test_sina_shares_to_lots(self, client: AkShareIndexClient) -> None:
+        """新浪成交量（股）÷100 为手，无成交额列补 0。"""
+        df = pd.DataFrame(
+            {
+                "date": ["2026-09-15"],
+                "open": [4473.81],
+                "close": [4450.04],
+                "high": [4496.96],
+                "low": [4444.63],
+                "volume": [_HS300_LOTS * 100],
+            }
+        )
+        with patch(f"{self._MODULE}.stock_zh_index_daily", return_value=df):
+            bars = client._fetch_index_daily_sina("000300", "20260915", "20260915")
+        assert bars[0].volume == pytest.approx(_HS300_LOTS)
+        assert bars[0].turnover == 0.0
+
 
 class TestClientOptimizations:
     """第一轮评审优化点的纯逻辑测试。"""
@@ -356,6 +449,32 @@ class TestFetchDegradation:
             for p in patchers:
                 p.stop()
         assert bars == incomplete
+
+    def test_all_incomplete_prefers_more_valid_days(self, client: AkShareIndexClient) -> None:
+        """都不完整时取 OHLC 完整日最多的源，历史更短但缺失更少的源不胜出。"""
+        short = self._incomplete_bars()  # 3 根缺 1 根 → 完整 2 日
+        start = date(2025, 1, 6)
+        longer = [
+            IndexDailyBar(
+                trade_date=start + timedelta(days=i),
+                open_price=float("nan") if i < 2 else 100.0,
+                close_price=100.0,
+                high_price=101.0,
+                low_price=99.0,
+                volume=1000.0,
+                turnover=0.0,
+            )
+            for i in range(6)
+        ]  # 6 根缺 2 根 → 完整 4 日
+        patchers = self._patch_sources(
+            client, {"tx": [], "csi": short, "em": longer, "zh_a_hist": [], "sina": []}
+        )
+        try:
+            bars = client.fetch_index_daily("H11059")
+        finally:
+            for p in patchers:
+                p.stop()
+        assert bars == longer
 
 
 class TestIndexValuation:

@@ -195,12 +195,15 @@ def _build_index_bars(
     amount_col: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    volume_scale: float = 1.0,
+    amount_scale: float = 1.0,
 ) -> list[IndexDailyBar]:
     """将上游日线 DataFrame 统一转换为 IndexDailyBar 列表。
 
     集中处理各源差异：
     - 日期列类型与列名不同（腾讯/东财为英文列名，中证/通用为中文列名）；
-    - 部分源缺少成交量或成交额列（腾讯无 volume、新浪无 amount），缺失列补 0；
+    - 部分源缺少成交量或成交额列（腾讯、新浪无成交额），缺失列补 0；
+    - 上游成交量/成交额单位不同（股、亿元等），由调用方传入换算系数归一化为手、元；
     - 缺失数值统一转为 NaN（baostock 等源以空字符串表示缺失），
       由上游 OHLC 严格校验（ohlc_missing_count）判定数据源是否合格；
     - 新浪等源不支持服务端日期过滤，统一在本地按 start_date/end_date 过滤。
@@ -213,6 +216,8 @@ def _build_index_bars(
         amount_col: 成交额列名，None 表示该源无成交额（补 0）。
         start_date: 起始日 'YYYYMMDD'，本地过滤下限（含），None 不过滤。
         end_date: 结束日 'YYYYMMDD'，本地过滤上限（含），None 不过滤。
+        volume_scale: 成交量乘数，把上游单位换算为手（上游为股时传 0.01）。
+        amount_scale: 成交额乘数，把上游单位换算为元（上游为亿元时传 1e8）。
 
     Returns:
         按日期升序排列的日线列表。
@@ -226,12 +231,18 @@ def _build_index_bars(
     highs = [float(v) for v in pd.to_numeric(df[high_col], errors="coerce")]
     lows = [float(v) for v in pd.to_numeric(df[low_col], errors="coerce")]
     volumes = (
-        [float(v) for v in pd.to_numeric(df[volume_col], errors="coerce").fillna(0.0)]
+        [
+            float(v) * volume_scale
+            for v in pd.to_numeric(df[volume_col], errors="coerce").fillna(0.0)
+        ]
         if volume_col
         else [0.0] * len(df)
     )
     amounts = (
-        [float(v) for v in pd.to_numeric(df[amount_col], errors="coerce").fillna(0.0)]
+        [
+            float(v) * amount_scale
+            for v in pd.to_numeric(df[amount_col], errors="coerce").fillna(0.0)
+        ]
         if amount_col
         else [0.0] * len(df)
     )

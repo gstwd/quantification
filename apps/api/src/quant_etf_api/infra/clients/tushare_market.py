@@ -349,7 +349,9 @@ class TushareMacroClient(_TushareBaseMixin, BaseDataClient):
         return results
 
     def fetch_pmi(self) -> list[MacroIndicator]:
-        """拉取中国制造业 PMI 月度数据（PMI010000 列）。
+        """拉取中国制造业 PMI 月度数据（pmi010000 列）。
+
+        cn_pmi 的字段名为小写（month、pmi010000），按大写请求会被接口拒绝。
 
         Returns:
             MacroIndicator 列表，period 为 'YYYY-MM'。
@@ -359,16 +361,16 @@ class TushareMacroClient(_TushareBaseMixin, BaseDataClient):
             "cn_pmi",
             start_m="201001",
             end_m=current,
-            fields="MONTH,PMI010000",
+            fields="month,pmi010000",
         )
         results: list[MacroIndicator] = []
         if df is None or df.empty:
             return results
         for _, row in df.iterrows():
-            month = str(row.get("MONTH") or "").strip()
+            month = str(row.get("month") or "").strip()
             if not re.fullmatch(r"\d{6}", month):
                 continue
-            value = _to_float(row.get("PMI010000"))
+            value = _to_float(row.get("pmi010000"))
             if value is None:
                 continue
             period = f"{month[:4]}-{month[4:]}"

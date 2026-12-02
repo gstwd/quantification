@@ -1,4 +1,4 @@
-"""测试 IngestService 多数据源切换编排（优先级、严格 OHLC 校验、最少缺失兜底）。"""
+"""测试 IngestService 多数据源切换编排（优先级、严格 OHLC 校验、可用日最多兜底）。"""
 
 from __future__ import annotations
 
@@ -185,6 +185,31 @@ class TestFetchIndexDailyMultiSource:
         bars, source = svc._fetch_index_daily_multi_source("000300")
         assert source == "tickflow"  # 缺失 1 日 < 缺失 2 日
         assert len(bars) == 3
+
+    def test_fallback_prefers_more_valid_days_over_fewer_missing(self, monkeypatch) -> None:
+        """都不合格时比可用日数：历史更长的源即使缺失日更多也优于历史更短的源。"""
+        svc = _make_service()
+        short = _incomplete_bars(1)  # 3 根缺 1 根 → OHLC 完整 2 日
+        longer = [
+            IndexDailyBar(
+                trade_date=date(2025, 1, 6) + timedelta(days=i),
+                open_price=float("nan") if i < 2 else 100.0,
+                close_price=100.0,
+                high_price=101.0,
+                low_price=99.0,
+                volume=1000.0,
+                turnover=1000000.0,
+            )
+            for i in range(6)
+        ]  # 6 根缺 2 根 → OHLC 完整 4 日
+        sources = [
+            ("tushare", _FakeClient(longer)),
+            ("akshare", _FakeClient(short)),
+        ]
+        monkeypatch.setattr(svc, "_build_index_daily_sources", lambda: sources)
+        bars, source = svc._fetch_index_daily_multi_source("H11059")
+        assert source == "tushare"
+        assert len(bars) == 6
 
     def test_zero_volume_source_falls_through(self, monkeypatch) -> None:
         """OHLC 完整但成交量全为 0 的来源不直接采用，降级到有成交量的来源。"""
