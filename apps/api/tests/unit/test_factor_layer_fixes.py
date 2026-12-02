@@ -31,6 +31,7 @@ from quant_etf_api.factors.builtins.monthly import MonthlyStreakComputer
 from quant_etf_api.factors.builtins.technical import DonchianHighComputer, RSIComputer
 from quant_etf_api.factors.builtins.volume import AmountRatioComputer, VolumeRatioComputer
 from quant_etf_api.factors.catalog import OHLC_DEPENDENT_TEMPLATE_IDS, build_default_registry
+from quant_etf_api.factors import compute as compute_module
 from quant_etf_api.factors.compute import FactorComputeService
 from quant_etf_api.factors.macro_period import (
     latest_value_as_of,
@@ -425,8 +426,9 @@ class TestComputeOrchestration:
         assert day[("000300", "breadth_ma_pct")] == day[("000905", "breadth_ma_pct")]
         assert day[("000300", "breadth_ma_pct")] is not None
 
-    def test_panel_axis_covers_requested_range(self) -> None:
-        """多日请求的面板轴覆盖整个区间并向前预留 332 个交易日预热。"""
+    @pytest.mark.parametrize("window_days", [333, 20, 1])
+    def test_panel_axis_covers_requested_range(self, window_days: int) -> None:
+        """多日请求的面板轴覆盖整个区间，并按窗口向前预留 window-1 个交易日预热。"""
         all_days = [date(2020, 1, 1) + timedelta(days=k) for k in range(2000)]
         service = FactorComputeService(MagicMock(), build_default_registry())
 
@@ -439,10 +441,47 @@ class TestComputeOrchestration:
 
         with patch("quant_etf_api.factors.compute.IndexDailyBarRepository", _Repo):
             start, end = date(2023, 1, 1), date(2024, 6, 30)
-            axis = service._panel_calculation_dates(start, end)
+            axis = service._panel_calculation_dates(start, end, window_days)
         assert axis[-1] == end
         first_target = axis.index(start)
-        assert first_target == 332
+        assert first_target == window_days - 1
+
+    @pytest.mark.parametrize(
+        ("factor_id", "params", "expected"),
+        [
+            ("index_diffusion_ratio", {}, 333),
+            ("rrg_industry_match_score", {}, 1),
+            ("constituent_turnover", {"window": 20}, 20),
+            ("constituent_mainflow", {"window": 5}, 5),
+            ("constituent_valuation", {}, 1),
+        ],
+    )
+    def test_panel_window_follows_factor_declaration(
+        self, factor_id: str, params: dict[str, Any], expected: int
+    ) -> None:
+        """面板预热窗口取因子声明的 panel_window_days，而非统一按最长窗口。"""
+        instance = build_default_registry().resolve_params(factor_id, params)
+        assert compute_module._panel_window_days([instance]) == expected
+
+    def test_panel_window_takes_max_and_adds_series_window(self) -> None:
+        """多个面板因子取最长窗口；派生因子时序窗口在其上额外预留。"""
+        registry = build_default_registry()
+        instances = [
+            registry.resolve_params("constituent_turnover", {"window": 20}),
+            registry.resolve_params("constituent_valuation", {}),
+        ]
+        assert compute_module._panel_window_days(instances) == 20
+        service = FactorComputeService(MagicMock(), registry)
+        target = date(2024, 6, 28)
+        with (
+            patch.object(service, "_panel_calculation_dates", return_value=[target]) as axis,
+            patch.object(service, "build_panel_context", return_value={}),
+            patch("quant_etf_api.factors.compute.IndexDailyBarRepository"),
+            patch("quant_etf_api.factors.compute.IndexValuationRepository"),
+            patch.object(service, "_load_macro_indicators", return_value={}),
+        ):
+            service.build_context(instances, ["000300"], [target], panel_extra_days=10)
+        assert axis.call_args.args == (target, target, 30)
 
 
 # ── 行业选择缓存 ─────────────────────────────────────────────────────────

@@ -46,9 +46,10 @@ from quant_etf_api.schemas.signal import FactorRow
 
 logger = logging.getLogger(__name__)
 
-# 指数扩散的 160 日均线、150 日快线与 25 日慢线需要 333 个连续交易日（含目标日）。
+# 未声明 panel_window_days 的面板因子按最长窗口预热：指数扩散的 160 日均线、
+# 150 日快线与 25 日慢线需要 333 个连续交易日（含目标日）。
 _PANEL_FACTOR_WINDOW_DAYS = 333
-# 面板装配的回看折算天数：333 个交易日约需 550 自然日，加缓冲取 800。
+# 面板交易日轴的自然日回看下限：333 个交易日约需 550 自然日，加缓冲取 800。
 _PANEL_LOOKBACK_CALENDAR_DAYS = 800
 
 _PANEL_DATA_NAMES = {
@@ -176,6 +177,7 @@ class FactorComputeService:
         *,
         panel_dates: Sequence[date] | None = None,
         include_panels: bool = True,
+        panel_extra_days: int = 0,
     ) -> FactorContext:
         """按本次实际参数装配因子计算上下文。
 
@@ -188,6 +190,8 @@ class FactorComputeService:
             dates: 需要产出因子值的交易日（升序）。
             panel_dates: 面板装配所需的连续交易日轴；None 时按复合因子窗口推导。
             include_panels: 是否装配成分股、行业归属等复合因子的高成本面板。
+            panel_extra_days: 面板轴在因子自身窗口之外额外向前预留的交易日数
+                （派生因子时序函数的窗口）。
 
         Returns:
             填充了 index_bars / index_valuation / macro_indicators / panels 的 FactorContext。
@@ -226,9 +230,11 @@ class FactorComputeService:
         axis = (
             list(panel_dates)
             if panel_dates
-            else self._panel_calculation_dates(min(dates), end_date)
+            else self._panel_calculation_dates(
+                min(dates), end_date, _panel_window_days(panel_instances) + panel_extra_days
+            )
         )
-        ctx.panels = self.build_panel_context(instance_list, index_codes, axis, lookback_days)
+        ctx.panels = self.build_panel_context(instance_list, index_codes, axis)
         return ctx
 
     def build_panel_context(
@@ -236,7 +242,6 @@ class FactorComputeService:
         instances: Sequence[FactorInstance],
         index_codes: Sequence[str],
         dates: Sequence[date],
-        lookback_days: int | None = None,
     ) -> dict[str, Any]:
         """按本次实例装配复合因子面板。
 
@@ -246,7 +251,6 @@ class FactorComputeService:
             instances: 本次计算的因子实例。
             index_codes: 指数代码列表。
             dates: 面板所需的连续交易日轴。
-            lookback_days: 本次最大回望自然日数；None 时按实例推导。
 
         Returns:
             面板字典；无面板类实例或输入不完整时为空字典。
@@ -261,11 +265,6 @@ class FactorComputeService:
         ]
         if not panel_instances or not index_codes or not dates:
             return {}
-        lookback = (
-            lookback_days
-            if lookback_days is not None
-            else FactorTemplateRegistry.max_lookback_days(instance_list)
-        )
         include_industry = any(
             _INDUSTRY_PANEL_DATA_NAMES.intersection(instance.template.required_data)
             for instance in panel_instances
@@ -279,7 +278,7 @@ class FactorComputeService:
             "stock_closes" in instance.template.required_data for instance in panel_instances
         )
         return self._build_panels(
-            list(index_codes), list(dates), lookback, include_industry, stock_tables, include_closes
+            list(index_codes), list(dates), include_industry, stock_tables, include_closes
         )
 
     def _load_macro_indicators(self, include_market: bool = False) -> dict[str, dict[str, float]]:
@@ -300,32 +299,38 @@ class FactorComputeService:
             indicators.update(MarketIndicatorRepository(self._db).find_all_as_map())
         return indicators
 
-    def _panel_calculation_dates(self, start_date: date, end_date: date) -> list[date]:
+    def _panel_calculation_dates(
+        self, start_date: date, end_date: date, window_days: int
+    ) -> list[date]:
         """获取复合因子所需的连续交易日计算轴。
 
         计算轴覆盖 [start_date, end_date] 的全部交易日，并向前预留
-        ``_PANEL_FACTOR_WINDOW_DAYS - 1`` 个交易日作为预热，保证区间首日起即可
-        产出完整窗口的复合因子值（单日请求时等价于截止日及此前 332 个交易日）。
+        ``window_days - 1`` 个交易日作为预热，保证区间首日起即可产出完整窗口的
+        复合因子值（单日请求时等价于截止日及此前 window_days - 1 个交易日）。
+        预热只按本次因子实际需要的窗口取，短窗口因子不必装配长窗口的个股数据。
         交易日以已落库的指数日线为准，避免请求线程调用外部交易日历。
 
         Args:
             start_date: 需要产出因子值的首个交易日。
             end_date: 计算轴的截止交易日。
+            window_days: 产出单日值所需的连续交易日数（含当日）。
 
         Returns:
             升序交易日列表。
         """
+        window = max(1, window_days)
+        # 交易日约占自然日 2/3，按两倍折算留足缓冲
+        calendar_days = max(_PANEL_LOOKBACK_CALENDAR_DAYS, window * 2)
         dates = IndexDailyBarRepository(self._db).find_all_trading_dates(
-            start_date - timedelta(days=_PANEL_LOOKBACK_CALENDAR_DAYS), end_date
+            start_date - timedelta(days=calendar_days), end_date
         )
         first_target = bisect.bisect_left(dates, start_date)
-        return dates[max(0, first_target - (_PANEL_FACTOR_WINDOW_DAYS - 1)) :]
+        return dates[max(0, first_target - (window - 1)) :]
 
     def _build_panels(
         self,
         index_codes: list[str],
         dates: list[date],
-        lookback_days: int,
         include_industry_panels: bool,
         stock_tables: Sequence[str] = (),
         include_stock_closes: bool = True,
@@ -335,7 +340,6 @@ class FactorComputeService:
         Args:
             index_codes: 指数代码列表。
             dates: 面板所需的连续交易日轴。
-            lookback_days: 本次最大回望自然日数。
             include_industry_panels: 是否装配 RRG 所需的行业选择与暴露面板。
             stock_tables: 需要装配的个股日频表（成分聚合因子）。
             include_stock_closes: 是否加载成员股收盘序列（成分扩散类模板需要）。
@@ -350,7 +354,6 @@ class FactorComputeService:
         return IndexFactorPanelService(self._db).build_panels(
             index_codes=index_codes,
             dates=dates,
-            lookback_natural_days=lookback_days,
             include_industry_panels=include_industry_panels,
             stock_tables=stock_tables,
             include_stock_closes=include_stock_closes,
@@ -411,6 +414,7 @@ class FactorComputeService:
             target_dates,
             panel_dates=panel_dates,
             include_panels=include_panels,
+            panel_extra_days=series_window,
         )
         # 求值轴：不含时序函数时即目标日；含时序函数时向前扩展
         eval_dates = (
@@ -906,6 +910,24 @@ def _assert_unique_instance_ids(instances: Sequence[FactorInstance]) -> None:
                 f"{existing} 与 {key}；同一模板的不同参数必须用不同别名区分"
             )
         seen[instance.instance_id] = key
+
+
+def _panel_window_days(instances: Sequence[FactorInstance]) -> int:
+    """返回本次面板因子产出单日值所需的最长连续交易日数（含当日）。
+
+    Args:
+        instances: 依赖复合面板的因子实例。
+
+    Returns:
+        各实例 ``panel_window_days`` 的最大值；未声明的实例按最长面板窗口计。
+    """
+    return max(
+        (
+            instance.computer.spec.panel_window_days or _PANEL_FACTOR_WINDOW_DAYS
+            for instance in instances
+        ),
+        default=_PANEL_FACTOR_WINDOW_DAYS,
+    )
 
 
 def _needs_panels(instances: Sequence[FactorInstance], instance_ids: Sequence[str]) -> bool:

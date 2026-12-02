@@ -101,6 +101,8 @@ class _ConstituentComputer:
             required_data=["index_membership", *self.tables],
             lookback_days=period_lookback_days(self._window),
             value_shape=VALUE_SHAPE_ASSET,
+            # 滚动窗口内的逐日聚合值都来自面板轴，目标日前需预留 window-1 个交易日
+            panel_window_days=self._window,
         )
 
     def compute(self, index_code: str, trade_date: date, ctx: FactorContext) -> FactorValue:

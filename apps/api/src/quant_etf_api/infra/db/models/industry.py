@@ -141,7 +141,13 @@ class StockDailyCloseModel(Base):
     __tablename__ = "stock_daily_close"
     __table_args__ = (
         UniqueConstraint("trade_date", "stock_code", name="uq_stock_daily_close"),
-        Index("ix_stock_daily_close_code_date", "stock_code", "trade_date"),
+        # 覆盖收盘列：成分扩散按 (个股集合, 日期区间) 读收盘时走 index-only scan
+        Index(
+            "ix_stock_daily_close_code_date_cover",
+            "stock_code",
+            "trade_date",
+            postgresql_include=["close"],
+        ),
         # 系统状态接口需要 max(ingested_at)，无索引时该聚合需全表扫描约 1250 万行
         Index("ix_stock_daily_close_ingested_at", "ingested_at"),
     )

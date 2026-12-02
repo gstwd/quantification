@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import logging
+import weakref
 from datetime import date
 from typing import Any
 
-import logging
+import numpy as np
 
 from quant_etf_api.factors.base import (
     FactorContext,
@@ -52,23 +54,119 @@ def _default_rrg_match_params() -> dict[str, Any]:
     }
 
 
-def _asof_members(
-    membership: dict[str, Any],
-    index_code: str,
-    trade_date: date,
-) -> list[dict[str, Any]]:
-    """返回指数在 trade_date 当日的成分列表（含 stock_code/weight）。"""
-    rows = membership.get(index_code) or {}
-    return list(rows.get(trade_date) or [])
-
-
 _UNMAPPED_INDUSTRY = "__unmapped__"
 _INDEX_DIFFUSION_CALCULATION_VERSION = "2026-09-index-diffusion-ma-v2"
 _RRG_MATCH_CALCULATION_VERSION = "2026-09-rrg-diffusion-source-v2"
 
 
+def _member_vector(
+    members: list[dict[str, Any]],
+    stock_index: dict[str, int],
+    weighting_mode: str,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """成分列表 → (收盘矩阵列下标, 权重, 是否按指数权重)。
+
+    无收盘序列的成分不进入列下标（计入成分数、不计有效样本）。
+
+    Args:
+        members: 当日成分（含 stock_code/weight）。
+        stock_index: 个股代码 → 收盘矩阵列下标。
+        weighting_mode: index_weight 时成分权重齐全才按权重，否则等权。
+
+    Returns:
+        按成分顺序排列的列下标、权重与加权口径。
+    """
+    use_index_weight = weighting_mode == "index_weight" and all(
+        member.get("weight") is not None and float(member["weight"]) >= 0 for member in members
+    )
+    columns: list[int] = []
+    weights: list[float] = []
+    for member in members:
+        column = stock_index.get(member["stock_code"])
+        if column is None:
+            continue
+        columns.append(column)
+        weights.append(float(member["weight"]) if use_index_weight else 1.0)
+    return np.array(columns, dtype=np.intp), np.array(weights, dtype=np.float64), use_index_weight
+
+
+def _sequential_sum(values: np.ndarray) -> float:
+    """按元素顺序逐个累加（与逐成分累加的浮点结果逐位一致）。
+
+    Args:
+        values: 一维数组。
+
+    Returns:
+        累加和；空数组为 0.0。
+    """
+    # cumsum 严格按顺序累加，sum 的成对求和会在末位产生差异
+    return float(np.cumsum(values)[-1]) if values.size else 0.0
+
+
+def _trend_states(closes: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarray]:
+    """逐交易日、逐个股判定均线样本是否有效以及收盘是否站上均线。
+
+    窗口内（含当日）任一交易日缺收盘即为无效样本，不回退、不压缩窗口；窗口和按
+    交易日顺序逐日累加，均线与逐日求和后除以窗口长度的结果逐位一致。
+
+    Args:
+        closes: 交易日 × 个股 收盘矩阵（缺失为 NaN）。
+        window: 均线窗口（交易日）。
+
+    Returns:
+        (有效样本掩码, 站上均线掩码)，形状同 closes；窗口未满的交易日全部无效。
+    """
+    rows, cols = closes.shape
+    valid = np.zeros((rows, cols), dtype=bool)
+    bullish = np.zeros((rows, cols), dtype=bool)
+    if window < 1 or rows < window:
+        return valid, bullish
+    span = rows - window + 1
+    total = np.zeros((span, cols), dtype=np.float64)
+    for offset in range(window):
+        total += closes[offset : offset + span]
+    latest = closes[window - 1 :]
+    complete = np.isfinite(total)
+    valid[window - 1 :] = complete
+    with np.errstate(invalid="ignore"):
+        bullish[window - 1 :] = complete & (latest > total / window)
+    return valid, bullish
+
+
+def _align_closes(closes_panel: dict[str, Any], ordered_dates: list[date]) -> np.ndarray:
+    """把收盘面板按计算交易日轴重排（面板缺少的交易日整行为 NaN）。
+
+    Args:
+        closes_panel: ``{"dates", "stock_index", "values"}`` 收盘面板。
+        ordered_dates: 计算交易日轴（升序）。
+
+    Returns:
+        行与 ordered_dates 对齐的收盘矩阵。
+    """
+    values: np.ndarray = closes_panel["values"]
+    panel_dates = list(closes_panel["dates"])
+    if panel_dates == ordered_dates:
+        return values
+    position = {day: i for i, day in enumerate(panel_dates)}
+    aligned = np.full((len(ordered_dates), values.shape[1]), np.nan, dtype=np.float64)
+    for row, day in enumerate(ordered_dates):
+        source = position.get(day)
+        if source is not None:
+            aligned[row] = values[source]
+    return aligned
+
+
 class IndexDiffusionRatioComputer:
-    """指数成分 MA 扩散占比（默认 160/150/25，成分权重优先）。"""
+    """指数成分 MA 扩散占比（默认 160/150/25，成分权重优先）。
+
+    均线状态只依赖收盘面板，与指数无关：同一计算器对同一面板逐指数调用时只算一次。
+    """
+
+    def __init__(self) -> None:
+        """初始化均线状态缓存（弱引用收盘矩阵，不延长面板生命周期）。"""
+        self._state_cache: (
+            tuple[weakref.ref[np.ndarray], list[date], int, np.ndarray, np.ndarray] | None
+        ) = None
 
     @property
     def spec(self) -> FactorSpec:
@@ -90,7 +188,42 @@ class IndexDiffusionRatioComputer:
             default_params=_default_diffusion_params(),
             # 快线为成分占比（0-100）
             native_0_100=True,
+            # 160 日均线 + 150 日快线 + 25 日慢线首尾相接：160 + 150 + 25 - 2
+            panel_window_days=333,
         )
+
+    def _trend_states(
+        self,
+        closes_panel: dict[str, Any],
+        ordered_dates: list[date],
+        trend_window: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """返回计算轴上的均线有效 / 站上均线掩码（同一面板与交易日轴复用缓存）。
+
+        Args:
+            closes_panel: 收盘面板；为空时所有样本无效。
+            ordered_dates: 计算交易日轴（升序）。
+            trend_window: 均线窗口。
+
+        Returns:
+            (有效样本掩码, 站上均线掩码)，行与 ordered_dates 对齐。
+        """
+        values = closes_panel.get("values")
+        if values is None:
+            empty = np.zeros((len(ordered_dates), 0), dtype=bool)
+            return empty, empty
+        # 读一次再比较，并发请求替换缓存时不会读到另一面板的半份状态
+        cached = self._state_cache
+        if (
+            cached is not None
+            and cached[0]() is values
+            and cached[1] == ordered_dates
+            and cached[2] == trend_window
+        ):
+            return cached[3], cached[4]
+        valid, bullish = _trend_states(_align_closes(closes_panel, ordered_dates), trend_window)
+        self._state_cache = (weakref.ref(values), list(ordered_dates), trend_window, valid, bullish)
+        return valid, bullish
 
     def compute(self, index_code: str, trade_date: date, ctx: FactorContext) -> FactorValue:
         """计算单日指数成分扩散占比。"""
@@ -110,8 +243,10 @@ class IndexDiffusionRatioComputer:
         fast_window = int(params["fast_window"])
         slow_window = int(params["slow_window"])
         weighting_mode = str(params["weighting_mode"])
-        closes = ctx.panels.get("stock_closes") or {}
+        closes_panel = ctx.panels.get("stock_closes") or {}
         membership = ctx.panels.get("index_membership") or {}
+        daily_members = membership.get(index_code) or {}
+        stock_index: dict[str, int] = closes_panel.get("stock_index") or {}
 
         logger.debug(
             "扩散因子开始计算: index=%s dates=%d trend=%d fast=%d slow=%d closes=%d",
@@ -120,16 +255,16 @@ class IndexDiffusionRatioComputer:
             trend_window,
             fast_window,
             slow_window,
-            len(closes),
+            len(stock_index),
         )
-        position = {trade_date: i for i, trade_date in enumerate(ordered_dates)}
+        valid_state, bullish_state = self._trend_states(closes_panel, ordered_dates, trend_window)
+        # 同一生效区间的成分列表在各交易日共享，列下标与权重按列表对象只构造一次
+        vectors: dict[int, tuple[np.ndarray, np.ndarray, bool]] = {}
         ratio_by_date: dict[date, float | None] = {}
         diagnostics: dict[date, dict[str, int | float | None]] = {}
-        for trade_date in ordered_dates:
-            members = _asof_members(membership, index_code, trade_date)
+        for row, trade_date in enumerate(ordered_dates):
+            members = daily_members.get(trade_date) or []
             member_count = len(members)
-            valid = 0
-            bullish = 0
             if not members:
                 ratio_by_date[trade_date] = None
                 diagnostics[trade_date] = {
@@ -141,32 +276,18 @@ class IndexDiffusionRatioComputer:
                     "weighting_mode": "equal",
                 }
                 continue
-            window_start = position[trade_date] - trend_window + 1
-            ma_dates = (
-                ordered_dates[window_start : position[trade_date] + 1] if window_start >= 0 else []
-            )
-            use_index_weight = weighting_mode == "index_weight" and all(
-                member.get("weight") is not None and float(member["weight"]) >= 0
-                for member in members
-            )
-            valid_weight = 0.0
-            bullish_weight = 0.0
-            for member in members:
-                code = member["stock_code"]
-                series = closes.get(code)
-                if not series or len(ma_dates) != trend_window:
-                    continue
-                # 必须精确命中窗口内每个交易日，禁止停牌/缺口时回退或压缩均线窗口。
-                latest = series.get(trade_date)
-                history = [series.get(day) for day in ma_dates]
-                if latest is None or any(close is None for close in history):
-                    continue
-                valid += 1
-                member_weight = float(member["weight"]) if use_index_weight else 1.0
-                valid_weight += member_weight
-                if latest > sum(history) / trend_window:
-                    bullish += 1
-                    bullish_weight += member_weight
+            vector = vectors.get(id(members))
+            if vector is None:
+                vector = _member_vector(members, stock_index, weighting_mode)
+                vectors[id(members)] = vector
+            columns, weights, use_index_weight = vector
+            # 均线窗口必须精确命中每个交易日，停牌/缺口不回退、不压缩窗口（见 _trend_states）
+            valid_mask = valid_state[row, columns]
+            bullish_mask = bullish_state[row, columns]
+            valid = int(valid_mask.sum())
+            bullish = int(bullish_mask.sum())
+            valid_weight = _sequential_sum(weights[valid_mask])
+            bullish_weight = _sequential_sum(weights[bullish_mask])
             ratio_by_date[trade_date] = bullish_weight / valid_weight if valid_weight > 0 else None
             diagnostics[trade_date] = {
                 "member_count": member_count,
@@ -273,6 +394,8 @@ class RRGIndustryMatchComputer:
             default_params=_default_rrg_match_params(),
             # 重合占比口径（0-100）
             native_0_100=True,
+            # 只用目标日的行业选择与成分暴露；行业选择的 warm-up 由行业面板自行向前取数
+            panel_window_days=1,
         )
 
     def compute(self, index_code: str, trade_date: date, ctx: FactorContext) -> FactorValue:

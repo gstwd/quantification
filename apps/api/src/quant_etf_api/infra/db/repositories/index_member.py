@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
-from sqlalchemy import and_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from quant_etf_api.infra.db.models.core import IndexMemberEventModel
@@ -33,6 +34,56 @@ class IndexMemberEventRepository(BaseRepository):
             IndexMemberEventModel.start_date.asc(),
             IndexMemberEventModel.stock_code.asc(),
         ).all()
+
+    def find_panel_rows(
+        self,
+        index_codes: Sequence[str],
+        start: date,
+        end: date,
+    ) -> list[Any]:
+        """一次查询多指数在 [start, end] 内会生效的成分事件（列投影轻量行）。
+
+        成分事件按起始日首尾相接，区间首日命中的是不晚于 start 的最后一个起点，
+        更早的起点不会再生效；因此每个指数只取该起点及之后、不晚于 end 的事件，
+        避免把全部历史成分载入为 ORM 对象。
+
+        Args:
+            index_codes: 指数代码列表。
+            start: 区间首个交易日。
+            end: 区间截止交易日。
+
+        Returns:
+            ``(index_code, stock_code, weight, start_date, snapshot_type)`` 元组列表，
+            按指数、起始日、股票升序。
+        """
+        if not index_codes:
+            return []
+        model = IndexMemberEventModel
+        codes = list(index_codes)
+        floors = (
+            select(model.index_code, func.max(model.start_date).label("floor"))
+            .where(model.index_code.in_(codes), model.start_date <= start)
+            .group_by(model.index_code)
+            .subquery()
+        )
+        statement = (
+            select(
+                model.index_code,
+                model.stock_code,
+                model.weight,
+                model.start_date,
+                model.snapshot_type,
+            )
+            .outerjoin(floors, floors.c.index_code == model.index_code)
+            .where(
+                model.index_code.in_(codes),
+                model.start_date <= end,
+                # 区间首日前没有任何事件的指数不设下限
+                or_(floors.c.floor.is_(None), model.start_date >= floors.c.floor),
+            )
+            .order_by(model.index_code, model.start_date, model.stock_code)
+        )
+        return list(self._db.execute(statement))
 
     def find_members_asof(
         self,

@@ -3,7 +3,7 @@
 为 rrg_industry_match_score / index_diffusion_ratio 组装 FactorContext
 所需的 panels：
 - index_membership：指数成分事件按日期的有效成员（含权重）；
-- stock_closes：成员股收盘；
+- stock_closes：成员股收盘（交易日 × 个股 矩阵）；
 - industry_selection：从原始行业行情按研报信号产生的每日选中行业集合；
 - index_industry_exposure：指数成分的申万行业暴露（有权重按权重，否则
   等权），用于与选中行业集合计算重合度。
@@ -15,7 +15,7 @@ import bisect
 import logging
 import threading
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 import numpy as np
@@ -31,7 +31,6 @@ from quant_etf_api.domain.industry.selection import (
 )
 from quant_etf_api.factors.builtins.constituent import STOCK_PANEL_FIELDS
 from quant_etf_api.factors.builtins.index_panel_factors import _UNMAPPED_INDUSTRY
-from quant_etf_api.infra.db.models.core import IndexMemberEventModel
 from quant_etf_api.infra.db.models.industry import IndustryMembershipEventModel
 from quant_etf_api.infra.db.repositories.index_member import IndexMemberEventRepository
 from quant_etf_api.infra.db.repositories.stock_daily import (
@@ -99,7 +98,6 @@ class IndexFactorPanelService:
         self,
         index_codes: list[str],
         dates: list[date],
-        lookback_natural_days: int = 820,
         include_industry_panels: bool = True,
         calculate_industry_selection: bool = False,
         stock_tables: Sequence[str] = (),
@@ -109,8 +107,7 @@ class IndexFactorPanelService:
 
         Args:
             index_codes: 指数代码列表。
-            dates: 需要产出的交易日（升序）。
-            lookback_natural_days: 为成分扩散预留的个股收盘回看窗口。
+            dates: 面板交易日轴（升序，已含因子窗口所需的预热交易日）。
             include_industry_panels: 是否加载 RRG 匹配度所需的行业选择和行业暴露面板。
                 单日扩散调试只需成分与个股收盘，传 False 可避免无关的行业表查询。
             calculate_industry_selection: 保留兼容参数，行业选择始终从原始行业行情即时计算。
@@ -133,11 +130,7 @@ class IndexFactorPanelService:
             include_industry_panels,
         )
         membership = self._build_membership(index_codes, dates)
-        closes = (
-            self._build_stock_closes(membership, dates, lookback_natural_days)
-            if include_stock_closes
-            else {}
-        )
+        closes = self._build_stock_closes(membership, dates) if include_stock_closes else {}
         # 行业选择直接从原始行业日线计算，避免依赖独立的行业因子物化表。
         selection = (
             self._build_industry_selection_from_source(dates) if include_industry_panels else {}
@@ -156,7 +149,8 @@ class IndexFactorPanelService:
         membership_rows = sum(
             len(members) for daily in membership.values() for members in daily.values()
         )
-        stock_close_points = sum(len(series) for series in closes.values())
+        close_values = closes.get("values")
+        stock_close_points = int(np.isfinite(close_values).sum()) if close_values is not None else 0
         stock_fields = (
             self._build_stock_fields(membership, dates, stock_tables) if stock_tables else {}
         )
@@ -173,7 +167,7 @@ class IndexFactorPanelService:
                 "calculation_date_count": len(dates),
                 "index_count": len(index_codes),
                 "membership_row_count": membership_rows,
-                "stock_count": len(closes),
+                "stock_count": len(closes.get("stock_index") or {}),
                 "stock_close_point_count": stock_close_points,
             },
         }
@@ -186,44 +180,36 @@ class IndexFactorPanelService:
         dates: list[date],
     ) -> dict[str, dict[date, list[dict[str, Any]]]]:
         """按日期展开每只指数的有效成分（事件区间前向沿用）。"""
-        repo = IndexMemberEventRepository(self._db)
+        by_index: dict[str, dict[date, list[dict[str, Any]]]] = {}
+        rows = IndexMemberEventRepository(self._db).find_panel_rows(
+            index_codes, dates[0], dates[-1]
+        )
+        for index_code, stock_code, weight, start_date, snapshot_type in rows:
+            by_index.setdefault(index_code, {}).setdefault(start_date, []).append(
+                {
+                    "stock_code": stock_code,
+                    "weight": weight,
+                    "start_date": start_date,
+                    "snapshot_type": snapshot_type,
+                }
+            )
         result: dict[str, dict[date, list[dict[str, Any]]]] = {}
         for index_code in index_codes:
-            events = repo.find_events(index_code)
-            # 为 PIT 取样补齐 end_date：下一事件 start_date - 1；当前快照
-            # （end_date=None）沿用至最新日期
-            by_start: dict[date, list[IndexMemberEventModel]] = {}
-            for event in events:
-                by_start.setdefault(event.start_date, []).append(event)
+            by_start = by_index.get(index_code) or {}
             starts = sorted(by_start)
-            ends: dict[date, date | None] = {}
-            for i, start in enumerate(starts):
-                ends[start] = starts[i + 1] - timedelta(days=1) if i + 1 < len(starts) else None
             # 同一生效起点的成员列表只构造一次，各交易日共享（只读）
             merged_by_start: dict[date, list[dict[str, Any]]] = {}
             effective: dict[date, list[dict[str, Any]]] = {}
             for trade_date in dates:
-                # 区间按起始日首尾相接，命中的只能是不晚于交易日的最后一个起点
+                # 区间按起始日首尾相接（下一事件起点前一日结束，最后一段沿用至最新日期），
+                # 命中的只能是不晚于交易日的最后一个起点
                 position = bisect.bisect_right(starts, trade_date) - 1
                 if position < 0:
                     continue
                 start = starts[position]
-                end = ends.get(start)
-                if end is not None and trade_date > end:
-                    continue
                 members = merged_by_start.get(start)
                 if members is None:
-                    members = _merge_members_by_stock(
-                        [
-                            {
-                                "stock_code": event.stock_code,
-                                "weight": event.weight,
-                                "start_date": event.start_date,
-                                "snapshot_type": event.snapshot_type,
-                            }
-                            for event in by_start[start]
-                        ]
-                    )
+                    members = _merge_members_by_stock(by_start[start])
                     merged_by_start[start] = members
                 if members:
                     effective[trade_date] = members
@@ -234,23 +220,38 @@ class IndexFactorPanelService:
         self,
         membership: dict[str, dict[date, list[dict[str, Any]]]],
         dates: list[date],
-        lookback_natural_days: int,
-    ) -> dict[str, dict[date, float | None]]:
-        """加载成员股在 [区间起点-lookback, 区间终点] 内的收盘序列。"""
-        stock_codes = {
-            member["stock_code"]
-            for daily in membership.values()
-            for members in daily.values()
-            for member in members
-        }
-        if not stock_codes:
+    ) -> dict[str, Any]:
+        """把成员股在面板交易日轴内的收盘装配成 交易日 × 个股 的 float64 矩阵。
+
+        扩散类因子只在面板轴上取均线窗口（轴已含预热交易日），轴外的收盘用不到。
+        保持 float64 与库内收盘逐位一致，均线比较不引入精度差异。
+
+        Args:
+            membership: 指数成分面板。
+            dates: 面板交易日轴（升序）。
+
+        Returns:
+            ``{"dates", "stock_index", "values"}``（缺失为 NaN）；无成员时为空。
+        """
+        stock_codes = sorted(
+            {
+                member["stock_code"]
+                for daily in membership.values()
+                for members in daily.values()
+                for member in members
+            }
+        )
+        if not stock_codes or not dates:
             return {}
-        start = dates[0] - timedelta(days=lookback_natural_days)
-        rows = StockDailyCloseRepository(self._db).find_close_rows(start, dates[-1], stock_codes)
-        closes: dict[str, dict[date, float | None]] = {}
+        date_index = {day: i for i, day in enumerate(dates)}
+        stock_index = {code: j for j, code in enumerate(stock_codes)}
+        values = np.full((len(dates), len(stock_codes)), np.nan, dtype=np.float64)
+        rows = StockDailyCloseRepository(self._db).find_close_rows(dates[0], dates[-1], stock_codes)
         for trade_date, stock_code, close in rows:
-            closes.setdefault(stock_code, {})[trade_date] = close
-        return closes
+            i = date_index.get(trade_date)
+            if i is not None and close is not None:
+                values[i, stock_index[stock_code]] = close
+        return {"dates": list(dates), "stock_index": stock_index, "values": values}
 
     def _build_stock_fields(
         self,

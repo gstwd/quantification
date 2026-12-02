@@ -344,7 +344,6 @@ def get_index_diffusion_debug(
     panels = IndexFactorPanelService(db).build_panels(
         index_codes=[index_code],
         dates=calculation_dates,
-        lookback_natural_days=820,
         include_industry_panels=False,
     )
     value = IndexDiffusionRatioComputer().compute(

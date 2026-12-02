@@ -82,7 +82,13 @@ class StockDailyBasicModel(Base):
     __tablename__ = "stock_daily_basic"
     __table_args__ = (
         UniqueConstraint("trade_date", "stock_code", name="uq_stock_daily_basic"),
-        Index("ix_stock_daily_basic_code_date", "stock_code", "trade_date"),
+        # 覆盖成分面板读取列，按 (个股集合, 日期区间) 读取时走 index-only scan
+        Index(
+            "ix_stock_daily_basic_code_date_cover",
+            "stock_code",
+            "trade_date",
+            postgresql_include=["turnover_rate", "turnover_rate_f", "pe_ttm", "pb", "dv_ttm"],
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -128,7 +134,20 @@ class StockMoneyflowModel(Base):
     __tablename__ = "stock_moneyflow"
     __table_args__ = (
         UniqueConstraint("trade_date", "stock_code", name="uq_stock_moneyflow"),
-        Index("ix_stock_moneyflow_code_date", "stock_code", "trade_date"),
+        # 覆盖成分面板读取列，按 (个股集合, 日期区间) 读取时走 index-only scan
+        Index(
+            "ix_stock_moneyflow_code_date_cover",
+            "stock_code",
+            "trade_date",
+            postgresql_include=[
+                "buy_sm_amount",
+                "buy_md_amount",
+                "buy_lg_amount",
+                "buy_elg_amount",
+                "sell_lg_amount",
+                "sell_elg_amount",
+            ],
+        ),
     )
 
     id: Mapped[int] = mapped_column(

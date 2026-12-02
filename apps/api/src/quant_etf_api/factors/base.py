@@ -85,6 +85,8 @@ class FactorSpec:
         native_0_100: 因子原值是否天然处于 0-100 评分空间（如 RSI、市场宽度、
             估值百分位）。择时综合分在 0-100 空间加权，原值不在该空间的因子
             必须配置变换函数，配置校验据此拦截量纲错配。
+        panel_window_days: 复合面板因子产出目标日的值所需的连续交易日数（含目标日），
+            面板计算轴据此向前预热；None 表示按面板最长窗口预热。非面板因子不使用。
     """
 
     factor_id: str
@@ -99,6 +101,7 @@ class FactorSpec:
     usage: list[str] = field(default_factory=lambda: list(DEFAULT_INDEX_FACTOR_USAGE))
     default_params: dict[str, Any] = field(default_factory=dict)
     native_0_100: bool = False
+    panel_window_days: int | None = None
 
     def __post_init__(self) -> None:
         """校验因子值形态仅允许每资产值或市场级值。"""
