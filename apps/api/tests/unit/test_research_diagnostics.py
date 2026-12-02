@@ -240,7 +240,7 @@ class TestFactorIcClipping:
     """因子 IC 观测截止日收缩，前瞻窗口不越过研究期末端。"""
 
     def test_observation_end_clipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """观测截止日 = 研究期末端往前第 forward_days 个交易日。"""
+        """观测截止日 = 研究期末端往前第 forward_days + 1 个交易日（T+1 收盘入场）。"""
         calendar = list(pd.bdate_range("2025-12-01", "2025-12-31").date)
         repo = MagicMock()
         repo.find_all_trading_dates.return_value = calendar
@@ -259,8 +259,8 @@ class TestFactorIcClipping:
         out = _service().factor_ic(instance, date(2025, 1, 1), None, forward_days=5)
 
         repo.find_all_trading_dates.assert_called_once_with(date(2025, 1, 1), BOUNDS.research_end)
-        assert captured["end"] == calendar[-6]
-        assert out["observation_end"] == calendar[-6].isoformat()
+        assert captured["end"] == calendar[-7]
+        assert out["observation_end"] == calendar[-7].isoformat()
         assert out["yearly"][0]["year"] == 2025
 
     def test_forward_days_bounds(self) -> None:

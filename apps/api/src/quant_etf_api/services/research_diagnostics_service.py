@@ -35,7 +35,11 @@ from quant_etf_api.factors.catalog import (
     get_factor_template_registry,
 )
 from quant_etf_api.factors.compute import FactorComputeService
-from quant_etf_api.factors.evaluation import MIN_CROSS_SECTION_N, analyze_ic
+from quant_etf_api.factors.evaluation import (
+    IC_ENTRY_LAG_DAYS,
+    MIN_CROSS_SECTION_N,
+    analyze_ic,
+)
 from quant_etf_api.factors.templates import FactorParameterError
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.infra.db.repositories.strategy_config import StrategyConfigRepository
@@ -285,9 +289,10 @@ class ResearchDiagnosticsService:
     ) -> dict[str, Any]:
         """截面 Rank IC（``analyze_ic``），观测截止日收缩到前瞻窗口不越过研究期末端。
 
-        ``analyze_ic`` 会在截止日之后预取约 60 个自然日行情构造前瞻收益；研究用途下
-        末段观测的前瞻窗口会落进验证期，因此把观测截止日收缩为"研究期末端往前第
-        ``forward_days`` 个交易日"。
+        ``analyze_ic`` 的收益窗口为 T+1 收盘入场、持有 ``forward_days`` 个交易日，并在
+        截止日之后预取约 60 个自然日行情；研究用途下末段观测的窗口会落进验证期，
+        因此把观测截止日收缩为"研究期末端往前第 ``forward_days + IC_ENTRY_LAG_DAYS``
+        个交易日"。
 
         Args:
             instance: 因子实例。
@@ -311,9 +316,10 @@ class ResearchDiagnosticsService:
         calendar = IndexDailyBarRepository(self._db).find_all_trading_dates(
             start, self._boundaries.research_end
         )
-        if len(calendar) <= forward_days:
+        span = forward_days + IC_ENTRY_LAG_DAYS
+        if len(calendar) <= span:
             raise ValueError("研究期内交易日不足以构造前瞻收益")
-        observation_end = min(end, calendar[-1 - forward_days])
+        observation_end = min(end, calendar[-1 - span])
         result = analyze_ic(
             self._db, instance, start, observation_end, forward_days, min_n, self._registry
         )
@@ -327,8 +333,8 @@ class ResearchDiagnosticsService:
             "yearly": diag.yearly_ic(result["series"]),
             "series": result["series"],
             "notes": [
-                "Rank IC 为当日 point-in-time 指数集合上因子值与未来 forward_days 日"
-                " close→close 收益的 Spearman 相关；显著性看 summary.t_stat（已按重叠折算）。",
+                "Rank IC 为当日 point-in-time 指数集合上因子值与 T+1 收盘入场、持有"
+                " forward_days 日收益的 Spearman 相关；显著性看 summary.t_stat（已按重叠折算）。",
                 "观测截止日已收缩到前瞻窗口不越过研究期末端（observation_end）。",
             ],
         }

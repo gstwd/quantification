@@ -379,12 +379,12 @@ export const INDICATOR_DESCRIPTIONS: Record<string, Record<string, IndicatorEntr
     },
     ic_count: {
       label: '数据点',
-      description: '产出有效 Rank IC 的交易日数量。<br>横截面指数不足门槛、或区间末尾没有次日收盘价（无法计算前瞻收益）的交易日不计入。<br>少于 30 个数据点时统计意义不足；前瞻窗口重叠时以「有效」样本数为准。',
+      description: '产出有效 Rank IC 的交易日数量。<br>横截面指数不足门槛、或区间末尾没有入场与离场收盘价（无法计算前瞻收益）的交易日不计入。<br>少于 30 个数据点时统计意义不足；前瞻窗口重叠时以「有效」样本数为准。',
       formula: 'count(有效 IC 交易日)',
     },
     rank_ic: {
       label: 'Rank IC',
-      description: 'Rank Information Coefficient，因子值与下期收益率的 Spearman 秩相关系数。<br>取值范围 [-1, 1]，正值表示正向预测（因子值越高，未来收益越高）。<br>不依赖线性假设，比 Pearson IC 更稳健。<br>计算流程：取当日所有指数因子值 → 按交易日历取 N 个交易日后的收盘价 → Spearman 秩相关。<br>缺失前瞻日行情的指数会被剔除，不会顺延到更晚的行情。',
+      description: 'Rank Information Coefficient，因子值与下期收益率的 Spearman 秩相关系数。<br>取值范围 [-1, 1]，正值表示正向预测（因子值越高，未来收益越高）。<br>不依赖线性假设，比 Pearson IC 更稳健。<br>计算流程：取 T 日所有指数因子值 → 以 T+1 收盘价入场、按交易日历取其后 N 个交易日的收盘价 → Spearman 秩相关。<br>T→T+1 这一天策略无法持有，不计入收益；入场日或离场日缺行情的指数会被剔除，不会顺延到更晚的行情。',
       formula: 'SpearmanRankCorr(因子值, 未来收益)',
     },
     correlation: {

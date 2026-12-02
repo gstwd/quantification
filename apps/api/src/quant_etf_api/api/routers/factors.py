@@ -273,8 +273,9 @@ def factor_ic_analysis(
 ) -> ICResponse:
     """查询因子模板实例的 IC（Information Coefficient）分析。
 
-    计算因子值与下期收益率的 Rank IC 时间序列及汇总统计；因子值由现算服务按
-    当日 point-in-time 指数集合计算。横截面指数数量少于 ``min_cross_section_n``
+    计算因子值与前瞻收益率的 Rank IC 时间序列及汇总统计：T 日因子值对应 T+1 收盘
+    入场、持有 ``forward_days`` 个交易日的收益；因子值由现算服务按当日
+    point-in-time 指数集合计算。横截面指数数量少于 ``min_cross_section_n``
     的交易日不产出有效 IC（n=3 时 Spearman 只能取 ±1/±0.5），这些日期会被排除
     并计入 ``summary.excluded_low_n_days``，未产出有效 IC 时
     ``summary.insufficient_reason`` 给出原因。

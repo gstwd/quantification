@@ -12,9 +12,12 @@
    ±1/±0.5），因此有效 IC 要求横截面指数数量不少于 ``MIN_CROSS_SECTION_N``；
    不足的交易日既不进入序列也不进入汇总，但会计入 ``excluded_low_n_days``
    并在 ``insufficient_reason`` 中说明，绝不静默。
-2. 前瞻日期按**观测交易日并集**对齐：T 的前瞻日是日历上第 ``forward_days`` 个
-   交易日。某指数若在前瞻日当天没有行情，则该指数从当日的横截面中剔除，
-   而不是顺延到更晚的 bar —— 否则同一横截面内各指数的前瞻窗口长度不一致。
+2. 前瞻收益按**观测交易日并集**对齐，并与 T 日决策、T+1 成交的执行时点一致：
+   单因子 IC 取 ``close[T+1] → close[T+1+forward_days]``（研究统一的
+   ``t_plus_1_close`` 口径），T→T+1 这一天策略无法持有，不计入收益。某指数若在
+   入场日或离场日当天没有行情，则从当日横截面中剔除，而不是顺延到更晚的 bar ——
+   否则同一横截面内各指数的收益窗口不一致。组合分数 IC 的收益窗口见
+   :func:`analyze_backtest_score_ic`。
 3. ``ic_ir`` 为未年化口径（``ic_mean / ic_std``），与用户手册阈值一致；
    显著性看 ``t_stat = ic_ir × sqrt(effective_n)``。
 4. ``forward_days > 1`` 时相邻观测的前瞻窗口互相重叠，``ic_std`` 会低估真实
@@ -33,6 +36,8 @@ from typing import Any
 from scipy.stats import spearmanr
 from sqlalchemy.orm import Session
 
+from quant_etf_api.domain.common.enums import DEFAULT_EXECUTION_MODEL
+from quant_etf_api.domain.portfolio.execution import EXECUTION_MODEL_OPEN
 from quant_etf_api.factors.catalog import (
     FactorInstance,
     FactorTemplateRegistry,
@@ -50,9 +55,11 @@ MIN_CROSS_SECTION_N: int = 20
 # 窄池策略（如 7 个标的的范围）永久拿不到任何 IC 证据，故设独立下限；小横截面的
 # 秩相关粒度粗，显著性交给 t_stat（有效样本数已按前瞻期折算）判断。
 MIN_SCORE_CROSS_SECTION_N: int = 5
-# 前瞻取价窗口上限（自然日）。API 允许 forward_days ≤ 20（约 28 个自然日），
-# 60 天足以覆盖长假，且让区间末端缺少前瞻行情的日期自然被丢弃。
+# 前瞻取价窗口上限（自然日）。API 允许 forward_days ≤ 20，加上 T+1 入场约 30 个
+# 自然日，60 天足以覆盖长假，且让区间末端缺少前瞻行情的日期自然被丢弃。
 FORWARD_LOOKAHEAD_CALENDAR_DAYS: int = 60
+# 单因子 IC 的入场延迟（交易日）：T 日收盘得到因子值，T+1 收盘才能成交
+IC_ENTRY_LAG_DAYS: int = 1
 
 # IC 观测状态：有效 / 横截面不足 / 缺少前瞻行情
 STATUS_OK = "ok"
@@ -112,53 +119,108 @@ def calc_rank_ic_from_values(
     return _spearman(paired_factor, paired_return)
 
 
+def _prices_by_index(
+    price_lookup: Mapping[tuple[str, date], float],
+) -> dict[str, dict[date, float]]:
+    """把 (指数代码, 交易日) → 价格 拆成逐指数序列，只保留正价格。"""
+    by_index: dict[str, dict[date, float]] = {}
+    for (code, bar_date), price in price_lookup.items():
+        if price > 0:
+            by_index.setdefault(code, {})[bar_date] = price
+    return by_index
+
+
+def _window_returns(
+    by_index: Mapping[str, Mapping[date, float]],
+    entry_date: date,
+    exit_date: date,
+) -> dict[str, float]:
+    """计算入场日到离场日的逐指数收益率（百分比），任一端缺价的指数剔除。"""
+    returns: dict[str, float] = {}
+    for code, series in by_index.items():
+        entry = series.get(entry_date)
+        exit_price = series.get(exit_date)
+        if entry is None or exit_price is None:
+            continue
+        returns[code] = (exit_price / entry - 1) * 100
+    return returns
+
+
 def build_forward_returns(
     price_lookup: Mapping[tuple[str, date], float],
     trading_dates: Sequence[date],
     forward_days: int,
+    entry_lag: int = 0,
 ) -> dict[date, dict[str, float]]:
     """按统一交易日历构建每个交易日的指数前瞻收益率（纯函数）。
 
-    前瞻日定义为 ``trading_dates`` 中 T 之后的第 ``forward_days`` 个交易日。
-    只有在前瞻日**当天**有有效收盘价的指数才进入结果，缺行情的指数被剔除，
-    不会顺延到更晚的 bar。
+    入场日为 ``trading_dates`` 中 T 之后第 ``entry_lag`` 个交易日（0 即 T 本身），
+    离场日为入场日之后第 ``forward_days`` 个交易日。只有在入场日与离场日**当天**
+    都有有效价格的指数才进入结果，缺行情的指数被剔除，不会顺延到更晚的 bar。
 
     Args:
-        price_lookup: (指数代码, 交易日) → 收盘价。
+        price_lookup: (指数代码, 交易日) → 价格。
         trading_dates: 升序交易日列表（观测到的日历）。
         forward_days: 前瞻交易日数量，需 ≥ 1。
+        entry_lag: 入场延迟交易日数，需 ≥ 0。
 
     Returns:
-        交易日 → {指数代码: 前瞻收益率}；日历长度不足以覆盖前瞻窗口的日期不出现。
+        交易日 → {指数代码: 前瞻收益率}；日历长度不足以覆盖入场与前瞻窗口的
+        日期不出现，窗口存在但没有指数合格时为空字典。
     """
-    if forward_days < 1:
+    if forward_days < 1 or entry_lag < 0:
         return {}
-    # 日历上仍有前瞻窗口的日期先占位（空字典），保证"窗口不存在"与
-    # "窗口存在但没有指数合格"两种情况可区分
-    result: dict[date, dict[str, float]] = {
-        trade_date: {}
+    by_index = _prices_by_index(price_lookup)
+    span = entry_lag + forward_days
+    return {
+        trade_date: _window_returns(
+            by_index, trading_dates[index + entry_lag], trading_dates[index + span]
+        )
         for index, trade_date in enumerate(trading_dates)
-        if index + forward_days < len(trading_dates)
+        if index + span < len(trading_dates)
     }
-    if not result:
-        return result
 
+
+def build_holding_period_returns(
+    price_lookup: Mapping[tuple[str, date], float],
+    trading_dates: Sequence[date],
+    decision_dates: Sequence[date],
+    last_window_days: int,
+) -> dict[date, dict[str, float]]:
+    """按实际调仓持有期构建每个决策日的指数收益率（纯函数）。
+
+    决策日 T_i 的持有期从 T_i 的下一交易日（成交日）开始，到下一个决策日
+    T_{i+1} 的成交日结束；最后一个决策日没有后继，持有期取成交日之后第
+    ``last_window_days`` 个交易日。相邻持有期首尾相接、互不重叠，因此观测可直接
+    当作独立样本汇总，不需要再按前瞻期折算。
+
+    Args:
+        price_lookup: (指数代码, 交易日) → 成交价（按执行模型取开盘价或收盘价）。
+        trading_dates: 升序交易日列表（观测到的日历）。
+        decision_dates: 实际执行选股调仓的决策日（任意顺序）。
+        last_window_days: 最后一个决策日的持有交易日数，需 ≥ 1。
+
+    Returns:
+        决策日 → {指数代码: 持有期收益率}；不在日历上、或日历不足以覆盖持有期的
+        决策日不出现，持有期存在但没有指数合格时为空字典。
+    """
+    if last_window_days < 1:
+        return {}
     position = {trade_date: index for index, trade_date in enumerate(trading_dates)}
-    by_index: dict[str, dict[date, float]] = {}
-    for (code, bar_date), close in price_lookup.items():
-        if close > 0:
-            by_index.setdefault(code, {})[bar_date] = close
-
-    for code, series in by_index.items():
-        for bar_date, close in series.items():
-            index = position.get(bar_date)
-            if index is None or index + forward_days >= len(trading_dates):
-                continue
-            forward_date = trading_dates[index + forward_days]
-            forward_close = series.get(forward_date)
-            if forward_close is None:
-                continue
-            result[bar_date][code] = (forward_close / close - 1) * 100
+    ordered = sorted(d for d in set(decision_dates) if d in position)
+    by_index = _prices_by_index(price_lookup)
+    result: dict[date, dict[str, float]] = {}
+    successors: list[date | None] = [*ordered[1:], None]
+    for current, following in zip(ordered, successors, strict=False):
+        entry_index = position[current] + 1
+        exit_index = (
+            position[following] + 1 if following is not None else entry_index + last_window_days
+        )
+        if exit_index >= len(trading_dates):
+            continue
+        result[current] = _window_returns(
+            by_index, trading_dates[entry_index], trading_dates[exit_index]
+        )
     return result
 
 
@@ -329,7 +391,8 @@ def _load_ic_observations(
     """批量加载并构造区间内的 IC 观测。
 
     横截面取该区间起点的 point-in-time 指数集合，因子值由现算服务一次算出，
-    不做逐日往返查询；前瞻收益仍统一从指数日线构造。
+    不做逐日往返查询；前瞻收益统一从指数日线收盘价构造，入场延迟
+    ``IC_ENTRY_LAG_DAYS`` 个交易日（T+1 收盘入场）。
 
     Args:
         db: SQLAlchemy 同步 Session。
@@ -361,7 +424,9 @@ def _load_ic_observations(
         if row.close_price is not None:
             price_lookup[(code, bar_date)] = float(row.close_price)
 
-    forward_returns = build_forward_returns(price_lookup, trading_dates, forward_days)
+    forward_returns = build_forward_returns(
+        price_lookup, trading_dates, forward_days, entry_lag=IC_ENTRY_LAG_DAYS
+    )
 
     matrix = FactorMatrix()
     if observation_dates and index_codes:
@@ -415,14 +480,18 @@ def analyze_ic(
 
     Returns:
         ``{"series": [...], "summary": {...}}``；``series`` 每项含
-        trade_date / ic / cross_section_n，按日期升序且只含有效观测。
+        trade_date / ic / cross_section_n，按日期升序且只含有效观测；
+        ``summary.entry_lag_days`` 记录收益窗口的入场延迟。
     """
     if start_date > end_date or forward_days < 1:
-        return {"series": [], "summary": summarize_ic([], forward_days, min_n)}
+        summary = summarize_ic([], forward_days, min_n)
+        summary["entry_lag_days"] = IC_ENTRY_LAG_DAYS
+        return {"series": [], "summary": summary}
     observations = _load_ic_observations(
         db, instance, start_date, end_date, forward_days, min_n, registry
     )
     summary = summarize_ic(observations, forward_days, min_n)
+    summary["entry_lag_days"] = IC_ENTRY_LAG_DAYS
     series = [
         {
             "trade_date": str(item["trade_date"]),
@@ -446,9 +515,14 @@ def analyze_backtest_score_ic(
     """计算已落库策略综合分数的 Rank IC。
 
     综合分数仅取**实际执行选股调仓日**中真正参与评分的资产（``scored=True``），
-    前瞻收益仍统一从指数日线构造，避免
-    ``backtest_index_result.index_return`` 只记录入选资产而造成的横截面选择偏差。
-    统计口径与单因子 :func:`analyze_ic` 完全一致。
+    收益统一从指数日线构造，避免 ``backtest_index_result.index_return`` 只记录
+    入选资产而造成的横截面选择偏差。
+
+    收益窗口与策略实际持有期一致：决策日 T 的下一交易日按回测执行模型成交
+    （``t_plus_1_open`` 取开盘价、``t_plus_1_close`` 取收盘价），持有到下一个
+    选股调仓日的成交日；区间内最后一个调仓日持有 ``forward_days`` 个交易日。
+    相邻窗口首尾相接、互不重叠，汇总时 ``effective_n`` 等于观测数，衰减检验也
+    不再抽样。
 
     ``scored=False`` 的行必须排除：那些行的 ``signal_score`` 是占位 0.0（未被
     评分，或被候选池/过滤规则拒绝），把它们留在横截面里会占据固定底部名次，
@@ -463,23 +537,31 @@ def analyze_backtest_score_ic(
         backtest_id: 回测标识（须由迁移 0053 之后写入，否则缺少 scored 标记）。
         start_date: 监控区间起始日（含）。
         end_date: 监控区间截止日（含）。
-        forward_days: 前瞻交易日数量，应与策略选股调仓周期对齐。
+        forward_days: 选股调仓周期对应的交易日数，只用于最后一个调仓日的持有期。
         min_n: 有效 IC 所需的最小**评分资产**数量。
 
     Returns:
         ``{"series": [...], "summary": {...}}``；``summary`` 在
-        :func:`summarize_ic` 基础上追加 ``scored_n_avg`` / ``universe_n_avg`` /
-        ``coverage_ratio`` / ``unscored_rows`` 四项覆盖度诊断。
+        :func:`summarize_ic` 基础上追加 ``execution_model`` / ``scored_n_avg`` /
+        ``universe_n_avg`` / ``coverage_ratio`` / ``unscored_rows`` 诊断项。
     """
     if start_date > end_date or forward_days < 1:
         return {
             "series": [],
-            "summary": _score_ic_summary([], forward_days, min_n, None, None, 0),
+            "summary": _score_ic_summary(
+                [], forward_days, min_n, None, None, 0, DEFAULT_EXECUTION_MODEL
+            ),
         }
 
-    rows = BacktestRepository(db).find_index_results(
-        backtest_id, start_date=start_date, end_date=end_date
+    repo = BacktestRepository(db)
+    run = repo.find_by_id(backtest_id)
+    # 存量回测缺执行模型时按系统缺省解释，与回测服务一致
+    execution_model = str(
+        ((run.params or {}) if run is not None else {}).get(
+            "_execution_model", DEFAULT_EXECUTION_MODEL
+        )
     )
+    rows = repo.find_index_results(backtest_id, start_date=start_date, end_date=end_date)
     # 迁移前历史行没有此标记，按 True 兼容；新生命周期监控回测会精确记录。
     selection_dates = {
         row.trade_date for row in rows if getattr(row, "selection_rebalanced", True)
@@ -504,11 +586,7 @@ def analyze_backtest_score_ic(
         scores_by_date.setdefault(trade_date, {})[row.index_code] = score
         index_codes.add(row.index_code)
 
-    def summary_of(
-        observations: list[dict[str, Any]],
-        *,
-        selection_windows_non_overlapping: bool = False,
-    ) -> dict[str, Any]:
+    def summary_of(observations: list[dict[str, Any]]) -> dict[str, Any]:
         """按本函数的覆盖度口径汇总观测。"""
         return _score_ic_summary(
             observations,
@@ -517,65 +595,52 @@ def analyze_backtest_score_ic(
             scores_by_date,
             universe_counts,
             unscored_rows,
-            already_non_overlapping=selection_windows_non_overlapping,
+            execution_model,
         )
 
     if not universe_counts:
         return {"series": [], "summary": summary_of([])}
 
     # 每个实际选股调仓日都产出观测（即使当天一个资产都没被评分），这样
-    # "横截面不足"会以 excluded_low_n_days 的形式显式计数，而不是静默消失。
+    # "横截面不足"会以 excluded_low_n_days 的形式显式计数，而不是静默消失；
+    # 这些日期同时是前一个持有期的终点。
     observation_dates = sorted(universe_counts)
     window_end = end_date + timedelta(days=FORWARD_LOOKAHEAD_CALENDAR_DAYS)
     bar_repo = IndexDailyBarRepository(db)
     trading_dates = bar_repo.find_all_trading_dates(start_date, window_end)
-    if not trading_dates:
-        observations = [
-            {
-                "trade_date": trade_date,
-                "ic": None,
-                "cross_section_n": 0,
-                "status": STATUS_NO_FORWARD,
-            }
-            for trade_date in observation_dates
-        ]
-    else:
+    holding_returns: dict[date, dict[str, float]] = {}
+    if trading_dates:
         bar_map = bar_repo.find_all_date_range(start_date, window_end, sorted(index_codes))
-        price_lookup = {
-            (code, bar_date): float(row.close_price)
-            for (code, bar_date), row in bar_map.items()
-            if row.close_price is not None
-        }
-        forward_returns = build_forward_returns(price_lookup, trading_dates, forward_days)
-        observations = []
-        for trade_date in observation_dates:
-            per_index = forward_returns.get(trade_date)
-            if per_index is None:
-                observations.append(
-                    {
-                        "trade_date": trade_date,
-                        "ic": None,
-                        "cross_section_n": 0,
-                        "status": STATUS_NO_FORWARD,
-                    }
-                )
-                continue
-            observations.append(
-                build_ic_observation(
-                    trade_date, scores_by_date.get(trade_date, {}), per_index, min_n
-                )
-            )
+        use_open = execution_model == EXECUTION_MODEL_OPEN
+        price_lookup: dict[tuple[str, date], float] = {}
+        for key, bar in bar_map.items():
+            price = bar.open_price if use_open else bar.close_price
+            if price is not None:
+                price_lookup[key] = float(price)
+        holding_returns = build_holding_period_returns(
+            price_lookup, trading_dates, observation_dates, forward_days
+        )
 
-    # 不能仅因"都是真实调仓日"就认定前瞻窗口不重叠：月度调仓在节假日、
-    # 月初/月末切换时，两个实际交易日可能少于 21 个交易日。只要任意两次
-    # 有效 IC 观测的间隔小于前瞻期，统计量就回退到保守的重叠样本折算。
-    selection_windows_non_overlapping = _selection_windows_are_non_overlapping(
-        observations, trading_dates, forward_days
-    )
-    summary = summary_of(
-        observations,
-        selection_windows_non_overlapping=selection_windows_non_overlapping,
-    )
+    observations: list[dict[str, Any]] = []
+    for trade_date in observation_dates:
+        per_index = holding_returns.get(trade_date)
+        if per_index is None:
+            observations.append(
+                {
+                    "trade_date": trade_date,
+                    "ic": None,
+                    "cross_section_n": 0,
+                    "status": STATUS_NO_FORWARD,
+                }
+            )
+            continue
+        observations.append(
+            build_ic_observation(
+                trade_date, scores_by_date.get(trade_date, {}), per_index, min_n
+            )
+        )
+
+    summary = summary_of(observations)
     series = [
         {
             "trade_date": str(item["trade_date"]),
@@ -595,37 +660,30 @@ def _score_ic_summary(
     scored_by_date: Mapping[date, Mapping[str, float]] | None,
     universe_counts: Mapping[date, int] | None,
     unscored_rows: int,
-    *,
-    already_non_overlapping: bool = False,
+    execution_model: str,
 ) -> dict[str, Any]:
     """在 :func:`summarize_ic` 之上补充组合分数 IC 的覆盖度诊断。
+
+    组合分数 IC 的收益窗口是首尾相接的实际持有期，观测之间不重叠，
+    因此按 ``already_non_overlapping=True`` 汇总。
 
     ``coverage_ratio`` 按整段区间的总量计算（而不是逐日比例的均值），
     避免评分资产极少的日子把小分母比例放大成误导性的高覆盖。
 
-    组合分数 IC 的观测只取实际选股调仓日；但是否没有前瞻窗口重叠必须按
-    实际交易日历验证，不能由调仓频率推断。
-
     Args:
         observations: IC 观测列表（仅选股调仓日）。
-        forward_days: 前瞻交易日数量。
+        forward_days: 选股调仓周期对应的交易日数（回显给调用方）。
         min_n: 横截面门槛。
         scored_by_date: 每日真正参与评分的资产映射，None 表示无数据。
         universe_counts: 每日落库标的数，None 表示无数据。
         unscored_rows: 未参与评分的行数（含得分非有限的行）。
-        already_non_overlapping: 有效 IC 观测的前瞻窗口是否已由实际交易日历
-            验证为互不重叠。
+        execution_model: 收益窗口取价所依据的回测执行模型。
 
     Returns:
         汇总字典。
     """
-    summary = summarize_ic(
-        observations,
-        forward_days,
-        min_n,
-        already_non_overlapping=already_non_overlapping,
-    )
-    summary["selection_windows_non_overlapping"] = already_non_overlapping
+    summary = summarize_ic(observations, forward_days, min_n, already_non_overlapping=True)
+    summary["execution_model"] = execution_model
     scored = scored_by_date or {}
     universe = universe_counts or {}
     scored_total = sum(len(m) for m in scored.values())
@@ -639,27 +697,6 @@ def _score_ic_summary(
     )
     summary["unscored_rows"] = unscored_rows
     return summary
-
-
-def _selection_windows_are_non_overlapping(
-    observations: Sequence[Mapping[str, Any]],
-    trading_dates: Sequence[date],
-    forward_days: int,
-) -> bool:
-    """按实际交易日历判断有效 IC 观测的前瞻窗口是否互不重叠。"""
-    if forward_days <= 1:
-        return True
-
-    trading_positions = {trade_date: position for position, trade_date in enumerate(trading_dates)}
-    valid_dates = [
-        item["trade_date"]
-        for item in observations
-        if item.get("status") == STATUS_OK and item.get("trade_date") in trading_positions
-    ]
-    return all(
-        trading_positions[current] - trading_positions[previous] >= forward_days
-        for previous, current in zip(valid_dates, valid_dates[1:], strict=False)
-    )
 
 
 def calc_factor_correlation_matrix(

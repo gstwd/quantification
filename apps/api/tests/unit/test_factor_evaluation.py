@@ -23,7 +23,9 @@ from quant_etf_api.factors.evaluation import (
     STATUS_LOW_N,
     STATUS_NO_FORWARD,
     STATUS_OK,
+    IC_ENTRY_LAG_DAYS,
     build_forward_returns,
+    build_holding_period_returns,
     build_ic_observation,
     analyze_backtest_score_ic,
     calc_rank_ic_from_values,
@@ -243,6 +245,60 @@ class TestBuildForwardReturns:
         result = build_forward_returns(lookup, [self._D1, self._D2], 1)
         assert result[self._D1] == {}
 
+    def test_entry_lag_skips_decision_day_return(self) -> None:
+        """入场延迟 1 日时 T 的收益取 T+1 → T+2，T→T+1 这一天不计入。"""
+        dates = [self._D1, self._D2, self._D3, self._D4]
+        result = build_forward_returns(self._lookup(), dates, 1, entry_lag=1)
+        # A：D2 110 → D3 121 = 10%；B 在入场日 D2 缺行情被剔除
+        assert result[self._D1] == {"A": pytest.approx(10.0, abs=1e-9)}
+        # B：D3 55 → D4 60.5 = 10%
+        assert result[self._D2]["B"] == pytest.approx(10.0, abs=1e-9)
+        # 入场 + 前瞻共需 2 个后续交易日
+        assert set(result) == {self._D1, self._D2}
+
+    def test_single_factor_ic_uses_t_plus_1_entry(self) -> None:
+        """单因子 IC 与研究执行口径一致：T+1 收盘入场。"""
+        assert IC_ENTRY_LAG_DAYS == 1
+
+
+class TestBuildHoldingPeriodReturns:
+    """组合分数 IC 的收益窗口是首尾相接的实际持有期。"""
+
+    _DATES = [date(2024, 1, 1) + timedelta(days=index) for index in range(8)]
+
+    def _lookup(self) -> dict[tuple[str, date], float]:
+        """A 每日涨 1 点，B 缺第 4 个交易日。"""
+        lookup = {("A", day): 100.0 + index for index, day in enumerate(self._DATES)}
+        lookup.update(
+            {("B", day): 50.0 + index for index, day in enumerate(self._DATES) if index != 3}
+        )
+        return lookup
+
+    def test_window_ends_at_next_decision_execution_day(self) -> None:
+        """持有期从成交日到下一个决策日的成交日，与调仓间隔是否短于周期无关。"""
+        d = self._DATES
+        result = build_holding_period_returns(self._lookup(), d, [d[0], d[2]], 5)
+        # d0 决策：d1 101 → d3 103（下一个决策日 d2 的成交日）
+        assert result[d[0]]["A"] == pytest.approx((103 / 101 - 1) * 100)
+        # B 在离场日 d3 缺行情，剔除而不顺延
+        assert "B" not in result[d[0]]
+        # 最后一个决策日 d2：成交日 d3 起持有 5 日，日历只到 d7 → 无窗口
+        assert d[2] not in result
+
+    def test_last_decision_uses_fallback_window(self) -> None:
+        """最后一个决策日持有 last_window_days 个交易日。"""
+        d = self._DATES
+        result = build_holding_period_returns(self._lookup(), d, [d[0], d[2]], 2)
+        # d2 决策：d3 → d5；A 103 → 105，B 在入场日缺行情
+        assert result[d[2]] == {"A": pytest.approx((105 / 103 - 1) * 100)}
+
+    def test_decision_off_calendar_is_skipped(self) -> None:
+        """不在日历上的决策日不产出窗口。"""
+        result = build_holding_period_returns(
+            self._lookup(), self._DATES, [date(2023, 12, 31)], 1
+        )
+        assert result == {}
+
 
 class TestBuildIcObservation:
     """测试单日 IC 观测的状态分类。"""
@@ -272,10 +328,11 @@ class TestBuildIcObservation:
 
 
 class TestAnalyzeBacktestScoreIc:
-    """组合分数 IC 只使用真正参与评分的资产，前瞻收益取全横截面日线。"""
+    """组合分数 IC 只使用真正参与评分的资产，收益取全横截面日线的实际持有期。"""
 
     _D1 = date(2024, 1, 2)
     _D2 = date(2024, 1, 3)
+    _D3 = date(2024, 1, 4)
     _DAY = date(2024, 1, 1)
 
     def _install_repositories(
@@ -289,8 +346,11 @@ class TestAnalyzeBacktestScoreIc:
         selection_rebalanced: bool = True,
         recorded: list[dict[str, object]] | None = None,
     ) -> None:
-        """装配假仓库：``unscored`` 个 scored=False 的占位 0 分资产。"""
-        d1, d2 = self._D1, self._D2
+        """装配假仓库：``unscored`` 个 scored=False 的占位 0 分资产。
+
+        决策日为 D1，按 T+1 收盘成交：持有期为 D2 收盘 → D3 收盘。
+        """
+        d1, d2, d3 = self._D1, self._D2, self._D3
         codes = [f"I{index:02d}" for index in range(count)]
         score_rows = [
             SimpleNamespace(
@@ -329,17 +389,17 @@ class TestAnalyzeBacktestScoreIc:
         all_codes = codes + filler_codes
         bars: dict[tuple[str, date], SimpleNamespace] = {}
         if include_bars:
-            bars.update({(code, d1): SimpleNamespace(close_price=100.0) for code in all_codes})
+            bars.update({(code, d2): SimpleNamespace(close_price=100.0) for code in all_codes})
             bars.update(
                 {
-                    (code, d2): SimpleNamespace(close_price=100.0 + index + 1)
+                    (code, d3): SimpleNamespace(close_price=100.0 + index + 1)
                     for index, code in enumerate(codes)
                 }
             )
-            # 未评分资产次日大涨：若被纳入横截面会把 IC 压成负值
+            # 未评分资产持有期大涨：若被纳入横截面会把 IC 压成负值
             bars.update(
                 {
-                    (code, d2): SimpleNamespace(close_price=300.0 + index)
+                    (code, d3): SimpleNamespace(close_price=300.0 + index)
                     for index, code in enumerate(filler_codes)
                 }
             )
@@ -349,6 +409,9 @@ class TestAnalyzeBacktestScoreIc:
         class FakeBacktestRepository:
             def __init__(self, _db: object) -> None:
                 pass
+
+            def find_by_id(self, _backtest_id: str) -> SimpleNamespace:
+                return SimpleNamespace(params={"_execution_model": "t_plus_1_close"})
 
             def find_index_results(
                 self, _backtest_id: str, **kwargs: object
@@ -361,7 +424,7 @@ class TestAnalyzeBacktestScoreIc:
                 pass
 
             def find_all_trading_dates(self, _start: date, _end: date) -> list[date]:
-                return [d1, d2] if include_bars else []
+                return [d1, d2, d3] if include_bars else []
 
             def find_all_date_range(
                 self, _start: date, _end: date, _codes: list[str]
@@ -467,6 +530,7 @@ class TestAnalyzeBacktestScoreIc:
         selection_day = date(2024, 1, 2)
         idle_day = date(2024, 1, 3)
         forward_day = date(2024, 1, 4)
+        idle_forward_day = date(2024, 1, 5)
         codes = [f"I{index:02d}" for index in range(20)]
         rows = [
             SimpleNamespace(
@@ -481,15 +545,18 @@ class TestAnalyzeBacktestScoreIc:
         ]
         bars: dict[tuple[str, date], SimpleNamespace] = {}
         for index, code in enumerate(codes):
-            # 选股日：价格横截面恒定，前瞻日按得分递增 → 正 IC
-            bars[(code, selection_day)] = SimpleNamespace(close_price=100.0)
-            # 非选股日：起点按得分递增、终点递减 → 负 IC（若被算入会拉低均值）
-            bars[(code, idle_day)] = SimpleNamespace(close_price=100.0 + index)
-            bars[(code, forward_day)] = SimpleNamespace(close_price=200.0 - index)
+            # 选股日 T+1 收盘入场：入场价横截面恒定，离场价按得分递增 → 正 IC
+            bars[(code, idle_day)] = SimpleNamespace(close_price=100.0)
+            bars[(code, forward_day)] = SimpleNamespace(close_price=100.0 + index)
+            # 非选股日的窗口（forward_day → idle_forward_day）按得分递减 → 负 IC
+            bars[(code, idle_forward_day)] = SimpleNamespace(close_price=100.0)
 
         class FakeBacktestRepository:
             def __init__(self, _db: object) -> None:
                 pass
+
+            def find_by_id(self, _backtest_id: str) -> SimpleNamespace:
+                return SimpleNamespace(params={"_execution_model": "t_plus_1_close"})
 
             def find_index_results(self, _backtest_id: str, **_kwargs: object):
                 return rows
@@ -499,7 +566,7 @@ class TestAnalyzeBacktestScoreIc:
                 pass
 
             def find_all_trading_dates(self, _start: date, _end: date) -> list[date]:
-                return [selection_day, idle_day, forward_day]
+                return [selection_day, idle_day, forward_day, idle_forward_day]
 
             def find_all_date_range(self, _start: date, _end: date, _codes: list[str]):
                 return bars
@@ -514,17 +581,16 @@ class TestAnalyzeBacktestScoreIc:
         assert result["series"][0]["trade_date"] == str(selection_day)
         assert result["series"][0]["ic"] == pytest.approx(1.0)
 
-    def test_effective_n_equals_count_for_rebalance_days(
-        self, monkeypatch: pytest.MonkeyPatch
+    def _install_calendar(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        trading_dates: list[date],
+        selection_days: set[date],
+        bars: dict[tuple[str, date], SimpleNamespace],
+        execution_model: str | None = "t_plus_1_close",
     ) -> None:
-        """组合序列的观测就是调仓日：前瞻期为 5 天时 effective_n 也不得再打折。
-
-        构造 3 个相隔 5 个交易日的选股调仓日（中间夹非选股日），前瞻期 5 天。
-        观测之间已经首尾相接，按重叠窗口再折算会把 3 个观测折成 0 个。
-        """
+        """装配多交易日假仓库：20 个资产，得分随资产序号递增。"""
         codes = [f"I{index:02d}" for index in range(20)]
-        trading_dates = [date(2024, 1, 1) + timedelta(days=index) for index in range(21)]
-        selection_days = {trading_dates[0], trading_dates[5], trading_dates[10]}
         rows = [
             SimpleNamespace(
                 trade_date=day,
@@ -536,18 +602,14 @@ class TestAnalyzeBacktestScoreIc:
             for day in trading_dates
             for index, code in enumerate(codes)
         ]
-        bars: dict[tuple[str, date], SimpleNamespace] = {}
-        for day_index, day in enumerate(trading_dates):
-            for index, code in enumerate(codes):
-                # 价格 = 100 + 日序号 × 资产序号：任意 5 日窗口的收益都随得分递增，
-                # 于是每个调仓日的 IC 都是 +1；非选股日本可算出 IC 但必须被排除
-                bars[(code, day)] = SimpleNamespace(
-                    close_price=100.0 + day_index * index,
-                )
+        params = {} if execution_model is None else {"_execution_model": execution_model}
 
         class FakeBacktestRepository:
             def __init__(self, _db: object) -> None:
                 pass
+
+            def find_by_id(self, _backtest_id: str) -> SimpleNamespace:
+                return SimpleNamespace(params=params)
 
             def find_index_results(self, _backtest_id: str, **_kwargs: object):
                 return rows
@@ -564,6 +626,25 @@ class TestAnalyzeBacktestScoreIc:
 
         monkeypatch.setattr(evaluation_module, "BacktestRepository", FakeBacktestRepository)
         monkeypatch.setattr(evaluation_module, "IndexDailyBarRepository", FakeBarRepository)
+
+    def test_effective_n_equals_count_for_rebalance_days(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """持有期首尾相接：调仓间隔短于前瞻期时 effective_n 也等于观测数。
+
+        月度调仓在春节、国庆所在月份不足 21 个交易日，周度调仓遇节假日不足 5 日；
+        这些间隔不能让组合 IC 退回按前瞻期折算（3 个观测会被折成 0 个）。
+        """
+        trading_dates = [date(2024, 1, 1) + timedelta(days=index) for index in range(21)]
+        # 第 0 与第 4 个交易日相隔不足 5 日
+        selection_days = {trading_dates[0], trading_dates[4], trading_dates[10]}
+        # 价格 = 100 + 日序号 × 资产序号：任意窗口的收益都随得分递增 → IC 恒为 +1
+        bars = {
+            (f"I{index:02d}", day): SimpleNamespace(close_price=100.0 + day_index * index)
+            for day_index, day in enumerate(trading_dates)
+            for index in range(20)
+        }
+        self._install_calendar(monkeypatch, trading_dates, selection_days, bars)
 
         result = analyze_backtest_score_ic(
             object(), "monitor-1", trading_dates[0], trading_dates[-1], forward_days=5
@@ -572,63 +653,68 @@ class TestAnalyzeBacktestScoreIc:
         assert summary["count"] == 3
         assert summary["effective_n"] == 3
         assert summary["overlap"] is False
+        assert summary["execution_model"] == "t_plus_1_close"
         assert [item["ic"] for item in result["series"]] == pytest.approx([1.0, 1.0, 1.0])
-        # 对照：同一批观测按重叠窗口折算会被压成 0，这正是需要避免的口径
-        assert summarize_ic(result["series"], forward_days=5)["effective_n"] == 0
 
-    def test_overlapping_actual_rebalance_windows_keep_conservative_discount(
+    def test_holding_period_ends_at_next_rebalance(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """实际调仓日间隔不足前瞻期时，不能假定组合 IC 观测相互独立。"""
-        codes = [f"I{index:02d}" for index in range(20)]
-        trading_dates = [date(2024, 1, 1) + timedelta(days=index) for index in range(21)]
-        # 第 0 与第 4 个交易日之间不足 5 日，两个 5 日前瞻收益窗口重叠。
-        selection_days = {trading_dates[0], trading_dates[4], trading_dates[10]}
-        rows = [
-            SimpleNamespace(
-                trade_date=day,
-                index_code=code,
-                signal_score=float(index + 1),
-                scored=True,
-                selection_rebalanced=day in selection_days,
-            )
-            for day in trading_dates
-            for index, code in enumerate(codes)
-        ]
-        bars = {
-            (code, day): SimpleNamespace(close_price=100.0 + day_index * index)
-            for day_index, day in enumerate(trading_dates)
-            for index, code in enumerate(codes)
-        }
+        """收益窗口终点是下一调仓日的成交日，而不是固定前瞻期。
 
-        class FakeBacktestRepository:
-            def __init__(self, _db: object) -> None:
-                pass
-
-            def find_index_results(self, _backtest_id: str, **_kwargs: object):
-                return rows
-
-        class FakeBarRepository:
-            def __init__(self, _db: object) -> None:
-                pass
-
-            def find_all_trading_dates(self, _start: date, _end: date) -> list[date]:
-                return trading_dates
-
-            def find_all_date_range(self, _start: date, _end: date, _codes: list[str]):
-                return bars
-
-        monkeypatch.setattr(evaluation_module, "BacktestRepository", FakeBacktestRepository)
-        monkeypatch.setattr(evaluation_module, "IndexDailyBarRepository", FakeBarRepository)
+        第 0、2 个交易日调仓、前瞻期 5：第 0 日的持有期是 d1 → d3。d3 之后价格
+        按得分反转，若仍用固定 5 日窗口（d1 → d6）IC 会是 -1。
+        """
+        trading_dates = [date(2024, 1, 1) + timedelta(days=index) for index in range(10)]
+        selection_days = {trading_dates[0], trading_dates[2]}
+        bars: dict[tuple[str, date], SimpleNamespace] = {}
+        for day_index, day in enumerate(trading_dates):
+            for index in range(20):
+                if day_index <= 3:
+                    price = 100.0 + day_index * index
+                else:
+                    price = 100.0 + 3 * index - 2 * (day_index - 3) * index
+                bars[(f"I{index:02d}", day)] = SimpleNamespace(close_price=price)
+        self._install_calendar(monkeypatch, trading_dates, selection_days, bars)
 
         result = analyze_backtest_score_ic(
-            object(), "monitor-1", trading_dates[0], trading_dates[-1], forward_days=5
+            object(), "monitor-1", trading_dates[0], trading_dates[2], forward_days=5
         )
-        summary = result["summary"]
-        assert summary["count"] == 3
-        assert summary["selection_windows_non_overlapping"] is False
-        assert summary["overlap"] is True
-        assert summary["effective_n"] == 0
+        first = result["series"][0]
+        assert first["trade_date"] == str(trading_dates[0])
+        assert first["ic"] == pytest.approx(1.0)
+
+    @pytest.mark.parametrize(
+        ("execution_model", "expected_ic"),
+        [("t_plus_1_open", 1.0), ("t_plus_1_close", -1.0), (None, 1.0)],
+    )
+    def test_entry_price_follows_execution_model(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        execution_model: str | None,
+        expected_ic: float,
+    ) -> None:
+        """T+1 开盘取开盘价、T+1 收盘取收盘价；缺执行模型的存量回测按系统缺省（开盘）。
+
+        开盘价序列随得分递增、收盘价序列随得分递减，两种口径的 IC 方向相反。
+        """
+        trading_dates = [date(2024, 1, 1) + timedelta(days=index) for index in range(4)]
+        bars = {
+            (f"I{index:02d}", day): SimpleNamespace(
+                open_price=100.0 + day_index * index,
+                close_price=100.0 - day_index * index,
+            )
+            for day_index, day in enumerate(trading_dates)
+            for index in range(20)
+        }
+        self._install_calendar(
+            monkeypatch, trading_dates, {trading_dates[0]}, bars, execution_model
+        )
+
+        result = analyze_backtest_score_ic(
+            object(), "monitor-1", trading_dates[0], trading_dates[0], forward_days=1
+        )
+        assert result["series"][0]["ic"] == pytest.approx(expected_ic)
+        assert result["summary"]["execution_model"] == (execution_model or "t_plus_1_open")
 
     def test_inverted_range_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """区间反向或前瞻期非法时直接返回空结果，不做无意义查询。"""

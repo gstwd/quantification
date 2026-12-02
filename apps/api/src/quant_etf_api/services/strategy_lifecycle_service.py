@@ -718,10 +718,10 @@ class StrategyLifecycleService:
         组合分数 IC 是健康判定的唯一 IC 证据。评分因子的单独 IC 仅用于解释
         组合信号变化，过滤与择时因子不是横截面 Alpha 预测器，不纳入此处。
 
-        组合 IC 只覆盖实际选股调仓日中**真正参与评分**的资产（``scored=True``）。
-        因此周/月策略不从每日分数任意抽样；是否取消前瞻窗口重叠折算则由实际交易
-        日历验证。单因子诊断仍按前瞻跨度处理重叠窗口（两者的日期集不同，不可直接
-        比较）。
+        组合 IC 只覆盖实际选股调仓日中**真正参与评分**的资产（``scored=True``），
+        收益窗口是按回测执行模型取价、首尾相接的实际持有期，观测互不重叠，
+        衰减检验直接使用整条序列。单因子诊断取全交易日、T+1 收盘入场的固定前瞻
+        窗口，需按前瞻跨度抽非重叠子样本（两者的日期集不同，不可直接比较）。
 
         检测门槛用策略级口径 ``SCORE_IC_DECAY_MIN_HALF_N``（低于单因子），因为
         调仓日观测数天然只有日频的 1/5~1/21；同时把"还差几个调仓日、约需几个月"
@@ -762,14 +762,10 @@ class StrategyLifecycleService:
         composite = analyze_backtest_score_ic(
             self._db, backtest_id, start, end, forward_days=forward_days
         )
-        # 只有实际交易日历验证前瞻窗口互不重叠时，才不再折算半段样本数。
-        # 月度策略在节假日、月初/月末切换时也可能出现重叠窗口。
-        composite_windows_non_overlapping = bool(
-            composite["summary"].get("selection_windows_non_overlapping", False)
-        )
+        # 组合 IC 的持有期首尾相接，观测本身即非重叠样本，不再抽样
         composite_decay = ic_decay_evidence(
             [item["ic"] for item in composite["series"]],
-            overlap_step=1 if composite_windows_non_overlapping else forward_days,
+            overlap_step=1,
             min_half_n=SCORE_IC_DECAY_MIN_HALF_N,
         )
         shortfall = ic_evidence_shortfall(
@@ -863,7 +859,10 @@ class StrategyLifecycleService:
 
 
 def _selection_forward_days(config: Any) -> int:
-    """把冻结策略的选股调仓频率映射为组合 IC 前瞻交易日数。"""
+    """把冻结策略的选股调仓频率映射为调仓周期交易日数。
+
+    组合 IC 用它作为区间内最后一个调仓日的持有期，单因子诊断用它作为前瞻期。
+    """
     selection = getattr(getattr(config, "rebalance", None), "selection", None)
     frequency = getattr(selection, "frequency", "daily")
     return {"daily": 1, "weekly": 5, "biweekly": 10, "monthly": 21}.get(frequency, 1)
