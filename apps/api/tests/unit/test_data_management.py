@@ -698,29 +698,25 @@ def test_quality_rules_are_tuples_of_strings() -> None:
         assert all(isinstance(rule, str) and len(rule) > 1 for rule in definition.quality_rules)
 
 
-@pytest.mark.parametrize(
-    ("change_pct", "valid"),
-    [(0.0, True), (17.88, True), (-18.5, True), (30.0, True), (30.5, False), (-100.0, False)],
-)
-def test_repair_validation_uses_graded_change_limit(change_pct: float, valid: bool) -> None:
-    """修复校验以 30% 为错误线：2024 年科创50 +17.88% 等真实行情不能被拒收。"""
-    item = _bar(date(2024, 9, 30), change_pct=change_pct)
-    assert DataManagementService._valid_repair_item("index_daily_bar", item) is valid
+@pytest.mark.parametrize("change_pct", [0.0, 17.88, -18.5, 33.46, 105.27, -100.0])
+def test_repair_validation_ignores_change_pct(change_pct: float) -> None:
+    """修复校验不看涨跌幅：1992 年上证 +105% 等真实行情不能被拒收。"""
+    item = _bar(date(1992, 5, 21), change_pct=change_pct)
+    assert DataManagementService._valid_repair_item("index_daily_bar", item) is True
 
 
-def test_daily_bar_quality_conditions_grade_change_pct() -> None:
-    """硬错误只认 >30% 或 -100%；15%~30% 进入告警；成交量为 0 不再产生告警。"""
+@pytest.mark.parametrize("dataset_key", ["index_daily_bar", "industry_daily_bar"])
+def test_daily_bar_quality_conditions_ignore_change_pct(dataset_key: str) -> None:
+    """日线硬错误只看收盘价与开高低；不按涨跌幅或成交量产生错误或告警。"""
     from sqlalchemy.dialects import postgresql
 
     svc = DataManagementService(MagicMock())
-    hard, warning = svc._quality_conditions("index_daily_bar")
+    hard, warning = svc._quality_conditions(dataset_key)
     options = {"literal_binds": True}
     hard_sql = str(hard.compile(dialect=postgresql.dialect(), compile_kwargs=options))
-    warning_sql = str(warning.compile(dialect=postgresql.dialect(), compile_kwargs=options))
-    assert "> 30" in hard_sql and "<= -99.99" in hard_sql
-    assert "> 15" not in hard_sql
-    assert "> 15" in warning_sql and "<= 30" in warning_sql
-    assert "volume" not in warning_sql
+    assert "change_pct" not in hard_sql
+    assert "close_price" in hard_sql and "open_price" in hard_sql
+    assert warning is False
 
 
 def _capture_save_kwargs(svc: DataManagementService) -> dict[str, dict]:
@@ -1046,7 +1042,7 @@ def test_ohlc_only_condition_treats_null_change_pct_as_valid_close() -> None:
     rows = {
         1: {"close_price": 5443.5, "change_pct": None},  # 区间首日：无前收
         2: {"close_price": 5448.4, "change_pct": 0.09},  # 普通仅收盘价行
-        3: {"close_price": 5448.4, "change_pct": 45.0},  # 涨跌幅越界仍是硬错误
+        3: {"close_price": 5448.4, "change_pct": 45.0},  # 涨跌幅不参与判定
         4: {"close_price": None, "change_pct": None},  # 收盘价缺失仍是硬错误
     }
     with Session(engine) as session:
@@ -1072,7 +1068,7 @@ def test_ohlc_only_condition_treats_null_change_pct_as_valid_close() -> None:
                 )
             ).all()
         )
-    assert flags == {1: True, 2: True, 3: False, 4: False}
+    assert flags == {1: True, 2: True, 3: True, 4: False}
 
 
 def test_upstream_missing_day_count_excludes_close_only_ranges() -> None:

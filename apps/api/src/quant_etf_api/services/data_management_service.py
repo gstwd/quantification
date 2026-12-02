@@ -87,9 +87,6 @@ _INDEX_REPAIR_WINDOW_GAP_DAYS = 10
 _REQUESTED_RANGES_SAMPLE = 20
 # 指数日线修复请求起点回退的交易日数：首个目标日需要前一根 bar 才能算昨收与涨跌幅
 _REPAIR_LEAD_TRADING_DAYS = 5
-# 指数/行业日线涨跌幅分级：超过告警线需人工确认，超过错误线视为脏数据
-_CHANGE_PCT_WARNING_LIMIT = 15
-_CHANGE_PCT_ERROR_LIMIT = 30
 # 季度宏观指标（参考期记季末月）：新鲜度目标比月度指标多放宽一个季度
 _QUARTERLY_MACRO_CODES = frozenset({"gdp_yoy"})
 _QUARTER_EXTRA_DAYS = 92
@@ -167,7 +164,7 @@ DATASETS: tuple[DataSetDefinition, ...] = (
         "Tushare 优先 · 多源兜底",
         "指数",
         ("sync_latest", "check", "repair_gaps", "rebuild"),
-        ("交易日连续性", "OHLC 与涨跌幅合法性", "非交易日行", "最近交易日覆盖"),
+        ("交易日连续性", "OHLC 合法性", "非交易日行", "最近交易日覆盖"),
     ),
     DataSetDefinition(
         "index_valuation",
@@ -221,7 +218,7 @@ DATASETS: tuple[DataSetDefinition, ...] = (
         "申万官网 / AkShare",
         "行业",
         ("sync_latest", "check", "repair_gaps", "rebuild"),
-        ("交易日连续性", "OHLC 与涨跌幅合法性", "非交易日行", "最近交易日覆盖"),
+        ("交易日连续性", "OHLC 合法性", "非交易日行", "最近交易日覆盖"),
     ),
     DataSetDefinition(
         "industry_membership",
@@ -2390,18 +2387,11 @@ class DataManagementService:
             try:
                 # 上游缺价常以 NaN 表示：NaN <= 0 为 False，必须显式按非有限值判为无效，
                 # 否则"仅收盘价"的行会被当成完整行写回（入库时 NaN 清洗为 NULL）。
-                if any(
+                return not any(
                     getattr(item, name, None) is None
                     or not math.isfinite(float(getattr(item, name)))
                     or float(getattr(item, name)) <= 0
                     for name in prices
-                ):
-                    return False
-                change = getattr(item, "change_pct", None)
-                return (
-                    change is None
-                    or math.isnan(float(change))
-                    or abs(float(change)) <= _CHANGE_PCT_ERROR_LIMIT
                 )
             except (TypeError, ValueError):
                 return False
@@ -2421,7 +2411,7 @@ class DataManagementService:
 
     @staticmethod
     def _close_only_repair_item(item: Any) -> bool:
-        """判断上游返回行是否"只有可用收盘价"：收盘价与涨跌幅合法但开高低缺失。
+        """判断上游返回行是否"只有可用收盘价"：收盘价合法但开高低缺失。
 
         这类行可写入本地补足收盘价，并登记"上游仅收盘价"区间，
         避免同一批日期在每次修复时被反复判为硬错误。
@@ -2429,11 +2419,6 @@ class DataManagementService:
         try:
             close = getattr(item, "close_price", None)
             if close is None or not math.isfinite(float(close)) or float(close) <= 0:
-                return False
-            change = getattr(item, "change_pct", None)
-            if change is not None and math.isfinite(float(change)) and (
-                abs(float(change)) > _CHANGE_PCT_ERROR_LIMIT or float(change) <= -99.99
-            ):
                 return False
         except (TypeError, ValueError):
             return False
@@ -2832,13 +2817,9 @@ class DataManagementService:
                 self._close_error_condition(model),
                 self._ohlc_error_condition(model),
             )
-            # 2024-09/10 科创50、创业板50 等真实单日涨幅超过 15%，A 股指数
-            # 成分最大涨跌停为 30%；15%~30% 只作告警提示人工确认，不判为错误。
-            warning = and_(
-                func.abs(model.change_pct) > _CHANGE_PCT_WARNING_LIMIT,
-                func.abs(model.change_pct) <= _CHANGE_PCT_ERROR_LIMIT,
-            )
-            return hard_error, warning
+            # 不按涨跌幅判定：早期市场与近年行情都有真实的超大单日涨跌，
+            # 涨跌幅阈值只会产生误报。
+            return hard_error, false
         if dataset_key == "index_valuation":
             return (
                 or_(
@@ -2917,12 +2898,10 @@ class DataManagementService:
 
     @staticmethod
     def _close_error_condition(model: type[Any]) -> Any:
-        """收盘价或涨跌幅不可用的硬错误条件（无论是否有开高低价都成立）。"""
+        """收盘价缺失或非正的硬错误条件（无论是否有开高低价都成立）。"""
         return or_(
             model.close_price.is_(None),
             model.close_price <= 0,
-            func.abs(model.change_pct) > _CHANGE_PCT_ERROR_LIMIT,
-            model.change_pct <= -99.99,
         )
 
     @staticmethod
@@ -2938,12 +2917,10 @@ class DataManagementService:
         )
 
     def _ohlc_only_error_condition(self, dataset_key: str) -> Any:
-        """仅因开高低缺失而判错的行：收盘价与涨跌幅本身合法。
+        """仅因开高低缺失而判错的行：收盘价本身合法。
 
         这类行若落在"上游仅收盘价"确认区间内，可从硬错误中豁免。
-        涨跌幅为空（区间首日无前收）时 `abs(change_pct) > 30` 求值为 NULL，
-        取反仍是 NULL；以 coalesce 归为"收盘价无错误"，与
-        `_close_only_repair_item` 把空涨跌幅视为合法的口径一致。
+        收盘价条件以 coalesce 兜住 SQL 三值逻辑的 NULL，归为"收盘价无错误"。
         """
         model = self._daily_bar_model(dataset_key)
         close_error = func.coalesce(self._close_error_condition(model), literal(False))
