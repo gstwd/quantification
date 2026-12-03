@@ -5,7 +5,6 @@ from __future__ import annotations
 from quant_etf_api.domain.industry.constants import (
     SW_CLASSIFICATION_EPOCH,
     SW_CLASSIFICATION_PREFIX_TO_L1,
-    SW_CLASSIFICATION_REMAP_SINCE,
     SW_EXCLUDED_INDUSTRY_CODES,
     SW_L1_INDUSTRIES,
     SW_L1_NAMES,
@@ -29,9 +28,8 @@ def test_prefix_mapping_known_samples() -> None:
 
 
 def test_classification_cutoffs() -> None:
-    """体系切换日与 2021 版回写日固定为预期值。"""
+    """体系切换日固定为预期值。"""
     assert SW_CLASSIFICATION_EPOCH.isoformat() == "2014-02-21"
-    assert SW_CLASSIFICATION_REMAP_SINCE.isoformat() == "2021-07-01"
 
 
 def test_normalize_sw_code() -> None:

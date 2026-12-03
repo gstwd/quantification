@@ -14,9 +14,11 @@ from quant_etf_api.infra.time import today_cn
 from quant_etf_api.infra.trading_calendar import TradingCalendar
 from quant_etf_api.schemas.market_data import (
     BenchmarkIndex,
+    ConstituentCompareResponse,
     DailyBar,
     DateRangeResponse,
     IndexSummary,
+    IndustryExposureResponse,
     IndexValuation,
     MacroDashboardSeries,
     MacroIndicatorSchema,
@@ -29,6 +31,10 @@ from quant_etf_api.schemas.stock import (
     StockMoneyflowPoint,
     StockSummary,
     StockValuationPoint,
+)
+from quant_etf_api.services.constituent_compare_service import (
+    ConstituentCompareService,
+    ConstituentTargetNotFound,
 )
 from quant_etf_api.services.index_service import IndexService
 from quant_etf_api.services.ingest_service import IngestService
@@ -219,6 +225,44 @@ def index_technical_overlay(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except TechnicalOverlayError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get(
+    "/market-data/indexes/{index_code}/constituent-compare",
+    response_model=ConstituentCompareResponse,
+)
+def index_constituent_compare(
+    index_code: str,
+    target_type: Literal["industry", "index"] = Query(description="对比对象类型"),
+    target_code: str = Query(min_length=1, description="申万一级行业或系统指数代码"),
+    as_of: date | None = Query(default=None, description="对比日期（缺省为今天）"),
+    db: Session = Depends(get_db),
+) -> ConstituentCompareResponse:
+    """指数与申万行业或另一指数的成分对比：交集、Jaccard、覆盖率与权重重叠（只读）。"""
+    try:
+        return ConstituentCompareService(db).compare(
+            index_code, target_type, target_code, as_of or today_cn()
+        )
+    except ConstituentTargetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get(
+    "/market-data/indexes/{index_code}/industry-exposure",
+    response_model=IndustryExposureResponse,
+)
+def index_industry_exposure(
+    index_code: str,
+    as_of: date | None = Query(default=None, description="统计日期（缺省为今天）"),
+    db: Session = Depends(get_db),
+) -> IndustryExposureResponse:
+    """指数成分按申万一级行业汇总的权重构成（只读）。"""
+    try:
+        return ConstituentCompareService(db).industry_exposure(index_code, as_of or today_cn())
+    except ConstituentTargetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/market-data/indexes/{index_code}/valuation", response_model=list[IndexValuation])

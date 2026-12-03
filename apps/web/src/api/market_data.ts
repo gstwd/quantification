@@ -1,11 +1,13 @@
 import { apiClient } from './client'
 import type {
   BenchmarkIndex,
+  ConstituentCompareResponse,
   DailyBar,
   DateRange,
   IndexCreatePayload,
   IndexSummary,
   IndexValuation,
+  IndustryExposureResponse,
   MacroDashboardSeries,
   MacroIndicator,
   MarketIndicatorPoint,
@@ -136,6 +138,30 @@ export async function fetchMacroIndicator(
   const { data } = await apiClient.get<MacroIndicator[]>(
     `/market-data/macro/${indicatorCode}`,
     { params: { limit } },
+  )
+  return data
+}
+
+/** 指数与申万行业或另一指数的成分对比（只读） */
+export async function fetchIndexConstituentCompare(
+  indexCode: string,
+  params: { targetType: 'industry' | 'index'; targetCode: string; asOf?: string },
+): Promise<ConstituentCompareResponse> {
+  const { data } = await apiClient.get<ConstituentCompareResponse>(
+    `/market-data/indexes/${indexCode}/constituent-compare`,
+    { params: { target_type: params.targetType, target_code: params.targetCode, as_of: params.asOf } },
+  )
+  return data
+}
+
+/** 指数成分按申万一级行业汇总的构成（只读） */
+export async function fetchIndexIndustryExposure(
+  indexCode: string,
+  asOf?: string,
+): Promise<IndustryExposureResponse> {
+  const { data } = await apiClient.get<IndustryExposureResponse>(
+    `/market-data/indexes/${indexCode}/industry-exposure`,
+    { params: { as_of: asOf } },
   )
   return data
 }

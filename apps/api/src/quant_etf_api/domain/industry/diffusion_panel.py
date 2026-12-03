@@ -31,9 +31,7 @@ def build_membership_chains(events: Iterable[Any]) -> dict[str, list[tuple[date,
     """
     chains: dict[str, list[tuple[date, str]]] = {}
     for event in events:
-        chains.setdefault(event.stock_code, []).append(
-            (event.start_date, event.industry_code)
-        )
+        chains.setdefault(event.stock_code, []).append((event.start_date, event.industry_code))
     for chain in chains.values():
         chain.sort(key=lambda item: item[0])
     return chains

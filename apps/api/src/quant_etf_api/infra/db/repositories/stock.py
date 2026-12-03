@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from sqlalchemy import func, or_
@@ -34,6 +35,18 @@ class StockUniverseRepository(BaseRepository):
         if only_active:
             query = query.filter(StockUniverseModel.is_active.is_(True))
         return query.order_by(StockUniverseModel.stock_code.asc()).all()
+
+    def find_delisted_codes(self, as_of: date) -> set[str]:
+        """返回退市日不晚于 as_of 的股票代码集合。"""
+        rows = (
+            self._db.query(StockUniverseModel.stock_code)
+            .filter(
+                StockUniverseModel.delist_date.is_not(None),
+                StockUniverseModel.delist_date <= as_of,
+            )
+            .all()
+        )
+        return {row[0] for row in rows}
 
     def find_codes(self, only_active: bool = False) -> list[str]:
         """返回个股代码列表（可选仅活跃）。"""

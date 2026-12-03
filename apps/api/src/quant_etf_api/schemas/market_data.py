@@ -223,3 +223,79 @@ class TechnicalOverlay(BaseModel):
     level_outputs: dict[str, float | None]
     pattern_states: dict[str, int]
     notes: list[str]
+
+
+# --- 指数成分对比与行业构成（只读研究视图） ---
+
+ConstituentWeightBasis = Literal["index_weight", "circ_mv", "equal"]
+
+
+class ConstituentSide(BaseModel):
+    """对比一侧的成分集合描述。"""
+
+    kind: Literal["index", "industry"]
+    code: str
+    name: str
+    available: bool
+    message: str | None = None
+    member_count: int = 0
+    weight_basis: ConstituentWeightBasis = "equal"
+    # 指数为成分事件起始日，申万行业为所用流通市值的最新交易日
+    effective_date: date | None = None
+    unweighted_count: int = 0
+
+
+class ConstituentOverlapStats(BaseModel):
+    """两侧成分的集合与权重相似度指标（权重各自归一化到 1）。"""
+
+    intersection_count: int
+    left_only_count: int
+    right_only_count: int
+    union_count: int
+    jaccard: float
+    left_coverage: float
+    right_coverage: float
+    left_weight_in_common: float
+    right_weight_in_common: float
+    weighted_overlap: float
+
+
+class ConstituentCompareRow(BaseModel):
+    """单只成分股在两侧的归属与权重。"""
+
+    stock_code: str
+    stock_name: str | None = None
+    industry_code: str | None = None
+    industry_name: str | None = None
+    group: Literal["both", "left_only", "right_only"]
+    left_weight: float | None = None
+    right_weight: float | None = None
+
+
+class ConstituentCompareResponse(BaseModel):
+    """指数与申万行业或另一指数的成分对比结果。"""
+
+    as_of: date
+    left: ConstituentSide
+    right: ConstituentSide
+    stats: ConstituentOverlapStats | None = None
+    rows: list[ConstituentCompareRow]
+
+
+class IndustryExposureItem(BaseModel):
+    """指数在单个申万一级行业上的权重暴露。"""
+
+    industry_code: str | None = None
+    industry_name: str
+    weight: float
+    member_count: int
+    industry_member_count: int | None = None
+    industry_coverage: float | None = None
+
+
+class IndustryExposureResponse(BaseModel):
+    """指数成分按申万一级行业汇总的构成。"""
+
+    as_of: date
+    index: ConstituentSide
+    items: list[IndustryExposureItem]

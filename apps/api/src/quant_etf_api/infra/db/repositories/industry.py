@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.industry.membership import (
     current_membership_counts,
+    current_membership_map,
     normalize_event_rows,
 )
 from quant_etf_api.infra.db.models.industry import (
@@ -350,6 +351,26 @@ class IndustryMembershipEventRepository(BaseRepository):
         )
         events = normalize_event_rows(rows)
         return current_membership_counts(events, end_date=end_date)
+
+    def current_membership_map(self, end_date: date) -> dict[str, str]:
+        """返回 end_date 时每只股票所属的申万一级行业（取最新生效事件）。
+
+        Args:
+            end_date: 成分归属生效截止日（含）。
+
+        Returns:
+            股票代码 → 行业代码字典。
+        """
+        rows = (
+            self._db.query(
+                IndustryMembershipEventModel.stock_code,
+                IndustryMembershipEventModel.industry_code,
+                IndustryMembershipEventModel.start_date,
+            )
+            .filter(IndustryMembershipEventModel.start_date <= end_date)
+            .all()
+        )
+        return current_membership_map(normalize_event_rows(rows), end_date=end_date)
 
     def bulk_upsert(self, rows: list[dict[str, Any]]) -> int:
         """批量幂等写入成分事件；重复事件仅刷新 source/fetched_at。"""

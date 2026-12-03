@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -179,6 +179,45 @@ class StockDailyBasicRepository(_StockDailyRepository):
         "source",
         "ingested_at",
     }
+
+    def latest_circ_mv(
+        self,
+        stock_codes: Iterable[str],
+        as_of: date,
+        lookback_days: int = 30,
+    ) -> dict[str, tuple[date, float]]:
+        """取每只股票在 as_of 及之前回看窗口内最近一条非空流通市值。
+
+        Args:
+            stock_codes: 个股代码。
+            as_of: 截止日期（含）。
+            lookback_days: 回看自然日数，超出窗口的停牌股视为无市值。
+
+        Returns:
+            股票代码 → (交易日, 流通市值万元)；窗口内无数据的股票不出现。
+        """
+        codes = sorted(set(stock_codes))
+        if not codes:
+            return {}
+        model = StockDailyBasicModel
+        start = as_of - timedelta(days=lookback_days)
+        result: dict[str, tuple[date, float]] = {}
+        for offset in range(0, len(codes), _FIELD_QUERY_CODE_CHUNK):
+            chunk = codes[offset : offset + _FIELD_QUERY_CODE_CHUNK]
+            statement = (
+                select(model.stock_code, model.trade_date, model.circ_mv)
+                .where(
+                    model.stock_code.in_(chunk),
+                    model.trade_date >= start,
+                    model.trade_date <= as_of,
+                    model.circ_mv.is_not(None),
+                )
+                .distinct(model.stock_code)
+                .order_by(model.stock_code, model.trade_date.desc())
+            )
+            for stock_code, trade_date, circ_mv in self._db.execute(statement):
+                result[stock_code] = (trade_date, float(circ_mv))
+        return result
 
 
 class StockMoneyflowRepository(_StockDailyRepository):

@@ -81,12 +81,8 @@ SW_CLASSIFICATION_PREFIX_TO_L1: dict[str, str] = {
     "77": "801980",  # 美容护理
 }
 
-# 申万分类体系切换日：该日之前的行业分类编码体系与现行不同，不做映射
+# 申万分类体系切换日：计入日期早于该日的分类行从该日起生效，研究不使用更早的行业归属
 SW_CLASSIFICATION_EPOCH: date = date(2014, 2, 21)
-
-# 申万官网分类历史文件的"回写日"过滤下界：仅采纳 2021 版体系回写后的成分事件，
-# 保证 6 位分类码可按现行一级前缀映射（退市且未回写的早期股票不计入历史成分）。
-SW_CLASSIFICATION_REMAP_SINCE: date = date(2021, 7, 1)
 
 # 行业域因子 ID 白名单
 INDUSTRY_FACTOR_IDS: frozenset[str] = frozenset(
@@ -100,6 +96,7 @@ INDUSTRY_FACTOR_IDS: frozenset[str] = frozenset(
 
 # 轮动选择预览接口单次允许的最大自然日跨度：超长区间会放大响应体与逐点展开成本。
 RRG_LAB_MAX_RANGE_DAYS: int = 3700
+
 
 # 申万一级行业指数在系统内的归一化代码：去掉交易所后缀（如 801010.SI → 801010）
 def normalize_sw_code(code: str) -> str:

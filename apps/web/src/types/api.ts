@@ -2759,3 +2759,76 @@ export interface MarketExperienceCard {
 export interface MarketExperienceCardListResponse {
   items: MarketExperienceCard[]
 }
+
+/** 成分权重口径：指数权重 / 流通市值 / 等权 */
+export type ConstituentWeightBasis = 'index_weight' | 'circ_mv' | 'equal'
+
+/** 成分对比一侧的描述 */
+export interface ConstituentSide {
+  kind: 'index' | 'industry'
+  code: string
+  name: string
+  available: boolean
+  message: string | null
+  member_count: number
+  weight_basis: ConstituentWeightBasis
+  /** 指数为成分事件起始日，申万行业为所用流通市值的最新交易日 */
+  effective_date: string | null
+  /** 缺流通市值、未参与加权的股票数 */
+  unweighted_count: number
+}
+
+/** 两侧成分的集合与权重相似度指标（权重各自归一化到 1） */
+export interface ConstituentOverlapStats {
+  intersection_count: number
+  left_only_count: number
+  right_only_count: number
+  union_count: number
+  jaccard: number
+  left_coverage: number
+  right_coverage: number
+  left_weight_in_common: number
+  right_weight_in_common: number
+  weighted_overlap: number
+}
+
+/** 成分对比分组 */
+export type ConstituentCompareGroup = 'both' | 'left_only' | 'right_only'
+
+/** 单只成分股在两侧的归属与权重 */
+export interface ConstituentCompareRow {
+  stock_code: string
+  stock_name: string | null
+  industry_code: string | null
+  industry_name: string | null
+  group: ConstituentCompareGroup
+  left_weight: number | null
+  right_weight: number | null
+}
+
+/** 指数与申万行业或另一指数的成分对比结果 */
+export interface ConstituentCompareResponse {
+  as_of: string
+  left: ConstituentSide
+  right: ConstituentSide
+  stats: ConstituentOverlapStats | null
+  rows: ConstituentCompareRow[]
+}
+
+/** 指数在单个申万一级行业上的权重暴露 */
+export interface IndustryExposureItem {
+  /** 未归类时为 null */
+  industry_code: string | null
+  industry_name: string
+  weight: number
+  member_count: number
+  industry_member_count: number | null
+  industry_coverage: number | null
+}
+
+/** 指数成分按申万一级行业汇总的构成 */
+export interface IndustryExposureResponse {
+  as_of: string
+  index: ConstituentSide
+  items: IndustryExposureItem[]
+}

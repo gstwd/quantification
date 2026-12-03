@@ -12,11 +12,11 @@ from quant_etf_api.domain.industry.bars import derive_prev_close_change
 from quant_etf_api.domain.industry.constants import (
     SW_CLASSIFICATION_EPOCH,
     SW_CLASSIFICATION_PREFIX_TO_L1,
-    SW_CLASSIFICATION_REMAP_SINCE,
     SW_EXCLUDED_INDUSTRY_CODES,
     SW_L1_NAMES,
     normalize_sw_code,
 )
+from quant_etf_api.domain.industry.membership import resolve_classification_events
 from quant_etf_api.infra.clients.sw_industry_client import SwIndustryClient
 from quant_etf_api.infra.db.base import utcnow
 from quant_etf_api.infra.db.models.industry import IndustryUniverseModel
@@ -372,10 +372,10 @@ class IndustryDataService:
     def refresh_membership(self, force: bool = False) -> dict[str, Any]:
         """同步申万分类历史并重建可用的行业成分事件。
 
-        过滤规则：
-        - start_date 不早于申万分类体系切换日（2014-02-21）；
-        - update_time 不早于 2021 版体系回写日（2021-07-01）；
-        - 6 位分类码前缀必须能映射到现行一级行业。
+        解析规则见 ``resolve_classification_events``：按每只股票的时间线，只采纳
+        最后一条无法映射的旧编码行之后、6 位分类码前缀能映射到现行一级行业的行；
+        早于分类体系切换日（2014-02-21）的计入日期从切换日生效。不按更新日期
+        筛选：2021 版改版只为分类变化的股票新增行，未变化股票的旧行仍有效。
 
         Returns:
             {total, mapped, skipped_unmapped} 统计。
@@ -385,40 +385,31 @@ class IndustryDataService:
             if latest is not None and (utcnow() - latest).days < _MEMBERSHIP_REFRESH_DAYS:
                 return {"total": 0, "mapped": 0, "skipped_unmapped": 0, "skipped": True}
         raw = self._sw_client.fetch_classification_events()
-        raw = raw[
-            (raw["start_date"] >= SW_CLASSIFICATION_EPOCH)
-            & (raw["update_time"] >= SW_CLASSIFICATION_REMAP_SINCE)
+        events, skipped = resolve_classification_events(
+            zip(raw["symbol"], raw["start_date"], raw["industry_code"]),
+            prefix_to_l1=SW_CLASSIFICATION_PREFIX_TO_L1,
+            epoch=SW_CLASSIFICATION_EPOCH,
+        )
+        fetched_at = utcnow()
+        rows: list[dict[str, Any]] = [
+            {
+                "stock_code": stock_code,
+                "industry_code": industry_code,
+                "start_date": start_date,
+                "source": "sw_classification_2021",
+                "fetched_at": fetched_at,
+            }
+            for stock_code, industry_code, start_date in events
         ]
-        total = len(raw)
-        rows: list[dict[str, Any]] = []
-        skipped = 0
-        prefix_counts: dict[str, int] = {}
-        for _, row in raw.iterrows():
-            prefix = row["industry_code"][:2]
-            industry_code = SW_CLASSIFICATION_PREFIX_TO_L1.get(prefix)
-            if industry_code is None:
-                skipped += 1
-                prefix_counts[prefix] = prefix_counts.get(prefix, 0) + 1
-                continue
-            rows.append(
-                {
-                    "stock_code": row["symbol"],
-                    "industry_code": industry_code,
-                    "start_date": row["start_date"],
-                    "source": "sw_classification_2021",
-                    "fetched_at": utcnow(),
-                }
-            )
         self._membership_repo.bulk_upsert(rows)
         self._db.commit()
         logger.info(
-            "行业成分同步完成: total=%s mapped=%s skipped=%s prefixes=%s",
-            total,
+            "行业成分同步完成: total=%s mapped=%s skipped=%s",
+            len(raw),
             len(rows),
             skipped,
-            prefix_counts,
         )
-        return {"total": total, "mapped": len(rows), "skipped_unmapped": skipped}
+        return {"total": len(raw), "mapped": len(rows), "skipped_unmapped": skipped}
 
     # ------------------------------------------------------------------
     # 个股收盘

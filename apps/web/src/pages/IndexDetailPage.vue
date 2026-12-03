@@ -185,6 +185,8 @@
         </div>
         <div v-else ref="valuationChartEl" class="chart-container"></div>
       </div>
+
+      <IndexConstituentPanel :index-code="indexCode" />
     </template>
   </div>
 </template>
@@ -215,6 +217,7 @@ import type {
   TechnicalOverlay,
 } from '../types/api'
 import HelpTip from '../components/HelpTip.vue'
+import IndexConstituentPanel from '../components/market/IndexConstituentPanel.vue'
 import IndexMultiPaneChart from '../components/market/IndexMultiPaneChart.vue'
 import IndicatorParamsDialog from '../components/market/IndicatorParamsDialog.vue'
 import IndicatorPicker from '../components/market/IndicatorPicker.vue'
