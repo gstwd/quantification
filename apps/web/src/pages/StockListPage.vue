@@ -59,7 +59,12 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="item in items" :key="item.stock_code">
+          <tr
+            v-for="item in items"
+            :key="item.stock_code"
+            class="row-link"
+            @click="$router.push(`/stocks/${item.stock_code}`)"
+          >
             <td>
               <span class="code-mono">{{ item.stock_code }}</span>
               <span v-if="!item.is_active" class="delist-tag">退市</span>
@@ -81,6 +86,7 @@
               <RouterLink
                 :to="{ path: '/data-management', query: { dataset: 'stock_daily_close', partition: item.stock_code } }"
                 class="btn-mini"
+                @click.stop
               >数据维护</RouterLink>
             </td>
           </tr>
@@ -187,6 +193,12 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.row-link {
+  cursor: pointer;
+}
+.row-link:hover td {
+  background: rgba(59, 130, 246, 0.06);
+}
 .page {
   display: flex;
   flex-direction: column;

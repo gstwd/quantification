@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -23,7 +24,12 @@ from quant_etf_api.schemas.market_data import (
     TechnicalOverlay,
 )
 from quant_etf_api.schemas.pagination import PaginatedResponse
-from quant_etf_api.schemas.stock import StockSummary
+from quant_etf_api.schemas.stock import (
+    StockDetail,
+    StockMoneyflowPoint,
+    StockSummary,
+    StockValuationPoint,
+)
 from quant_etf_api.services.index_service import IndexService
 from quant_etf_api.services.ingest_service import IngestService
 from quant_etf_api.services.macro_dashboard_service import (
@@ -31,6 +37,7 @@ from quant_etf_api.services.macro_dashboard_service import (
     UnknownIndicatorError,
 )
 from quant_etf_api.services.stock_data_service import StockDataService
+from quant_etf_api.services.stock_detail_service import StockDetailService, StockNotFoundError
 from quant_etf_api.services.technical_overlay_service import (
     TechnicalOverlayError,
     TechnicalOverlayNotFound,
@@ -86,6 +93,85 @@ def list_stock_summaries(
         status=status,
     )
     return PaginatedResponse(items=items, total=total, offset=offset, limit=limit)
+
+
+def _resolve_window(
+    start_date: date | None, end_date: date | None, limit: int
+) -> tuple[date | None, date | None, int | None]:
+    """校验个股序列查询区间：同时给出起止日期时返回整段区间，否则取最近 limit 条。
+
+    Raises:
+        HTTPException: 起始日期晚于截止日期时返回 422。
+    """
+    if start_date and end_date:
+        if start_date > end_date:
+            raise HTTPException(status_code=422, detail="start_date 不能晚于 end_date")
+        return start_date, end_date, None
+    return start_date, end_date, limit
+
+
+@router.get("/market-data/stocks/{stock_code}", response_model=StockDetail)
+def stock_detail(
+    stock_code: str,
+    db: Session = Depends(get_db),
+) -> StockDetail:
+    """个股详情头部：元数据、最新行情与每日指标、各数据集健康摘要（只读）。"""
+    try:
+        return StockDetailService(db).get_detail(stock_code)
+    except StockNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/market-data/stocks/{stock_code}/daily-bars", response_model=list[DailyBar])
+def stock_daily_bars(
+    stock_code: str,
+    start_date: date | None = Query(default=None, description="起始日期"),
+    end_date: date | None = Query(default=None, description="结束日期"),
+    limit: int = Query(default=250, ge=1, le=2000),
+    adjust: Literal["qfq", "none"] = Query(default="qfq", description="qfq=前复权, none=不复权"),
+    db: Session = Depends(get_db),
+) -> list[DailyBar]:
+    """个股日线（只读；成交量单位手、成交额单位元）。"""
+    start, end, max_rows = _resolve_window(start_date, end_date, limit)
+    return StockDetailService(db).get_daily_bars(
+        stock_code, start=start, end=end, limit=max_rows, adjust=adjust
+    )
+
+
+@router.get("/market-data/stocks/{stock_code}/valuation", response_model=list[StockValuationPoint])
+def stock_valuation(
+    stock_code: str,
+    start_date: date | None = Query(default=None, description="起始日期"),
+    end_date: date | None = Query(default=None, description="结束日期"),
+    limit: int = Query(default=250, ge=1, le=2000),
+    db: Session = Depends(get_db),
+) -> list[StockValuationPoint]:
+    """个股每日估值与交易指标序列（只读）。"""
+    start, end, max_rows = _resolve_window(start_date, end_date, limit)
+    return StockDetailService(db).get_valuation(stock_code, start=start, end=end, limit=max_rows)
+
+
+@router.get("/market-data/stocks/{stock_code}/moneyflow", response_model=list[StockMoneyflowPoint])
+def stock_moneyflow(
+    stock_code: str,
+    start_date: date | None = Query(default=None, description="起始日期"),
+    end_date: date | None = Query(default=None, description="结束日期"),
+    limit: int = Query(default=250, ge=1, le=2000),
+    db: Session = Depends(get_db),
+) -> list[StockMoneyflowPoint]:
+    """个股资金净流入序列（只读）。"""
+    start, end, max_rows = _resolve_window(start_date, end_date, limit)
+    return StockDetailService(db).get_moneyflow(stock_code, start=start, end=end, limit=max_rows)
+
+
+@router.get("/market-data/stocks/{stock_code}/date-range", response_model=DateRangeResponse)
+def stock_date_range(
+    stock_code: str,
+    db: Session = Depends(get_db),
+) -> DateRangeResponse:
+    """返回个股日线数据的日期范围。"""
+    min_d, max_d = StockDetailService(db).get_date_range(stock_code)
+    return DateRangeResponse(min_date=min_d, max_date=max_d)
 
 
 @router.get("/market-data/indexes/{index_code}/daily-bars", response_model=list[DailyBar])

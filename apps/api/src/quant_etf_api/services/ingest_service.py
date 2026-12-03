@@ -42,7 +42,7 @@ from quant_etf_api.infra.db.repositories.macro_indicator import MacroIndicatorRe
 from quant_etf_api.infra.trading_calendar import resolve_trading_calendar
 from quant_etf_api.schemas.market_data import (
     DailyBar,
-    IndexBarHealth,
+    DatasetHealthSummary,
     IndexSparkBar,
     IndexSummary,
     IndexValuation,
@@ -55,11 +55,11 @@ logger = logging.getLogger(__name__)
 _SUMMARY_SPARK_BARS = 20
 
 
-def _to_bar_health(row: DataHealthSnapshotModel | None) -> IndexBarHealth | None:
-    """把日线健康快照行转换为指数列表使用的健康摘要；无快照时返回 None。"""
+def to_health_summary(row: DataHealthSnapshotModel | None) -> DatasetHealthSummary | None:
+    """把健康快照行转换为接口使用的健康摘要；无快照时返回 None。"""
     if row is None:
         return None
-    return IndexBarHealth(
+    return DatasetHealthSummary(
         health_status=row.health_status,
         earliest_date=row.earliest_date,
         latest_date=row.latest_date,
@@ -611,7 +611,7 @@ class IngestService:
                     )
                     for b in recent.get(r.index_code, [])
                 ],
-                bar_health=_to_bar_health(health.get(r.index_code)),
+                bar_health=to_health_summary(health.get(r.index_code)),
             )
             for r in rows
         ]

@@ -72,9 +72,9 @@ def test_to_bar_health_maps_snapshot_fields() -> None:
     from datetime import datetime
 
     from quant_etf_api.infra.db.models.core import DataHealthSnapshotModel
-    from quant_etf_api.services.ingest_service import _to_bar_health
+    from quant_etf_api.services.ingest_service import to_health_summary
 
-    assert _to_bar_health(None) is None
+    assert to_health_summary(None) is None
     row = DataHealthSnapshotModel(
         dataset_key="index_daily_bar",
         partition_key="000300",
@@ -86,7 +86,7 @@ def test_to_bar_health_maps_snapshot_fields() -> None:
         invalid_count=1,
         last_checked_at=datetime(2026, 12, 2, 4, 0),
     )
-    health = _to_bar_health(row)
+    health = to_health_summary(row)
     assert health is not None
     assert health.health_status == "warning"
     assert (health.earliest_date, health.latest_date) == (date(2005, 1, 4), date(2026, 12, 1))

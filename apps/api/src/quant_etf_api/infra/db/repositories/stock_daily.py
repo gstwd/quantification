@@ -51,6 +51,34 @@ class _StockDailyRepository(BaseRepository):
         )
         return [r[0] for r in rows]
 
+    def find_by_code(
+        self,
+        stock_code: str,
+        start: date | None = None,
+        end: date | None = None,
+        limit: int | None = None,
+    ) -> list[Any]:
+        """查询单只股票的明细行（按交易日升序）。
+
+        Args:
+            stock_code: 个股代码。
+            start: 起始日期（含），None 表示不限。
+            end: 截止日期（含），None 表示不限。
+            limit: 只取区间内最近的若干行，None 表示不限。
+
+        Returns:
+            ORM 行列表，按交易日升序。
+        """
+        query = self._db.query(self._model).filter(self._model.stock_code == stock_code)
+        if start is not None:
+            query = query.filter(self._model.trade_date >= start)
+        if end is not None:
+            query = query.filter(self._model.trade_date <= end)
+        query = query.order_by(self._model.trade_date.desc())
+        if limit is not None:
+            query = query.limit(limit)
+        return list(reversed(query.all()))
+
     def delete_by_code(self, stock_code: str) -> int:
         """删除单只股票的全部行（供全量重拉使用，调用方负责事务）。"""
         result = (
@@ -87,7 +115,6 @@ class _StockDailyRepository(BaseRepository):
         for start in range(0, len(rows), _PG_INSERT_CHUNK_SIZE):
             self._db.execute(_build(rows[start : start + _PG_INSERT_CHUNK_SIZE]))
         return len(rows)
-
 
     def iter_field_rows(
         self,

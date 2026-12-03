@@ -389,6 +389,61 @@ class StockDailyCloseRepository(BaseRepository):
             query = query.filter(StockDailyCloseModel.trade_date <= end)
         return [r[0] for r in query.order_by(StockDailyCloseModel.trade_date.asc()).all()]
 
+    def find_by_code(
+        self,
+        stock_code: str,
+        start: date | None = None,
+        end: date | None = None,
+        limit: int | None = None,
+    ) -> list[StockDailyCloseModel]:
+        """查询单只股票的日线行（按交易日升序）。
+
+        Args:
+            stock_code: 个股代码。
+            start: 起始日期（含），None 表示不限。
+            end: 截止日期（含），None 表示不限。
+            limit: 只取区间内最近的若干行，None 表示不限。
+
+        Returns:
+            日线行列表，按交易日升序。
+        """
+        query = self._db.query(StockDailyCloseModel).filter(
+            StockDailyCloseModel.stock_code == stock_code
+        )
+        if start is not None:
+            query = query.filter(StockDailyCloseModel.trade_date >= start)
+        if end is not None:
+            query = query.filter(StockDailyCloseModel.trade_date <= end)
+        query = query.order_by(StockDailyCloseModel.trade_date.desc())
+        if limit is not None:
+            query = query.limit(limit)
+        return list(reversed(query.all()))
+
+    def get_date_range(self, stock_code: str) -> tuple[date | None, date | None]:
+        """获取单只股票日线的最早与最晚交易日。"""
+        row = (
+            self._db.query(
+                func.min(StockDailyCloseModel.trade_date),
+                func.max(StockDailyCloseModel.trade_date),
+            )
+            .filter(StockDailyCloseModel.stock_code == stock_code)
+            .one()
+        )
+        return row[0], row[1]
+
+    def latest_adj_factor(self, stock_code: str) -> float | None:
+        """获取单只股票最新一个非空复权因子，作为前复权基准。"""
+        return (
+            self._db.query(StockDailyCloseModel.adj_factor)
+            .filter(
+                StockDailyCloseModel.stock_code == stock_code,
+                StockDailyCloseModel.adj_factor.isnot(None),
+            )
+            .order_by(StockDailyCloseModel.trade_date.desc())
+            .limit(1)
+            .scalar()
+        )
+
     def delete_by_code(self, stock_code: str) -> int:
         """删除单只股票的全部日线行（供全量重拉使用，调用方负责事务）。"""
         result = (

@@ -97,8 +97,8 @@ class IndexSparkBar(BaseModel):
     close: float | None = None
 
 
-class IndexBarHealth(BaseModel):
-    """指数日线的数据健康摘要，直接取自 data_health_snapshot（index_daily_bar 分区）。"""
+class DatasetHealthSummary(BaseModel):
+    """单个数据集分区的健康摘要，直接取自 data_health_snapshot（指数、个股共用）。"""
 
     health_status: str
     earliest_date: date | None = None
@@ -130,7 +130,7 @@ class IndexSummary(BaseModel):
     dividend_yield: float | None = None
     valuation_date: date | None = None
     recent_bars: list[IndexSparkBar] = []
-    bar_health: IndexBarHealth | None = None
+    bar_health: DatasetHealthSummary | None = None
 
 
 class DateRangeResponse(BaseModel):

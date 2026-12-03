@@ -921,11 +921,11 @@ export interface IndexSummary {
   /** 最近 20 个交易日日线（升序），供列表 K 线小图使用 */
   recent_bars: IndexSparkBar[]
   /** 日线健康摘要（data_health_snapshot 的 index_daily_bar 分区）；尚未检查时为 null */
-  bar_health: IndexBarHealth | null
+  bar_health: DatasetHealthSummary | null
 }
 
-/** 指数日线健康摘要 */
-export interface IndexBarHealth {
+/** 数据集分区健康摘要（data_health_snapshot，指数、个股共用） */
+export interface DatasetHealthSummary {
   health_status: string
   earliest_date: string | null
   latest_date: string | null
@@ -952,6 +952,63 @@ export interface IndexCreatePayload {
 export interface DateRange {
   min_date: string | null
   max_date: string | null
+}
+
+/** 个股详情页单个数据集的健康摘要 */
+export interface StockDatasetHealth {
+  dataset_key: string
+  health: DatasetHealthSummary | null
+}
+
+/** 个股详情头部：元数据、最新行情与每日指标（市值单位万元，比率单位 %）、各数据集健康摘要 */
+export interface StockDetail {
+  stock_code: string
+  name_cn: string
+  ts_code: string | null
+  market: string | null
+  exchange: string | null
+  industry_code: string | null
+  industry_name: string | null
+  ipo_date: string | null
+  delist_date: string | null
+  is_active: boolean
+  bar_date: string | null
+  close_price: number | null
+  change_pct: number | null
+  basic_date: string | null
+  pe_ttm: number | null
+  pb: number | null
+  ps_ttm: number | null
+  dv_ttm: number | null
+  total_mv: number | null
+  circ_mv: number | null
+  turnover_rate: number | null
+  datasets: StockDatasetHealth[]
+}
+
+/** 个股日线复权方式：qfq 前复权，none 不复权 */
+export type StockAdjustMode = 'qfq' | 'none'
+
+/** 个股每日估值与交易指标（市值单位万元，比率单位 %） */
+export interface StockValuationPoint {
+  trade_date: string
+  pe_ttm: number | null
+  pb: number | null
+  ps_ttm: number | null
+  dv_ttm: number | null
+  total_mv: number | null
+  circ_mv: number | null
+  turnover_rate: number | null
+}
+
+/** 个股每日资金净流入（买入额 − 卖出额，单位万元） */
+export interface StockMoneyflowPoint {
+  trade_date: string
+  net_sm_amount: number | null
+  net_md_amount: number | null
+  net_lg_amount: number | null
+  net_elg_amount: number | null
+  net_mf_amount: number | null
 }
 
 /** K 线叠加中的一条趋势线（价格为对应日期的线值） */
