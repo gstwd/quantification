@@ -186,6 +186,12 @@ HTTP → api/routers → services → engine
 - `/daily-report` 的“个人预测”页签与 `/factors` 的“经验卡”页签只读；写入只允许 CLI。`quant-postgres` MCP 不是运行依赖。
 - 个人研究姿态只描述宽基与风险偏好，不生成个股名单、买卖指令、实盘仓位或收益承诺。
 
+### 盘感练习
+
+- 盲测模拟交易练习由技能 `trading-practice`（`.claude/skills/`、`.agents/skills/` 同名）驱动，引擎是独立脚本 `scripts/trading_practice/practice.py`：只读 `index_daily_bar` / `index_valuation`，会话数据写在 git 忽略的 `tmp/trading-practice/`，不新增表、API、CLI 命令或前端页面。
+- 练习期间助手只使用引擎输出，不读会话 `vault.bin`、不查询练习窗口行情；条件推进只用引擎的 `next --until` / `rule`。
+- 练习结果不进入研究台账、N 统计或策略验收，复盘不构成投资建议。
+
 ## 编码与测试要求
 
 - 所有注释、docstring 和前端 JSDoc 使用中文；修改逻辑时同步改写说明，不留描述过时行为的文字。

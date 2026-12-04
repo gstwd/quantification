@@ -1,0 +1,1349 @@
+"""盲测指数模拟交易练习引擎（盘感练习技能的配套脚本）。
+
+只读数据库：从 `index_daily_bar` / `index_valuation` 读取历史行情，随机或按条件选取一段
+窗口，逐日放出数据，记录用户的观点、订单与仓位，结束后生成复盘报告。不写任何业务表，
+不属于平台功能。
+
+防泄露设计：完整窗口数据压缩存放在会话目录 `vault.bin`，命令只输出已放出的数据；价格以
+首根展示 K 线收盘 = 1000 归一化，成交量以前 20 日均量 = 100 归一化，日期隐藏；`report`
+只能在本局结束后运行。
+
+会话数据写在仓库 `tmp/trading-practice/sessions/<会话ID>/`（已被 git 忽略）。
+
+用法（仓库根目录，使用 apps/api 虚拟环境的 Python）::
+
+    apps/api/.venv/Scripts/python.exe scripts/trading_practice/practice.py <命令> [参数]
+
+命令一览见 `--help`；表达式条件（`next --until`、`rule add --expr`）可用的变量见
+`exprvars` 命令。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import base64
+import json
+import math
+import random
+import sys
+import time
+import zlib
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import psycopg
+
+from quant_etf_api.config.settings import get_settings
+
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
+REPO = Path(__file__).resolve().parents[2]
+DATA_ROOT = REPO / "tmp" / "trading-practice"
+SESS_DIR = DATA_ROOT / "sessions"
+CURRENT = DATA_ROOT / "current.txt"
+ECHARTS_LOCAL = REPO / "apps" / "web" / "node_modules" / "echarts" / "dist" / "echarts.min.js"
+ECHARTS_CDN = "https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"
+
+INIT_CASH = 1_000_000.0
+COMMISSION = 0.00025
+SLIPPAGE = 0.0005
+PRICE_BASE = 1000.0
+# 宽基池：历史都早于 2007 年，指数是否存在不会泄露时间段
+BROAD_POOL = ["000001", "000016", "000300", "000905", "000852", "000903"]
+DEFAULT_WATCH = "000001,000300,000852"
+
+REGIME_CN = {
+    "up": "单边上涨",
+    "down": "单边下跌",
+    "range": "震荡",
+    "v": "急跌反弹",
+    "mixed": "温和趋势/混合",
+}
+
+# 表达式可用变量及中文说明（prev_ 前缀取前一日值）
+FEATURE_DOC = {
+    "open": "开盘",
+    "high": "最高",
+    "low": "最低",
+    "close": "收盘",
+    "chg": "当日涨跌幅（%）",
+    "vol": "成交量（前 20 日均量=100 的归一化值）",
+    "vol_ratio": "当日量 / 前 20 日均量",
+    "vol_ratio5": "当日量 / 前 5 日均量",
+    "ma5": "5 日均线",
+    "ma10": "10 日均线",
+    "ma20": "20 日均线",
+    "ma60": "60 日均线",
+    "ma120": "120 日均线",
+    "dif": "MACD DIF",
+    "dea": "MACD DEA",
+    "macd": "MACD 柱（2×(DIF−DEA)）",
+    "rsi6": "RSI6",
+    "rsi14": "RSI14",
+    "k": "KDJ K",
+    "d": "KDJ D",
+    "j": "KDJ J",
+    "boll_up": "布林上轨",
+    "boll_low": "布林下轨",
+    "pctb": "布林 %b",
+    "bandwidth": "布林带宽",
+    "atr14": "ATR14",
+}
+
+
+# ---------------------------------------------------------------- 数据访问
+def db() -> psycopg.Connection:
+    """按平台配置连接数据库，远程库偶发断连时重试。
+
+    Returns:
+        psycopg 连接。
+
+    Raises:
+        psycopg.OperationalError: 重试 4 次仍失败时抛出。
+    """
+    url = get_settings().database_url.replace("postgresql+psycopg://", "postgresql://")
+    for k in range(4):
+        try:
+            return psycopg.connect(url, connect_timeout=15)
+        except psycopg.OperationalError:
+            if k == 3:
+                raise
+            time.sleep(2)
+    raise RuntimeError("unreachable")
+
+
+def load_bars(conn: psycopg.Connection, code: str) -> pd.DataFrame:
+    """读取单个指数全部日线。
+
+    Args:
+        conn: 数据库连接。
+        code: 指数代码。
+
+    Returns:
+        按日期升序的 DataFrame，列为 date/open/high/low/close/volume。
+    """
+    rows = conn.execute(
+        "select trade_date, open_price, high_price, low_price, close_price, volume "
+        "from index_daily_bar where index_code=%s order by trade_date",
+        (code,),
+    ).fetchall()
+    return pd.DataFrame(rows, columns=["date", "open", "high", "low", "close", "volume"])
+
+
+def index_names(conn: psycopg.Connection) -> dict[str, str]:
+    """读取全部基准指数的代码与中文名。
+
+    Args:
+        conn: 数据库连接。
+
+    Returns:
+        代码到中文名的映射。
+    """
+    rows = conn.execute("select index_code, name_cn from benchmark_index order by index_code")
+    return dict(rows.fetchall())
+
+
+# ---------------------------------------------------------------- 会话存取
+def _enc(obj: Any) -> str:
+    """把对象压缩编码为文本，避免直接打开 vault 时一眼看到后续行情。"""
+    return base64.b64encode(zlib.compress(json.dumps(obj, default=str).encode())).decode()
+
+
+def _dec(s: str) -> Any:
+    """解码 `_enc` 生成的文本。"""
+    return json.loads(zlib.decompress(base64.b64decode(s)))
+
+
+def sess_path() -> Path:
+    """返回当前会话目录；没有进行中的练习时退出。"""
+    if not CURRENT.exists():
+        sys.exit("没有进行中的练习，先运行 new")
+    return SESS_DIR / CURRENT.read_text().strip()
+
+
+def load() -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """读取当前会话的公开状态与 vault，并补齐存量会话缺少的字段。
+
+    Returns:
+        (会话目录, 状态, vault)。
+    """
+    p = sess_path()
+    state = json.loads((p / "state.json").read_text(encoding="utf-8"))
+    vault = _dec((p / "vault.bin").read_text())
+    state.setdefault("watch", [])
+    state.setdefault("rules", [])
+    state.setdefault("names", {})
+    state.setdefault("peers_seen", [])
+    return p, state, vault
+
+
+def save(p: Path, state: dict[str, Any], vault: dict[str, Any] | None = None) -> None:
+    """写回会话状态；vault 只在有新缓存数据时写。"""
+    (p / "state.json").write_text(
+        json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    if vault is not None:
+        (p / "vault.bin").write_text(_enc(vault))
+
+
+def day_no(state: dict[str, Any], i: int) -> int:
+    """K 线下标转练习日编号：历史为 <=0，练习期从 1 开始。"""
+    return i - state["hist"] + 1
+
+
+def cur_close(state: dict[str, Any], vault: dict[str, Any]) -> float:
+    """当前已放出最后一根 K 线的收盘价。"""
+    return vault["bars"][state["cursor"] - 1][3]
+
+
+def weight(state: dict[str, Any], price: float) -> float:
+    """按给定价格计算当前仓位占净值比例（空头为负）。"""
+    nav = state["cash"] + state["units"] * price
+    return state["units"] * price / nav if nav else 0.0
+
+
+# ---------------------------------------------------------------- 选题
+def classify(closes: np.ndarray, lows: np.ndarray) -> str:
+    """按练习期走势给窗口贴行情类型标签（结束后才公布）。
+
+    Args:
+        closes: 练习期（含第 0 天）收盘序列。
+        lows: 同期最低价序列。
+
+    Returns:
+        up / down / range / v / mixed 之一。
+    """
+    r = closes[-1] / closes[0] - 1
+    dd = (closes / np.maximum.accumulate(closes) - 1).min()
+    if dd < -0.15 and closes[-1] > lows.min() * 1.12:
+        return "v"
+    if r > 0.10:
+        return "up"
+    if r < -0.10:
+        return "down"
+    if abs(r) < 0.06:
+        return "range"
+    return "mixed"
+
+
+def peer_rows(
+    conn: psycopg.Connection, code: str, dates: list[str]
+) -> list[list[float | None] | None]:
+    """取另一指数在同一批日期上的 OHLC，缺数据的日期为 None。"""
+    df = load_bars(conn, code)
+    m = {d.isoformat(): r for d, r in zip(df["date"], df[["open", "high", "low", "close"]].values)}
+    out: list[list[float | None] | None] = []
+    for d in dates:
+        r = m.get(d)
+        if r is None or pd.isna(r[3]):
+            out.append(None)
+        else:
+            out.append([None if pd.isna(x) else float(x) for x in r])
+    return out
+
+
+def cmd_new(a: argparse.Namespace) -> None:
+    """开一局新练习：选窗口、归一化、建会话目录并展示开局 K 线。"""
+    conn = db()
+    names = index_names(conn)
+    if a.index:
+        codes = [a.index]
+    elif a.pool == "broad":
+        codes = BROAD_POOL
+    else:
+        codes = list(names)
+    n = a.hist + a.days
+    rng = random.Random(a.seed)
+    cache: dict[str, pd.DataFrame] = {}
+    for _ in range(400):
+        code = rng.choice(codes)
+        if code not in cache:
+            cache[code] = load_bars(conn, code)
+        df = cache[code]
+        if len(df) < n:
+            continue
+        cutoff = df["date"].iloc[-1] - timedelta(days=int(a.recent_months * 30.5))
+        ok = (df[["open", "high", "low", "close"]].notna().all(axis=1) & (df["close"] > 0)).to_numpy()
+        last_ok = int((df["date"] <= cutoff).sum())
+        starts = [i for i in range(0, last_ok - n + 1) if ok[i : i + n].all()]
+        if not starts:
+            continue
+        s = rng.choice(starts)
+        w = df.iloc[s : s + n].reset_index(drop=True)
+        fut = w.iloc[a.hist - 1 :]
+        reg = classify(fut["close"].to_numpy(float), fut["low"].to_numpy(float))
+        if a.regime != "any" and reg != a.regime:
+            continue
+        break
+    else:
+        sys.exit("没找到符合条件的窗口，可放宽 --regime / --recent-months / --pool")
+
+    pscale = PRICE_BASE / float(w["close"].iloc[0])
+    v0 = float(w["volume"].iloc[:20].mean()) or 1.0
+    dates = [d.isoformat() for d in w["date"]]
+    watch = [c.strip() for c in a.watch.split(",") if c.strip() and c.strip() != code]
+    vault: dict[str, Any] = {
+        "code": code,
+        "dates": dates,
+        "raw": w[["open", "high", "low", "close"]].astype(float).round(4).values.tolist(),
+        "pscale": pscale,
+        "bars": (w[["open", "high", "low", "close"]].astype(float) * pscale)
+        .round(2)
+        .values.tolist(),
+        "vol": (w["volume"].fillna(0).astype(float) / v0 * 100).round(1).tolist(),
+        "regime": reg,
+        "peers": {c: peer_rows(conn, c, dates) for c in watch if c in names},
+        "pe": None,
+    }
+    sid = datetime.now().strftime("%Y%m%d-%H%M%S")
+    p = SESS_DIR / sid
+    p.mkdir(parents=True)
+    state: dict[str, Any] = {
+        "id": sid,
+        "code": code,
+        "name": names[code],
+        "names": names,
+        "hist": a.hist,
+        "days": a.days,
+        "allow_short": a.short,
+        "cursor": a.hist,
+        "cash": INIT_CASH,
+        "units": 0.0,
+        "stop": None,
+        "tp": None,
+        "pending": None,
+        "nav": [[0, INIT_CASH, 0.0, vault["bars"][a.hist - 1][3]]],
+        "trades": [],
+        "decisions": [],
+        "events": [],
+        "rules": [],
+        "watch": [c for c in watch if full_peer(vault, c, len(dates))],
+        "pos_open_day": None,
+        "avg_cost": 0.0,
+        "roundtrips": [],
+        "realized": 0.0,
+        "costs": 0.0,
+        "finished": False,
+        "peers_seen": [],
+    }
+    save(p, state, vault)
+    CURRENT.write_text(sid)
+    print(
+        f"新练习 {sid}：{names[code]}（{code}）  历史 {a.hist} 根，练习期最多 {a.days} 个交易日"
+        f"  做空：{'允许' if a.short else '不允许'}"
+    )
+    show(state, vault, 12)
+
+
+def full_peer(vault: dict[str, Any], code: str, upto: int) -> bool:
+    """同期指数在前 upto 根 K 线上是否完整，不完整的不展示（避免泄露时段）。"""
+    rows = vault["peers"].get(code)
+    return bool(rows) and all(r is not None for r in rows[:upto])
+
+
+# ---------------------------------------------------------------- 指标
+def features(state: dict[str, Any], vault: dict[str, Any]) -> pd.DataFrame:
+    """只用已放出的 K 线计算全部技术指标，避免任何前视。
+
+    Returns:
+        每行一根已放出 K 线，列含 `FEATURE_DOC` 中的全部变量以及 day。
+    """
+    c_ = state["cursor"]
+    df = pd.DataFrame(vault["bars"][:c_], columns=["open", "high", "low", "close"])
+    df["vol"] = vault["vol"][:c_]
+    df["day"] = [day_no(state, i) for i in range(c_)]
+    c, h, low = df["close"], df["high"], df["low"]
+    df["chg"] = c.pct_change() * 100
+    for n in (5, 10, 20, 60, 120):
+        df[f"ma{n}"] = c.rolling(n).mean()
+    df["dif"] = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    df["dea"] = df["dif"].ewm(span=9, adjust=False).mean()
+    df["macd"] = 2 * (df["dif"] - df["dea"])
+    d = c.diff()
+    for n in (6, 14):
+        up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+        dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+        df[f"rsi{n}"] = (100 - 100 / (1 + up / dn.replace(0, np.nan))).fillna(100.0)
+    llv, hhv = low.rolling(9).min(), h.rolling(9).max()
+    rsv = ((c - llv) / (hhv - llv) * 100).fillna(50)
+    df["k"] = rsv.ewm(alpha=1 / 3, adjust=False).mean()
+    df["d"] = df["k"].ewm(alpha=1 / 3, adjust=False).mean()
+    df["j"] = 3 * df["k"] - 2 * df["d"]
+    sd = c.rolling(20).std()
+    df["boll_up"] = df["ma20"] + 2 * sd
+    df["boll_low"] = df["ma20"] - 2 * sd
+    df["pctb"] = (c - df["boll_low"]) / (4 * sd)
+    df["bandwidth"] = 4 * sd / df["ma20"]
+    tr = pd.concat([h - low, (h - c.shift()).abs(), (low - c.shift()).abs()], axis=1).max(axis=1)
+    df["atr14"] = tr.rolling(14).mean()
+    df["vol_ratio"] = df["vol"] / df["vol"].shift(1).rolling(20).mean()
+    df["vol_ratio5"] = df["vol"] / df["vol"].shift(1).rolling(5).mean()
+    return df
+
+
+class Expr:
+    """受限条件表达式：只允许指标变量、数字、比较、四则运算与 and/or/not。"""
+
+    _ALLOWED = (
+        ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp, ast.Not, ast.USub,
+        ast.Compare, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq,
+        ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Name, ast.Load, ast.Constant,
+    )  # fmt: skip
+
+    def __init__(self, text: str) -> None:
+        """解析并校验表达式。
+
+        Raises:
+            SystemExit: 含不允许的语法或未知变量时退出。
+        """
+        self.text = text
+        tree = ast.parse(text, mode="eval")
+        for node in ast.walk(tree):
+            if not isinstance(node, self._ALLOWED):
+                sys.exit(f"表达式不支持 {type(node).__name__}：{text}")
+            if isinstance(node, ast.Name):
+                base = node.id.removeprefix("prev_")
+                if base not in FEATURE_DOC:
+                    sys.exit(f"未知变量 {node.id}，可用变量见 exprvars")
+        self.code = compile(tree, "<expr>", "eval")
+
+    def eval_at(self, df: pd.DataFrame, i: int) -> bool:
+        """在第 i 行求值；所需指标尚未形成（NaN）时视为不成立。"""
+        if i < 1:
+            return False
+        env: dict[str, float] = {}
+        for k in FEATURE_DOC:
+            env[k] = float(df[k].iloc[i])
+            env["prev_" + k] = float(df[k].iloc[i - 1])
+        try:
+            val = eval(self.code, {"__builtins__": {}}, env)  # noqa: S307 已做 AST 白名单
+        except ZeroDivisionError:
+            return False
+        if isinstance(val, float) and math.isnan(val):
+            return False
+        return bool(val)
+
+
+def cmd_exprvars(a: argparse.Namespace) -> None:
+    """列出条件表达式可用变量。"""
+    print("条件表达式变量（加 prev_ 前缀取前一日值，例：macd>0 and prev_macd<=0）：")
+    for k, v in FEATURE_DOC.items():
+        print(f"  {k:<11} {v}")
+
+
+# ---------------------------------------------------------------- 展示
+def peers_line(state: dict[str, Any], vault: dict[str, Any], i: int | None = None) -> str:
+    """关注指数在第 i 根 K 线（缺省当前）上的当日涨跌一行摘要。"""
+    i = state["cursor"] - 1 if i is None else i
+    parts = []
+    for code in state["watch"]:
+        rows = vault["peers"].get(code) or []
+        if i < 1 or i >= len(rows) or rows[i] is None or rows[i - 1] is None:
+            continue
+        chg = rows[i][3] / rows[i - 1][3] - 1
+        parts.append(f"{state['names'].get(code, code)} {chg:+.2%}")
+    return ("同期：" + "  ".join(parts)) if parts else ""
+
+
+def status_line(state: dict[str, Any], vault: dict[str, Any]) -> str:
+    """账户与挂单状态摘要。"""
+    c = state["cursor"]
+    close = vault["bars"][c - 1][3]
+    nav = state["cash"] + state["units"] * close
+    bh = close / vault["bars"][state["hist"] - 1][3] - 1
+    s = (
+        f"[第 {day_no(state, c - 1)} 天收盘]  收盘 {close:.2f}  净值 {nav:,.0f}"
+        f"（{nav / INIT_CASH - 1:+.2%}）  仓位 {weight(state, close):+.0%}  同期指数 {bh:+.2%}"
+    )
+    if state["units"]:
+        s += f"  均价 {state['avg_cost']:.2f}"
+    if state["stop"] or state["tp"]:
+        s += f"  止损 {state['stop'] or '-'}  止盈 {state['tp'] or '-'}"
+    o = state["pending"]
+    if o:
+        s += f"\n待执行订单：目标仓位 {o['target']:+.0%} @{o['fill']}"
+        if o.get("limit"):
+            s += f" {o['limit']}"
+        if o.get("if_above") is not None:
+            s += f"（条件：收盘 > {o['if_above']}）"
+        if o.get("if_below") is not None:
+            s += f"（条件：收盘 < {o['if_below']}）"
+        if o.get("stop") or o.get("tp"):
+            s += f"（成交后止损 {o.get('stop') or '-'}，止盈 {o.get('tp') or '-'}）"
+    active = [r for r in state["rules"] if r["active"]]
+    if active:
+        s += "\n监控规则：" + "；".join(f"{r['name']}（{r['expr']}）" for r in active)
+    return s
+
+
+def show(state: dict[str, Any], vault: dict[str, Any], n: int) -> None:
+    """打印最近 n 根 K 线、同期指数与账户状态，并刷新图表。"""
+    df = features(state, vault).tail(n)
+    print(f"\n{'天':>5} {'开':>9} {'高':>9} {'低':>9} {'收':>9} {'涨跌%':>7} {'量':>7} {'量比20':>6}")
+    for _, r in df.iterrows():
+        print(
+            f"{int(r.day):>5} {r.open:>9.2f} {r.high:>9.2f} {r.low:>9.2f} {r.close:>9.2f} "
+            f"{r.chg:>7.2f} {r.vol:>7.1f} {r.vol_ratio:>6.2f}"
+        )
+    print()
+    pl = peers_line(state, vault)
+    if pl:
+        print(pl)
+    print(status_line(state, vault))
+    write_chart(state, vault)
+
+
+def cmd_show(a: argparse.Namespace) -> None:
+    """显示最近 N 根 K 线与状态。"""
+    _, state, vault = load()
+    show(state, vault, a.n)
+
+
+def cmd_ind(a: argparse.Namespace) -> None:
+    """打印当前技术指标快照。"""
+    p, state, vault = load()
+    df = features(state, vault)
+    r = df.iloc[-1]
+    c = r.close
+    print(f"【{state['name']}】第 {int(r.day)} 天 技术指标")
+    for n in (5, 10, 20, 60, 120):
+        ma = df[f"ma{n}"]
+        if not math.isnan(ma.iloc[-1]):
+            slope = ma.iloc[-1] / ma.iloc[-6] - 1 if len(ma) > 5 else float("nan")
+            print(
+                f"  MA{n:<3} {ma.iloc[-1]:9.2f}  收盘偏离 {c / ma.iloc[-1] - 1:+.2%}"
+                f"  5日斜率 {slope:+.2%}"
+            )
+    print(
+        f"  MACD  DIF {r.dif:.2f}  DEA {r.dea:.2f}  柱 {r.macd:.2f}（前一日 {df.macd.iloc[-2]:.2f}）"
+        f"{'金叉区' if r.dif > r.dea else '死叉区'}  {'零轴上' if r.dif > 0 else '零轴下'}"
+    )
+    print(f"  RSI6 {r.rsi6:.1f}  RSI14 {r.rsi14:.1f}")
+    print(f"  KDJ  K {r.k:.1f}  D {r.d:.1f}  J {r.j:.1f}")
+    print(
+        f"  BOLL 上 {r.boll_up:.2f} 中 {r.ma20:.2f} 下 {r.boll_low:.2f}"
+        f"  %b {r.pctb:.2f}  带宽 {r.bandwidth:.2%}"
+    )
+    print(f"  ATR14 {r.atr14:.2f}（{r.atr14 / c:.2%}）")
+    v5 = df.vol.iloc[-5:].mean() / df.vol.iloc[-25:-5].mean()
+    print(f"  量能 当日/前20日均 {r.vol_ratio:.2f}  近5日/前20日 {v5:.2f}")
+    rets = "  ".join(
+        f"{n}日 {c / df.close.iloc[-1 - n] - 1:+.2%}" for n in (5, 20, 60) if len(df) > n
+    )
+    print("  区间涨跌 " + rets)
+    for n in (60, 120):
+        if len(df) >= n:
+            hh, ll = df.high.iloc[-n:].max(), df.low.iloc[-n:].min()
+            print(f"  {n}日 高 {hh:.2f} 低 {ll:.2f}  当前位于区间 {(c - ll) / (hh - ll):.0%}")
+    print(f"  距可见区间最高点回撤 {c / df.close.max() - 1:+.2%}")
+    pe = valuation(p, state, vault)
+    print(f"  估值 PE 历史分位 {pe:.1f}%" if pe is not None else "  估值 该时段无估值数据")
+
+
+def valuation(p: Path, state: dict[str, Any], vault: dict[str, Any]) -> float | None:
+    """当日或之前最近一个 PE 历史分位；首次调用时缓存整窗估值到 vault。"""
+    if vault.get("pe") is None:
+        rows = (
+            db()
+            .execute(
+                "select trade_date, pe_percentile from index_valuation "
+                "where index_code=%s and trade_date between %s and %s",
+                (state["code"], vault["dates"][0], vault["dates"][-1]),
+            )
+            .fetchall()
+        )
+        m = {d.isoformat(): v for d, v in rows}
+        vault["pe"] = [m.get(d) for d in vault["dates"]]
+        save(p, state, vault)
+    vals = [v for v in vault["pe"][: state["cursor"]] if v is not None]
+    return vals[-1] if vals else None
+
+
+def cmd_list(a: argparse.Namespace) -> None:
+    """列出全部可用指数。"""
+    names = load()[1]["names"] if CURRENT.exists() else {}
+    names = names or index_names(db())
+    for k, v in names.items():
+        print(f"  {k}  {v}")
+
+
+def cmd_peer(a: argparse.Namespace) -> None:
+    """查看同期其他指数（归一化），并加入每日关注与图表。"""
+    p, state, vault = load()
+    names = state["names"]
+    c = state["cursor"]
+    main = pd.Series([b[3] for b in vault["bars"][:c]])
+    conn = None
+    for code in [x.strip() for x in a.codes.split(",") if x.strip()]:
+        if code not in names:
+            print(f"{code}：未知指数代码")
+            continue
+        if code not in vault["peers"]:
+            conn = conn or db()
+            vault["peers"][code] = peer_rows(conn, code, vault["dates"])
+        if not full_peer(vault, code, c):
+            print(f"{names[code]}（{code}）：该时段数据不完整，无法提供")
+            continue
+        cl = pd.Series([r[3] for r in vault["peers"][code][:c]])
+        nm = cl / cl.iloc[0] * PRICE_BASE
+        ma20 = cl.rolling(20).mean().iloc[-1]
+        print(
+            f"【{names[code]}（{code}）】归一化收盘 {nm.iloc[-1]:.2f}"
+            f"  相对 MA20 {cl.iloc[-1] / ma20 - 1:+.2%}  距可见最高 {cl.iloc[-1] / cl.max() - 1:+.2%}"
+        )
+        print(
+            "   "
+            + "  ".join(
+                f"{n}日 {cl.iloc[-1] / cl.iloc[-1 - n] - 1:+.2%}"
+                f"（主 {main.iloc[-1] / main.iloc[-1 - n] - 1:+.2%}）"
+                for n in (1, 5, 20, 60)
+                if c > n
+            )
+        )
+        for lst in (state["peers_seen"], state["watch"]):
+            if code not in lst:
+                lst.append(code)
+    save(p, state, vault)
+    write_chart(state, vault)
+
+
+def cmd_watch(a: argparse.Namespace) -> None:
+    """设置每日自动附带的同期指数列表。"""
+    p, state, vault = load()
+    codes = [x.strip() for x in a.codes.split(",") if x.strip()]
+    conn = None
+    keep = []
+    for code in codes:
+        if code not in state["names"]:
+            print(f"{code}：未知指数代码")
+            continue
+        if code not in vault["peers"]:
+            conn = conn or db()
+            vault["peers"][code] = peer_rows(conn, code, vault["dates"])
+        if full_peer(vault, code, state["cursor"]):
+            keep.append(code)
+        else:
+            print(f"{state['names'][code]}：该时段数据不完整，不加入")
+    state["watch"] = keep
+    save(p, state, vault)
+    print("每日关注：" + "、".join(state["names"][c] for c in keep))
+
+
+# ---------------------------------------------------------------- 交易
+def trade_to(state: dict[str, Any], target_w: float, price: float, day: int, reason: str) -> dict | None:
+    """按价格把仓位调到目标比例，扣成本，维护均价、已实现盈亏与完整回合。
+
+    仓位清零或反手时清除旧止损止盈。
+
+    Args:
+        state: 会话状态（原地修改）。
+        target_w: 目标仓位比例，负数为空头。
+        price: 成交价（归一化）。
+        day: 练习日编号。
+        reason: 成交原因。
+
+    Returns:
+        成交记录；变动不足 1 元时返回 None。
+    """
+    nav = state["cash"] + state["units"] * price
+    diff = target_w * nav / price - state["units"]
+    if abs(diff * price) < 1:
+        return None
+    cost = abs(diff) * price * (COMMISSION + SLIPPAGE)
+    old = state["units"]
+    new = old + diff
+    if abs(new) < 1e-9:
+        new = 0.0
+    closing = old != 0 and (new == 0 or np.sign(new) != np.sign(old))
+    opening = new != 0 and (old == 0 or np.sign(new) != np.sign(old))
+    if old != 0 and np.sign(diff) != np.sign(old):
+        closed = min(abs(diff), abs(old)) * np.sign(old)
+        pnl = closed * (price - state["avg_cost"])
+        state["realized"] += pnl
+        state["_rt_pnl"] = state.get("_rt_pnl", 0.0) + pnl
+    state["_rt_cost"] = state.get("_rt_cost", 0.0) + cost
+    state["cash"] -= diff * price + cost
+    state["costs"] += cost
+    if closing:
+        # 先结清旧回合（含开平仓成本），再处理反手后的新仓位
+        state["roundtrips"].append({
+            "open_day": state["pos_open_day"],
+            "close_day": day,
+            "side": "long" if old > 0 else "short",
+            "avg_cost": round(state["avg_cost"], 2),
+            "exit": round(price, 2),
+            "exit_reason": reason,
+            "stop_at_exit": state["stop"],
+            "pnl": state.get("_rt_pnl", 0.0) - state["_rt_cost"],
+        })  # fmt: skip
+        state["stop"] = state["tp"] = None
+        state["pos_open_day"] = None
+        state["_rt_pnl"] = state["_rt_cost"] = 0.0
+    if opening:
+        state["avg_cost"] = price
+        state["pos_open_day"] = day
+    elif abs(new) > abs(old):
+        state["avg_cost"] = (old * state["avg_cost"] + diff * price) / new
+    state["units"] = new
+    t = {
+        "day": day,
+        "price": round(price, 2),
+        "from_w": round(old * price / nav, 4),
+        "to_w": round(target_w, 4),
+        "cost": round(cost, 2),
+        "reason": reason,
+    }
+    state["trades"].append(t)
+    return t
+
+
+def cmd_order(a: argparse.Namespace) -> None:
+    """记录一次决策：观点、置信度、可选订单与止损止盈。"""
+    p, state, vault = load()
+    if state["finished"]:
+        sys.exit("本局已结束")
+    close = cur_close(state, vault)
+    cur_w = weight(state, close)
+    target = cur_w if a.target is None else a.target
+    lo = -1.0 if state["allow_short"] else 0.0
+    if not lo <= target <= 1.0:
+        sys.exit(f"目标仓位需在 [{lo}, 1] 之间")
+    if a.fill == "limit" and a.limit is None:
+        sys.exit("限价单需要 --limit 价格")
+    if (a.if_close_above is not None or a.if_close_below is not None) and a.fill != "close":
+        sys.exit("收盘条件只适用于 --fill close")
+    new_stop = None if a.stop in (None, "none") else float(a.stop)
+    new_tp = None if a.tp in (None, "none") else float(a.tp)
+    side = np.sign(round(target, 6))
+    for v, nm in ((new_stop, "止损"), (new_tp, "止盈")):
+        if v is not None and side != 0:
+            wrong = (v >= close) if (nm == "止损") == (side > 0) else (v <= close)
+            if wrong:
+                sys.exit(f"{nm}价 {v} 相对当前收盘 {close:.2f} 方向不对")
+    day = day_no(state, state["cursor"] - 1)
+    order = None
+    if a.target is not None and abs(target - cur_w) > 1e-6:
+        order = {
+            "target": target,
+            "fill": a.fill,
+            "limit": a.limit,
+            "valid": a.valid,
+            "placed_day": day,
+            "if_above": a.if_close_above,
+            "if_below": a.if_close_below,
+        }
+        state["pending"] = order
+    elif a.target is not None:
+        state["pending"] = None
+    if order and side != np.sign(round(cur_w, 6)):
+        # 新开仓 / 反手：止损止盈随订单成交后生效，旧仓位的止损保持到成交
+        order["stop"], order["tp"] = a.stop, a.tp
+    else:
+        if a.stop is not None:
+            state["stop"] = new_stop
+        if a.tp is not None:
+            state["tp"] = new_tp
+    state["decisions"].append({
+        "day": day,
+        "close": close,
+        "weight_before": round(cur_w, 4),
+        "target": None if order is None else target,
+        "fill": None if order is None else a.fill,
+        "limit": a.limit if order else None,
+        "cond": a.if_close_above if a.if_close_above is not None else a.if_close_below,
+        "stop": a.stop if a.stop is not None else state["stop"],
+        "tp": a.tp if a.tp is not None else state["tp"],
+        "view": a.view,
+        "conf": a.conf,
+        "note": a.note,
+    })  # fmt: skip
+    save(p, state)
+    print("已记录。" + status_line(state, vault))
+
+
+def cmd_rule(a: argparse.Namespace) -> None:
+    """添加 / 列出 / 停用监控规则（如转多条件），触发时快进会停下。"""
+    p, state, vault = load()
+    if a.action != "list" and state["finished"]:
+        sys.exit("本局已结束")
+    if a.action == "add":
+        if not a.name or not a.expr:
+            sys.exit("rule add 需要 --name 与 --expr")
+        Expr(a.expr)
+        state["rules"].append({
+            "name": a.name,
+            "expr": a.expr,
+            "created_day": day_no(state, state["cursor"] - 1),
+            "active": True,
+            "triggers": [],
+        })  # fmt: skip
+        print(f"已添加规则「{a.name}」：{a.expr}")
+    elif a.action == "off":
+        for r in state["rules"]:
+            if r["name"] == a.name:
+                r["active"] = False
+        print(f"已停用规则「{a.name}」")
+    for r in state["rules"]:
+        flag = "监控中" if r["active"] else "已停用"
+        trig = "、".join(map(str, r["triggers"])) or "无"
+        print(f"  [{flag}] {r['name']}：{r['expr']}（第 {r['created_day']} 天设，触发日 {trig}）")
+    save(p, state)
+
+
+def step(state: dict[str, Any], vault: dict[str, Any]) -> list[str]:
+    """推进一天：开盘单 → 限价单 → 止损止盈 → 尾盘单，最后按收盘记净值。
+
+    Returns:
+        当日发生的成交 / 触发事件文字。
+    """
+    i = state["cursor"]
+    o, h, low, c = vault["bars"][i]
+    day = day_no(state, i)
+    ev: list[str] = []
+    od = state["pending"]
+
+    def fill_pending(price: float, why: str) -> None:
+        """成交挂单，并让随单止损止盈生效。"""
+        t = trade_to(state, od["target"], price, day, why)
+        state["pending"] = None
+        if od.get("stop") is not None:
+            state["stop"] = None if od["stop"] == "none" else float(od["stop"])
+        if od.get("tp") is not None:
+            state["tp"] = None if od["tp"] == "none" else float(od["tp"])
+        if t:
+            ev.append(f"成交：{why} @ {price:.2f}，仓位 {t['from_w']:+.0%} → {t['to_w']:+.0%}")
+
+    if od and od["fill"] == "open":
+        fill_pending(o, "开盘市价")
+    elif od and od["fill"] == "limit":
+        cur_w = weight(state, o)
+        lim = od["limit"]
+        if od["target"] > cur_w and low <= lim:
+            fill_pending(min(o, lim), "限价买入")
+        elif od["target"] < cur_w and h >= lim:
+            fill_pending(max(o, lim), "限价卖出")
+        else:
+            od["valid"] -= 1
+            if od["valid"] <= 0:
+                state["pending"] = None
+                ev.append(f"限价单 {lim} 未成交，已失效")
+    u = state["units"]
+    stopped = False
+    if u > 0 and state["stop"] and low <= state["stop"]:
+        px = min(o, state["stop"])
+        trade_to(state, 0.0, px, day, "止损")
+        ev.append(f"触发止损 @ {px:.2f}，已清仓")
+        stopped = True
+    elif u > 0 and state["tp"] and h >= state["tp"]:
+        px = max(o, state["tp"])
+        trade_to(state, 0.0, px, day, "止盈")
+        ev.append(f"触发止盈 @ {px:.2f}，已清仓")
+        stopped = True
+    elif u < 0 and state["stop"] and h >= state["stop"]:
+        px = max(o, state["stop"])
+        trade_to(state, 0.0, px, day, "止损")
+        ev.append(f"触发空单止损 @ {px:.2f}，已平仓")
+        stopped = True
+    elif u < 0 and state["tp"] and low <= state["tp"]:
+        px = min(o, state["tp"])
+        trade_to(state, 0.0, px, day, "止盈")
+        ev.append(f"触发空单止盈 @ {px:.2f}，已平仓")
+        stopped = True
+    od = state["pending"]
+    if od and od["fill"] == "close":
+        ca, cb = od.get("if_above"), od.get("if_below")
+        if stopped:
+            state["pending"] = None
+            ev.append("当日已触发止损/止盈，尾盘订单取消")
+        elif (ca is not None and c <= ca) or (cb is not None and c >= cb):
+            state["pending"] = None
+            cond = f"> {ca}" if ca is not None else f"< {cb}"
+            ev.append(f"收盘 {c:.2f} 未满足条件（{cond}），尾盘订单取消")
+        else:
+            fill_pending(c, "收盘价" + ("（条件满足）" if ca is not None or cb is not None else ""))
+    state["cursor"] = i + 1
+    nav = state["cash"] + state["units"] * c
+    state["nav"].append([day, round(nav, 2), round(weight(state, c), 4), c])
+    state["events"].extend({"day": day, "msg": m} for m in ev)
+    return ev
+
+
+def finish(state: dict[str, Any], vault: dict[str, Any], reason: str) -> None:
+    """按当前收盘平仓并结束本局。"""
+    close = cur_close(state, vault)
+    if state["units"]:
+        trade_to(state, 0.0, close, day_no(state, state["cursor"] - 1), reason)
+    state["nav"][-1][1] = round(state["cash"], 2)
+    state["nav"][-1][2] = 0.0
+    state["pending"] = None
+    state["finished"] = True
+
+
+def cmd_next(a: argparse.Namespace) -> None:
+    """推进 N 天或直到条件成立；遇成交、规则触发或练习期结束提前停下。"""
+    p, state, vault = load()
+    if state["finished"]:
+        sys.exit("本局已结束，运行 report 查看报告")
+    until = Expr(a.until) if a.until else None
+    limit = a.n if a.n is not None else (len(vault["bars"]) if until else 1)
+    rows: list[str] = []
+    stop_msg = ""
+    for _ in range(limit):
+        if state["cursor"] >= len(vault["bars"]):
+            break
+        ev = step(state, vault)
+        df = features(state, vault)
+        r = df.iloc[-1]
+        rows.append(
+            f"{int(r.day):>4} {r.open:>8.2f} {r.high:>8.2f} {r.low:>8.2f} {r.close:>8.2f}"
+            f" {r.chg:>6.2f}% 量比{r.vol_ratio:>5.2f}  {peers_line(state, vault)}"
+        )
+        hit = []
+        for rule in state["rules"]:
+            if rule["active"] and Expr(rule["expr"]).eval_at(df, len(df) - 1):
+                rule["triggers"].append(int(r.day))
+                hit.append(f"规则「{rule['name']}」触发（{rule['expr']}）")
+        msgs = ev + hit
+        if until and until.eval_at(df, len(df) - 1):
+            msgs.append(f"条件成立：{until.text}")
+        if msgs:
+            stop_msg = f"第 {int(r.day)} 天：" + "；".join(msgs)
+            break
+    if rows:
+        print(f"{'天':>4} {'开':>8} {'高':>8} {'低':>8} {'收':>8} {'涨跌':>7}")
+        print("\n".join(rows))
+    if stop_msg:
+        print(stop_msg)
+    elif until:
+        print(f"条件未成立：{until.text}")
+    if state["cursor"] >= len(vault["bars"]):
+        finish(state, vault, "到期平仓")
+        print("练习期已到，按最后收盘价平仓。运行 report 查看报告。")
+    save(p, state)
+    print()
+    print(status_line(state, vault))
+    write_chart(state, vault)
+
+
+def cmd_end(a: argparse.Namespace) -> None:
+    """主动以当前收盘价平仓结束本局。"""
+    p, state, vault = load()
+    if not state["finished"]:
+        finish(state, vault, "主动平仓结束")
+        save(p, state)
+    print("本局已结束。运行 report 查看完整报告。")
+
+
+# ---------------------------------------------------------------- 报告
+def _counterfactual(state: dict[str, Any], vault: dict[str, Any], rt: dict[str, Any]) -> str | None:
+    """主动离场的回合：假如继续持有、只按离场时的止损执行，结果如何。"""
+    stop = rt.get("stop_at_exit")
+    h, last = state["hist"], state["cursor"] - 1
+    passive = ("止损", "止盈", "到期平仓", "主动平仓结束")
+    if not stop or rt.get("exit_reason") in passive or "avg_cost" not in rt:
+        return None
+    if rt["close_day"] >= day_no(state, last):
+        return None
+    long = rt["side"] == "long"
+    alt, alt_day = vault["bars"][last][3], day_no(state, last)
+    for i in range(rt["close_day"] + h, last + 1):
+        o, hi, lo, _ = vault["bars"][i]
+        if long and lo <= stop:
+            alt, alt_day = min(o, stop), day_no(state, i)
+            break
+        if not long and hi >= stop:
+            alt, alt_day = max(o, stop), day_no(state, i)
+            break
+    sgn = 1 if long else -1
+    act = sgn * (rt["exit"] / rt["avg_cost"] - 1)
+    cf = sgn * (alt / rt["avg_cost"] - 1)
+    how = "触发止损" if alt_day != day_no(state, last) or alt != vault["bars"][last][3] else "持有到期"
+    return (
+        f"第 {rt['open_day']}~{rt['close_day']} 天回合：实际第 {rt['close_day']} 天离场 "
+        f"{rt['exit']:.2f}（{act:+.2%}）；若只按止损 {stop} 执行，第 {alt_day} 天{how} "
+        f"{alt:.2f}（{cf:+.2%}），主观离场{'更优' if act >= cf else '更差'} {abs(act - cf):.2%}"
+    )
+
+
+def cmd_report(a: argparse.Namespace) -> None:
+    """生成结束后的完整报告（揭晓时间段），写入 report.md 并在状态中保存摘要。"""
+    p, state, vault = load()
+    if not state["finished"]:
+        sys.exit("本局尚未结束（防止泄露），先 end")
+    h, last = state["hist"], state["cursor"] - 1
+    bars = vault["bars"]
+    navs = pd.Series([x[1] for x in state["nav"]])
+    wts = pd.Series([x[2] for x in state["nav"]])
+    closes = pd.Series([x[3] for x in state["nav"]])
+    rets = navs.pct_change().dropna()
+    total = navs.iloc[-1] / INIT_CASH - 1
+    bh = closes.iloc[-1] / closes.iloc[0] - 1
+    mdd = (navs / navs.cummax() - 1).min()
+    bh_mdd = (closes / closes.cummax() - 1).min()
+    sharpe = rets.mean() / rets.std() * math.sqrt(252) if rets.std() > 0 else float("nan")
+    rts = state["roundtrips"]
+    wins = [r for r in rts if r["pnl"] > 0]
+    losses = [r for r in rts if r["pnl"] <= 0]
+    trades = state["trades"]
+    turnover = sum(abs(t["to_w"] - t["from_w"]) for t in trades)
+
+    calls = []
+    for d in state["decisions"]:
+        i = d["day"] + h - 1
+        if d["view"] in ("long", "short") and i + 1 <= last:
+            sgn = 1 if d["view"] == "long" else -1
+            r1 = bars[i + 1][3] / bars[i][3] - 1
+            r5 = bars[min(i + 5, last)][3] / bars[i][3] - 1
+            w_after = d["target"] if d["target"] is not None else d["weight_before"]
+            calls.append({
+                "conf": d["conf"], "hit1": sgn * r1 > 0, "hit5": sgn * r5 > 0, "w": w_after,
+            })  # fmt: skip
+
+    chase = fear = 0
+    for t in trades:
+        i = t["day"] + h - 1
+        prev = bars[i - 1][3] / bars[i - 2][3] - 1
+        if t["to_w"] > t["from_w"] and prev > 0.015:
+            chase += 1
+        if t["to_w"] < t["from_w"] and prev < -0.015 and t["reason"] not in ("止损", "止盈"):
+            fear += 1
+
+    real, dates = vault["raw"], vault["dates"]
+    fut = pd.Series([b[3] for b in bars[h - 1 :]])
+    out: list[str] = []
+    P = out.append
+    P(f"# 练习报告 {state['id']}  {state['name']}（{state['code']}）\n")
+    P("## 揭晓")
+    P(f"- 历史窗口：{dates[0]} ~ {dates[h - 1]}（第 0 天 = {dates[h - 1]}）")
+    P(f"- 练习期：{dates[h]} ~ {dates[last]}（{len(navs) - 1} 个交易日）")
+    P(f"- 真实点位：{real[h - 1][3]:.2f} → {real[last][3]:.2f}（归一化系数 {vault['pscale']:.6f}）")
+    P(
+        f"- 完整练习窗口行情类型：{REGIME_CN.get(vault['regime'], vault['regime'])}"
+        f"（全窗口 {fut.iloc[-1] / fut.iloc[0] - 1:+.2%}）"
+    )
+    P("- 练习日 ↔ 真实日期：" + "，".join(f"{k}={dates[k + h - 1]}" for k in range(0, last - h + 2, 5)))
+    P("")
+    P("## 结果")
+    P("| 指标 | 你 | 买入持有 |\n|---|---|---|")
+    P(f"| 收益 | {total:+.2%} | {bh:+.2%} |")
+    P(f"| 最大回撤 | {mdd:.2%} | {bh_mdd:.2%} |")
+    P(f"| 超额 | {total - bh:+.2%} | |")
+    P(f"| 年化夏普（短期仅供参考） | {sharpe:.2f} | |")
+    P(f"| 平均仓位 | {wts.iloc[1:].mean():+.0%} | 100% |")
+    P(f"| 成交笔数 / 双边换手 | {len(trades)} / {turnover:.2f} 倍 | |")
+    P(f"| 交易成本 | {state['costs']:,.0f} | |\n")
+    P("## 过程")
+    if rts:
+        aw = float(np.mean([r["pnl"] for r in wins])) if wins else 0.0
+        al = float(np.mean([r["pnl"] for r in losses])) if losses else 0.0
+        hw = np.mean([r["close_day"] - r["open_day"] for r in wins]) if wins else 0
+        hl = np.mean([r["close_day"] - r["open_day"] for r in losses]) if losses else 0
+        P(
+            f"- 完整回合 {len(rts)} 个，胜率 {len(wins) / len(rts):.0%}，平均盈 {aw:,.0f} / 平均亏 {al:,.0f}"
+            + (f"，盈亏比 {abs(aw / al):.2f}" if al else "")
+        )
+        P(f"- 盈利回合平均持有 {hw:.1f} 天，亏损回合平均持有 {hl:.1f} 天")
+    if calls:
+        P(
+            f"- 方向判断 {len(calls)} 次：次日命中 {np.mean([c['hit1'] for c in calls]):.0%}，"
+            f"5日命中 {np.mean([c['hit5'] for c in calls]):.0%}"
+        )
+        P("\n| 置信度 | 次数 | 5日命中 | 平均决策后仓位 |\n|---|---|---|---|")
+        for cf in sorted({c["conf"] for c in calls}):
+            sub = [c for c in calls if c["conf"] == cf]
+            P(
+                f"| {cf} | {len(sub)} | {np.mean([c['hit5'] for c in sub]):.0%} "
+                f"| {np.mean([c['w'] for c in sub]):+.0%} |"
+            )
+        P("")
+    P(f"- 前一日涨超 1.5% 后加仓 {chase} 次；前一日跌超 1.5% 后主动减仓 {fear} 次")
+    P(
+        f"- 止损触发 {sum(t['reason'] == '止损' for t in trades)} 次，"
+        f"止盈触发 {sum(t['reason'] == '止盈' for t in trades)} 次"
+    )
+    cfs = [x for x in (_counterfactual(state, vault, r) for r in rts) if x]
+    if cfs:
+        P("\n## 主观离场 vs 机械止损")
+        for x in cfs:
+            P(f"- {x}")
+    if state["rules"]:
+        P("\n## 监控规则")
+        for r in state["rules"]:
+            if r["triggers"]:
+                k = r["triggers"][0] + h - 1
+                after = "，".join(
+                    f"{n}日后 {bars[k + n][3] / bars[k][3] - 1:+.2%}" for n in (5, 10) if k + n <= last
+                )
+                P(
+                    f"- 「{r['name']}」{r['expr']}（第 {r['created_day']} 天设）：首次触发第 "
+                    f"{r['triggers'][0]} 天，收盘 {bars[k][3]:.2f}，{after or '之后数据不足'}；"
+                    f"共触发 {len(r['triggers'])} 天"
+                )
+            else:
+                P(f"- 「{r['name']}」{r['expr']}（第 {r['created_day']} 天设）：未触发")
+    P("\n## 交易明细")
+    P("| 天 | 价格 | 仓位 | 原因 |\n|---|---|---|---|")
+    for t in trades:
+        P(f"| {t['day']} | {t['price']:.2f} | {t['from_w']:+.0%}→{t['to_w']:+.0%} | {t['reason']} |")
+    P("\n## 决策记录")
+    for d in state["decisions"]:
+        if d["target"] is None:
+            act = "维持仓位"
+        else:
+            act = f"目标 {d['target']:+.0%}@{d['fill']}"
+            if d.get("limit"):
+                act += f" {d['limit']}"
+            if d.get("cond") is not None:
+                act += f"（条件 {d['cond']}）"
+        P(
+            f"- 第{d['day']}天 收盘{d['close']:.2f} 观点 {d['view']}/{d['conf']}  {act}"
+            f"  止损 {d['stop'] or '-'} 止盈 {d['tp'] or '-'}：{d['note']}"
+        )
+    text = "\n".join(out)
+    (p / "report.md").write_text(text, encoding="utf-8")
+    state["summary"] = {
+        "code": state["code"],
+        "name": state["name"],
+        "start": dates[h],
+        "end": dates[last],
+        "regime": vault["regime"],
+        "ret": round(float(total), 6),
+        "bh": round(float(bh), 6),
+        "mdd": round(float(mdd), 6),
+        "avg_w": round(float(wts.iloc[1:].mean()), 4),
+        "calls": calls,
+        "chase": chase,
+        "fear": fear,
+        "roundtrips": [{"pnl": r["pnl"]} for r in rts],
+    }
+    save(p, state)
+    print(text)
+    write_chart(state, vault, final=True)
+
+
+def cmd_stats(a: argparse.Namespace) -> None:
+    """跨局统计：汇总全部已出报告的练习。"""
+    rows = []
+    for f in sorted(SESS_DIR.glob("*/state.json")):
+        s = json.loads(f.read_text(encoding="utf-8"))
+        if s.get("summary"):
+            rows.append((s["id"], s["summary"]))
+    if not rows:
+        sys.exit("还没有已出报告的练习")
+    print("| 会话 | 指数 | 练习期 | 行情 | 收益 | 买入持有 | 超额 | 回撤 | 平均仓位 |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for sid, m in rows:
+        print(
+            f"| {sid} | {m['name']} | {m['start']}~{m['end']} | {REGIME_CN.get(m['regime'])} "
+            f"| {m['ret']:+.2%} | {m['bh']:+.2%} | {m['ret'] - m['bh']:+.2%} | {m['mdd']:.2%} "
+            f"| {m['avg_w']:+.0%} |"
+        )
+    calls = [c for _, m in rows for c in m["calls"]]
+    print(f"\n共 {len(rows)} 局，平均收益 {np.mean([m['ret'] for _, m in rows]):+.2%}，"
+          f"平均超额 {np.mean([m['ret'] - m['bh'] for _, m in rows]):+.2%}")
+    by_reg: dict[str, list[float]] = {}
+    for _, m in rows:
+        by_reg.setdefault(REGIME_CN.get(m["regime"], m["regime"]), []).append(m["ret"] - m["bh"])
+    print("按行情类型平均超额：" + "，".join(f"{k} {np.mean(v):+.2%}（{len(v)}局）" for k, v in by_reg.items()))
+    if calls:
+        print("\n| 置信度 | 次数 | 5日命中 | 平均决策后仓位 |\n|---|---|---|---|")
+        for cf in sorted({c["conf"] for c in calls}):
+            sub = [c for c in calls if c["conf"] == cf]
+            print(
+                f"| {cf} | {len(sub)} | {np.mean([c['hit5'] for c in sub]):.0%} "
+                f"| {np.mean([c['w'] for c in sub]):+.0%} |"
+            )
+    rts = [r for _, m in rows for r in m["roundtrips"]]
+    if rts:
+        print(f"\n完整回合 {len(rts)} 个，胜率 {np.mean([r['pnl'] > 0 for r in rts]):.0%}")
+    print(
+        f"追涨加仓 {sum(m['chase'] for _, m in rows)} 次，"
+        f"恐慌减仓 {sum(m['fear'] for _, m in rows)} 次"
+    )
+
+
+# ---------------------------------------------------------------- 图表
+def write_chart(state: dict[str, Any], vault: dict[str, Any], final: bool = False) -> None:
+    """生成会话目录下的 chart.html（K 线、均线、布林、同期对比、量、MACD、RSI）。"""
+    c = state["cursor"]
+    df = features(state, vault)
+
+    def ser(col: str) -> list[float | None]:
+        """把指标列转为 JSON 友好的列表（NaN → None）。"""
+        return [None if pd.isna(v) else round(float(v), 2) for v in df[col]]
+
+    peers = {}
+    for code in dict.fromkeys(state["peers_seen"] + state["watch"]):
+        if full_peer(vault, code, c):
+            s = pd.Series([r[3] for r in vault["peers"][code][:c]])
+            peers[state["names"].get(code, code)] = (s / s.iloc[0] * PRICE_BASE).round(2).tolist()
+    navline = [None] * (state["hist"] - 1) + [
+        round(x[1] / INIT_CASH * vault["bars"][state["hist"] - 1][3], 2) for x in state["nav"]
+    ]
+    marks = []
+    for t in state["trades"]:
+        up = t["to_w"] > t["from_w"]
+        marks.append({
+            "coord": [str(t["day"]), t["price"]],
+            "value": "B" if up else "S",
+            "itemStyle": {"color": "#d9433b" if up else "#2f9e5b"},
+        })  # fmt: skip
+    title = f"{state['name']}（{state['code']}）"
+    if final:
+        title += f"  {vault['dates'][0]} ~ {vault['dates'][c - 1]}"
+    data = {
+        "title": title,
+        "labels": [str(d) for d in df["day"]],
+        "k": [[r.open, r.close, r.low, r.high] for r in df.itertuples()],
+        "vol": df["vol"].tolist(),
+        "up": (df["close"] >= df["open"]).tolist(),
+        "ma": {n: ser(f"ma{n}") for n in (5, 20, 60)},
+        "bu": ser("boll_up"),
+        "bl": ser("boll_low"),
+        "dif": ser("dif"),
+        "dea": ser("dea"),
+        "rsi": {6: ser("rsi6"), 14: ser("rsi14")},
+        "nav": navline,
+        "marks": marks,
+        "peers": peers,
+        "stop": state["stop"],
+        "tp": state["tp"],
+        "status": status_line(state, vault),
+        "start": state["hist"] - 1,
+    }
+    if ECHARTS_LOCAL.exists():
+        lib = "<script>" + ECHARTS_LOCAL.read_text(encoding="utf-8") + "</script>"
+    else:
+        lib = f'<script src="{ECHARTS_CDN}"></script>'
+    html = CHART_TMPL.replace("__DATA__", json.dumps(data, ensure_ascii=False))
+    html = html.replace("<!--ECHARTS-->", lib)
+    (sess_path() / "chart.html").write_text(html, encoding="utf-8")
+
+
+CHART_TMPL = r"""<!doctype html><html><head><meta charset="utf-8"><title>盘感练习</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--ECHARTS-->
+<style>
+:root{--bg:#fbfaf7;--fg:#222;--muted:#777;--grid:#e6e3dc}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1b1d;--fg:#e8e6e1;--muted:#999;--grid:#333}}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+#st{padding:8px 16px;white-space:pre-wrap;color:var(--muted)}
+#c{width:100%;height:calc(100vh - 60px);min-height:820px}
+</style></head><body><div id="st"></div><div id="c"></div><script>
+const D=__DATA__;document.getElementById('st').textContent=D.status;
+const css=getComputedStyle(document.documentElement);
+const fg=css.getPropertyValue('--fg'),gr=css.getPropertyValue('--grid'),mu=css.getPropertyValue('--muted');
+const hasPeer=Object.keys(D.peers).length>0;
+const grids=hasPeer
+ ?[{top:30,height:'36%'},{top:'44%',height:'10%'},{top:'57%',height:'9%'},{top:'69%',height:'10%'},{top:'82%',height:'10%'}]
+ :[{top:30,height:'46%'},{top:'55%',height:'10%'},{top:'68%',height:'11%'},{top:'82%',height:'11%'}];
+grids.forEach(g=>{g.left=60;g.right=60});
+const xa=grids.map((g,i)=>({type:'category',data:D.labels,gridIndex:i,
+ axisLabel:{show:i===grids.length-1,color:mu},axisLine:{lineStyle:{color:gr}}}));
+const ya=grids.map((g,i)=>({scale:true,gridIndex:i,splitLine:{lineStyle:{color:gr}},axisLabel:{color:mu}}));
+const L=(name,data,color,extra)=>Object.assign({type:'line',name,data,symbol:'none',color,
+ lineStyle:{width:1,color}},extra||{});
+const ml=[];
+if(D.stop)ml.push({yAxis:D.stop,name:'止损',lineStyle:{color:'#2f9e5b',type:'dashed'}});
+if(D.tp)ml.push({yAxis:D.tp,name:'止盈',lineStyle:{color:'#d9433b',type:'dashed'}});
+const S=[{type:'candlestick',name:'K',data:D.k,
+ itemStyle:{color:'#d9433b',color0:'#2f9e5b',borderColor:'#d9433b',borderColor0:'#2f9e5b'},
+ markPoint:{symbol:'pin',symbolSize:28,data:D.marks,label:{fontSize:10}},
+ markLine:{symbol:'none',data:ml,label:{formatter:'{b} {c}'}},
+ markArea:{silent:true,itemStyle:{color:'rgba(120,120,200,0.07)'},
+  data:[[{xAxis:D.labels[D.start]},{xAxis:D.labels[D.labels.length-1]}]]}},
+ L('MA5',D.ma[5],'#e3a21a'),L('MA20',D.ma[20],'#3b7dd8'),L('MA60',D.ma[60],'#b04fc4'),
+ L('BOLL',D.bu,'#8c8c8c',{lineStyle:{width:1,color:'#8c8c8c',type:'dashed'}}),
+ L('BOLL',D.bl,'#8c8c8c',{lineStyle:{width:1,color:'#8c8c8c',type:'dashed'}}),
+ L('净值(换算)',D.nav,'#8a6bd1',{lineStyle:{width:1.5,color:'#8a6bd1',type:'dotted'}})];
+let gi=1;
+if(hasPeer){const pal=['#e3a21a','#3b7dd8','#2f9e5b','#d9433b','#777'];let j=0;
+ const base=D.k.map(k=>k[1]);
+ S.push(L('主指数',base.map(v=>+(v/base[0]*1000).toFixed(2)),fg,{xAxisIndex:1,yAxisIndex:1,lineStyle:{width:2,color:fg}}));
+ for(const [n,v] of Object.entries(D.peers)){const col=pal[j++%5];S.push(L(n,v,col,{xAxisIndex:1,yAxisIndex:1}));}
+ gi=2;}
+S.push({type:'bar',name:'量',xAxisIndex:gi,yAxisIndex:gi,
+ data:D.vol.map((v,i)=>({value:v,itemStyle:{color:D.up[i]?'#d9433b':'#2f9e5b'}}))});
+S.push({type:'bar',name:'MACD',xAxisIndex:gi+1,yAxisIndex:gi+1,data:D.dif.map((v,i)=>{
+ if(v===null||D.dea[i]===null)return null;const h=+(2*(v-D.dea[i])).toFixed(2);
+ return{value:h,itemStyle:{color:h>=0?'#d9433b':'#2f9e5b'}}})});
+S.push(L('DIF',D.dif,'#e3a21a',{xAxisIndex:gi+1,yAxisIndex:gi+1}));
+S.push(L('DEA',D.dea,'#3b7dd8',{xAxisIndex:gi+1,yAxisIndex:gi+1}));
+S.push(L('RSI6',D.rsi[6],'#e3a21a',{xAxisIndex:gi+2,yAxisIndex:gi+2,markLine:{symbol:'none',silent:true,
+ data:[{yAxis:70},{yAxis:30}],lineStyle:{color:mu,type:'dashed',width:1},label:{color:mu}}}));
+S.push(L('RSI14',D.rsi[14],'#3b7dd8',{xAxisIndex:gi+2,yAxisIndex:gi+2}));
+Object.assign(ya[gi+2],{scale:false,min:0,max:100,interval:50});
+const ch=echarts.init(document.getElementById('c'));
+ch.setOption({backgroundColor:'transparent',animation:false,
+ title:{text:D.title,left:16,textStyle:{color:fg,fontSize:14}},
+ legend:{top:4,right:16,textStyle:{color:mu},
+  data:['MA5','MA20','MA60','BOLL','净值(换算)'].concat(hasPeer?['主指数',...Object.keys(D.peers)]:[])},
+ tooltip:{trigger:'axis',axisPointer:{type:'cross'}},axisPointer:{link:[{xAxisIndex:'all'}]},
+ grid:grids,xAxis:xa,yAxis:ya,
+ dataZoom:[{type:'inside',xAxisIndex:grids.map((g,i)=>i),start:40,end:100}],series:S});
+addEventListener('resize',()=>ch.resize());
+</script></body></html>"""
+
+
+# ---------------------------------------------------------------- CLI
+def build_parser() -> argparse.ArgumentParser:
+    """构造命令行解析器。"""
+    ap = argparse.ArgumentParser(description="盲测指数模拟交易练习引擎")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    x = sp.add_parser("new", help="开一局新练习")
+    x.add_argument("--index", help="指定指数代码；缺省按 --pool 随机")
+    x.add_argument("--pool", default="broad", choices=["broad", "all"], help="随机选题池")
+    x.add_argument("--hist", type=int, default=160, help="开局展示的历史 K 线数")
+    x.add_argument("--days", type=int, default=40, help="练习期最多交易日数")
+    x.add_argument("--regime", default="any", choices=["any", *REGIME_CN], help="限定行情类型")
+    x.add_argument("--recent-months", type=float, default=12, help="排除最近 N 个月的行情")
+    x.add_argument("--watch", default=DEFAULT_WATCH, help="每日自动附带的同期指数")
+    x.add_argument("--short", action="store_true", help="允许做空（按股指期货近似）")
+    x.add_argument("--seed", type=int, help="随机种子（复现用）")
+    x = sp.add_parser("show", help="最近 N 根 K 线与状态")
+    x.add_argument("--n", type=int, default=10)
+    sp.add_parser("ind", help="当前技术指标")
+    sp.add_parser("list", help="可用指数")
+    sp.add_parser("exprvars", help="条件表达式可用变量")
+    x = sp.add_parser("peer", help="同期其他指数（同时加入每日关注）")
+    x.add_argument("codes")
+    x = sp.add_parser("watch", help="设置每日关注的同期指数")
+    x.add_argument("codes")
+    x = sp.add_parser("order", help="记录决策与订单")
+    x.add_argument("--target", type=float, help="目标仓位；省略表示维持")
+    x.add_argument("--fill", default="open", choices=["open", "close", "limit"])
+    x.add_argument("--limit", type=float, help="限价")
+    x.add_argument("--valid", type=int, default=1, help="限价单有效天数")
+    x.add_argument("--if-close-above", type=float, help="尾盘单条件：收盘高于")
+    x.add_argument("--if-close-below", type=float, help="尾盘单条件：收盘低于")
+    x.add_argument("--stop", help="止损价；none 取消")
+    x.add_argument("--tp", help="止盈价；none 取消")
+    x.add_argument("--view", required=True, choices=["long", "short", "neutral"])
+    x.add_argument("--conf", type=int, required=True, choices=[1, 2, 3, 4, 5])
+    x.add_argument("--note", default="")
+    x = sp.add_parser("rule", help="监控规则（如转多条件）")
+    x.add_argument("action", choices=["add", "list", "off"])
+    x.add_argument("--name")
+    x.add_argument("--expr")
+    x = sp.add_parser("next", help="推进 N 天或直到条件成立")
+    x.add_argument("--n", type=int, help="推进天数；与 --until 同用时为上限")
+    x.add_argument("--until", help="条件表达式，如 'close<ma20'")
+    sp.add_parser("end", help="以当前收盘价平仓结束")
+    sp.add_parser("report", help="结束后的完整报告")
+    sp.add_parser("stats", help="跨局统计")
+    return ap
+
+
+def main() -> None:
+    """命令行入口。"""
+    a = build_parser().parse_args()
+    globals()[f"cmd_{a.cmd}"](a)
+
+
+if __name__ == "__main__":
+    main()

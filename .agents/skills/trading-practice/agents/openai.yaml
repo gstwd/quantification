@@ -1,0 +1,4 @@
+interface:
+  display_name: "盘感练习"
+  short_description: "用隐藏日期的历史指数 K 线做逐日模拟交易练习并复盘"
+  default_prompt: "使用 $trading-practice 开一局盘感练习。"
