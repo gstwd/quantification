@@ -4,7 +4,7 @@ description: >
   用系统里的历史指数日线做盲测模拟交易练习（练盘感）：随机或按条件选一段隐藏日期的 K 线，
   逐日放出数据，记录用户的观点、置信度、订单和止损，结束后揭晓时间段、补充当时市场背景并
   复盘评价。适用于"开一局盘感练习""模拟交易练习""继续练习/下一天""快进到…""结束本局出报告"
-  "看看我的练习统计"等请求。不用于策略回测、策略优化、日报或个人预测，不提供投资建议。
+  "看看我的练习统计/练习档案"等请求。不用于策略回测、策略优化、日报或个人预测，不提供投资建议。
 ---
 
 # 盘感练习（盲测模拟交易）
@@ -22,8 +22,11 @@ description: >
 - 会话数据：`tmp/trading-practice/sessions/<会话ID>/`（git 忽略），当前会话记在
   `tmp/trading-practice/current.txt`。
 - 图表：每条命令都会刷新 `chart.html`。在仓库根目录运行
-  `apps/api/.venv/Scripts/python -m http.server 8765 --directory tmp/trading-practice/sessions` 后打开 `http://localhost:8765/<会话ID>/chart.html`；Windows 文件
-  预览不执行脚本，必须走本地服务。
+  `apps/api/.venv/Scripts/python -m http.server 8765 --directory tmp/trading-practice` 后打开
+  `http://localhost:8765/sessions/<会话ID>/chart.html`；Windows 文件预览不执行脚本，必须走本地服务。
+- 练习档案：`journal` 汇总全部已结束的会话，生成 `tmp/trading-practice/journal.md`（给助手读的
+  结构化档案）和 `journal.html`（给用户看的完整页面，`http://localhost:8765/journal.html`）。
+  每局复盘写在会话目录 `review.json`，格式见 [复盘指南](references/review.md#reviewjson-格式)。
 
 ## 硬约束（防泄露）
 
@@ -42,6 +45,8 @@ description: >
 
 ### 1. 开局
 
+- 先读 `tmp/trading-practice/journal.md`（存在时），了解反复出现的问题和上一局留下的练习重点；
+  开局时提醒用户这几条重点。档案只涉及用户的交易习惯，不影响本局防泄露。
 - 默认：`new`（宽基池随机，排除最近 12 个月，历史 160 根，练习期最多 40 天，不允许做空）。
 - 用户指定指数、行情类型、练习长度或允许做空时，加 `--index / --regime / --days / --short`。
   选行业或新指数时，提醒用户指数的成立时间本身会暴露大致年代。
@@ -51,6 +56,8 @@ description: >
 ### 2. 每日循环
 
 1. 用户要数据时：`show --n N`、`ind`、`peer <代码>`（同时加入每日关注）、`watch <代码列表>`。
+   用户要支撑/阻力或止损价位时运行 `levels`（有计划入场价加 `--entry`），在它的输出上解释，
+   不要手算。
 2. 把用户计划翻译成 `order`：
    - 观点 `--view long|short|neutral`、置信度 `--conf 1-5`、理由 `--note`（用用户原话概括）。
    - 仓位变化：`--target`，省略即维持。成交方式 `--fill open|close|limit`。
@@ -70,7 +77,9 @@ description: >
    报告中的"练习日 ↔ 真实日期"对到练习日。
 3. 按 [复盘指南](references/review.md) 输出：揭晓、背景时间线、结果、做得好的、需改进的，
    列出来源链接。
-4. 询问是否开下一局；用户问长期表现时运行 `stats`。
+4. 把复盘写成会话目录下的 `review.json`，运行 `journal` 刷新档案，告诉用户 `journal.html`
+   的地址。`journal` 报格式错误时修正后重跑。
+5. 询问是否开下一局；用户问长期表现时运行 `stats` 或打开档案。
 
 ## 与其他技能的边界
 

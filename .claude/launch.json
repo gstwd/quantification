@@ -19,7 +19,7 @@
     {
       "name": "trading-practice",
       "runtimeExecutable": "cmd",
-      "runtimeArgs": ["/c", "apps\\api\\.venv\\Scripts\\python -m http.server 8765 --bind 127.0.0.1 --directory tmp\\trading-practice\\sessions"],
+      "runtimeArgs": ["/c", "apps\\api\\.venv\\Scripts\\python -m http.server 8765 --bind 127.0.0.1 --directory tmp\\trading-practice"],
       "port": 8765
     }
   ]

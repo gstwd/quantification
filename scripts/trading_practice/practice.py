@@ -545,6 +545,211 @@ def cmd_ind(a: argparse.Namespace) -> None:
     print(f"  估值 PE 历史分位 {pe:.1f}%" if pe is not None else "  估值 该时段无估值数据")
 
 
+# ---------------------------------------------------------------- 关键价位
+FIB_RATIOS = (0.236, 0.382, 0.5, 0.618)
+FIB_EXT = (1.272, 1.618)
+# 波段点要求左右各 SWING_K 根 K 线内为极值；最后 SWING_K 根无法确认，不当作波段点
+SWING_K = 3
+
+
+def _swings(df: pd.DataFrame, start: int) -> tuple[list[int], list[int]]:
+    """找 df 中下标不小于 start 的已确认波段高点、低点。
+
+    Args:
+        df: `features` 的结果（只含已放出的 K 线）。
+        start: 起始行下标。
+
+    Returns:
+        (波段高点下标列表, 波段低点下标列表)，均升序；相邻并列极值只保留第一个。
+    """
+    hi, lo = df["high"].to_numpy(), df["low"].to_numpy()
+    highs: list[int] = []
+    lows: list[int] = []
+    for i in range(max(start, SWING_K), len(df) - SWING_K):
+        w = slice(i - SWING_K, i + SWING_K + 1)
+        dup_hi = bool(highs) and highs[-1] >= i - SWING_K and hi[highs[-1]] == hi[i]
+        dup_lo = bool(lows) and lows[-1] >= i - SWING_K and lo[lows[-1]] == lo[i]
+        if hi[i] == hi[w].max() and not dup_hi:
+            highs.append(i)
+        if lo[i] == lo[w].min() and not dup_lo:
+            lows.append(i)
+    return highs, lows
+
+
+def _leg_levels(
+    df: pd.DataFrame, i_from: int, i_to: int, up: bool, tag: str
+) -> tuple[str, float, list[tuple[str, float]], list[tuple[str, float]]]:
+    """一段行情（i_from 极值 → i_to 极值）的斐波那契回撤与延伸位。
+
+    Args:
+        df: 指标表。
+        i_from: 段起点下标（上涨段为低点，下跌段为高点）。
+        i_to: 段终点下标。
+        up: 是否上涨段。
+        tag: 段名称，用于标注价位来源。
+
+    Returns:
+        (段描述, 段终点价, 回撤位列表, 延伸位列表)，列表元素为 (名称, 价位)。
+    """
+    day = df["day"].to_numpy()
+    if up:
+        a, b = float(df["low"].iloc[i_from]), float(df["high"].iloc[i_to])
+    else:
+        a, b = float(df["high"].iloc[i_from]), float(df["low"].iloc[i_to])
+    rng = b - a
+    desc = (
+        f"{tag}：第 {day[i_from]} 天 {a:.2f} → 第 {day[i_to]} 天 {b:.2f}"
+        f"（{'上涨' if up else '下跌'} {abs(rng):.2f} 点，{b / a - 1:+.2%}）"
+    )
+    retr = [(f"{tag}回撤{r:.1%}", b - r * rng) for r in FIB_RATIOS]
+    ext = [(f"{tag}延伸{r}", a + r * rng) for r in FIB_EXT]
+    return desc, b, retr, ext
+
+
+def _zones(cands: list[tuple[str, float]], atr: float) -> list[tuple[float, float, list[str]]]:
+    """把相距不超过 0.5 ATR、总宽不超过 1 ATR 的价位合并成区间。
+
+    Returns:
+        [(区间下沿, 区间上沿, 成员说明)]，按价格升序。
+    """
+    zones: list[tuple[float, float, list[str]]] = []
+    for name, v in sorted(cands, key=lambda x: x[1]):
+        if zones and v - zones[-1][1] <= 0.5 * atr and v - zones[-1][0] <= atr:
+            lo, _, mem = zones[-1]
+            zones[-1] = (lo, v, mem + [f"{name} {v:.2f}"])
+        else:
+            zones.append((v, v, [f"{name} {v:.2f}"]))
+    return zones
+
+
+def cmd_levels(a: argparse.Namespace) -> None:
+    """计算支撑/阻力区间与止损候选价位，只用已放出的 K 线。"""
+    p, state, vault = load()
+    df = features(state, vault)
+    r = df.iloc[-1]
+    c, atr = float(r.close), float(r.atr14)
+    if math.isnan(atr):
+        sys.exit("ATR14 尚未形成，无法计算")
+    start = max(0, len(df) - a.lookback)
+    day = df["day"].to_numpy()
+
+    def dist(v: float) -> str:
+        """价位相对收盘的距离（百分比与 ATR 倍数）。"""
+        return f"{v / c - 1:+.2%}（{(v - c) / atr:+.1f} ATR）"
+
+    print(
+        f"【{state['name']}】第 {int(r.day)} 天 关键价位  收盘 {c:.2f}"
+        f"  ATR14 {atr:.2f}（{atr / c:.2%}）  回看 {len(df) - start} 根"
+    )
+    cands: list[tuple[str, float]] = []
+
+    print("\n均线与布林")
+    for name, v in (
+        ("MA10", r.ma10), ("MA20/布林中轨", r.ma20), ("MA60", r.ma60),
+        ("布林上轨", r.boll_up), ("布林下轨", r.boll_low),
+    ):  # fmt: skip
+        if not math.isnan(v):
+            cands.append((name, float(v)))
+            print(f"  {name:<12} {v:9.2f}  {dist(float(v))}")
+
+    highs, lows = _swings(df, start)
+    win = df.iloc[start:]
+    i_hh, i_ll = int(win["high"].idxmax()), int(win["low"].idxmin())
+    print("\n波段高低点（左右各 3 根内为极值，最近 3 根不判定）")
+    for i in highs[-5:]:
+        cands.append((f"第{day[i]}天高点", float(df.high.iloc[i])))
+        print(f"  高点 第 {day[i]:>4} 天 {df.high.iloc[i]:9.2f}  {dist(float(df.high.iloc[i]))}")
+    for i in lows[-5:]:
+        cands.append((f"第{day[i]}天低点", float(df.low.iloc[i])))
+        print(f"  低点 第 {day[i]:>4} 天 {df.low.iloc[i]:9.2f}  {dist(float(df.low.iloc[i]))}")
+    print(
+        f"  回看区间最高 第 {day[i_hh]} 天 {df.high.iloc[i_hh]:.2f}，"
+        f"最低 第 {day[i_ll]} 天 {df.low.iloc[i_ll]:.2f}"
+    )
+    if i_hh not in highs:
+        cands.append(("区间最高", float(df.high.iloc[i_hh])))
+    if i_ll not in lows:
+        cands.append(("区间最低", float(df.low.iloc[i_ll])))
+
+    print("\n斐波那契回撤与延伸")
+    # 主段：回看区间最低与最高之间；近段：最后一个已确认波段点到之后的极值
+    legs = [(min(i_hh, i_ll), max(i_hh, i_ll), i_ll < i_hh, "主段")]
+    pivots = sorted([(i, True) for i in lows] + [(i, False) for i in highs])
+    if pivots:
+        i0, from_low = pivots[-1]
+        seg = df.iloc[i0 + 1 :]
+        if len(seg):
+            i1 = int(seg["high"].idxmax()) if from_low else int(seg["low"].idxmin())
+            if (i0, i1) != legs[0][:2]:
+                legs.append((i0, i1, from_low, "近段"))
+    for i_from, i_to, up, tag in legs:
+        desc, end, retr, ext = _leg_levels(df, i_from, i_to, up, tag)
+        print(f"  {desc}")
+        print("    " + "  ".join(f"{n.removeprefix(tag)} {v:.2f}" for n, v in retr + ext))
+        cands += retr
+        # 延伸位只在价格接近段终点时有意义，避免远处的投影挤进合成区间
+        if abs(c - end) <= 3 * atr:
+            cands += ext
+
+    hi_arr, lo_arr = df["high"].to_numpy(), df["low"].to_numpy()
+    pulls = []
+    for h1, h2 in zip(highs, highs[1:] + [len(df)]):
+        if h2 - h1 < 2:
+            continue
+        j = h1 + 1 + int(lo_arr[h1 + 1 : h2].argmin())
+        depth = lo_arr[j] / hi_arr[h1] - 1
+        if -depth * c >= atr:
+            pulls.append((h1, j, depth))
+    if pulls:
+        print("\n回看区间内的回调深度（波段高点 → 之后最低点）")
+        print("  " + "  ".join(f"{d:+.2%}（第{day[h]}→{day[j]}天）" for h, j, d in pulls))
+        top = float(df.high.iloc[i_hh])
+        for h, j, d in pulls[-3:]:
+            cands.append((f"按{d:.1%}回调测算", top * (1 + d)))
+        proj = "  ".join(f"{top * (1 + d):.2f}" for _, _, d in pulls[-3:])
+        print(f"  从区间最高 {top:.2f} 按同样幅度回调：{proj}")
+
+    zones = _zones(cands, atr)
+    sup = [z for z in zones if z[1] < c][::-1][: a.zones]
+    res = [z for z in zones if z[0] > c][: a.zones]
+    here = [z for z in zones if z[0] <= c <= z[1]]
+    print("\n合成区间（相距 ≤0.5 ATR 的价位合并，区间宽 ≤1 ATR）")
+    for label, zs in (("阻力", res[::-1]), ("所在", here), ("支撑", sup)):
+        for lo, hi, mem in zs:
+            span = f"{lo:.2f}" if lo == hi else f"{lo:.2f}–{hi:.2f}"
+            print(f"  {label} {span:<17} {dist(hi if label == '支撑' else lo)}  ← {'；'.join(mem)}")
+    if not res:
+        print("  上方没有历史价位（处在回看区间新高），阻力只能参考延伸位等投影")
+
+    units = state["units"]
+    sgn = -1 if units < 0 else 1
+    refs = [("收盘", c)]
+    if a.entry:
+        refs.append(("入场价", a.entry))
+    if units and state.get("avg_cost"):
+        refs.append(("持仓均价", float(state["avg_cost"])))
+    print(f"\n止损候选（{'空头在上方' if sgn < 0 else '多头在下方'}）")
+    for name, ref in refs:
+        stops = "  ".join(f"{k}ATR {ref - sgn * k * atr:.2f}" for k in (1.5, 2, 3))
+        print(f"  {name} {ref:.2f} − k×ATR：{stops}")
+    if units and state.get("pos_open_day") is not None:
+        held = df[df["day"] >= state["pos_open_day"]]
+        ext = float(held["high"].max()) if sgn > 0 else float(held["low"].min())
+        ch = ext - sgn * 3 * atr
+        side = "最高" if sgn > 0 else "最低"
+        op = "−" if sgn > 0 else "+"
+        print(f"  吊灯止损（持仓以来{side} {ext:.2f} {op} 3ATR）{ch:.2f}  {dist(ch)}")
+    if state["stop"]:
+        print(f"  当前止损 {state['stop']:.2f}  {dist(float(state['stop']))}")
+    for lo, hi, _ in (sup if sgn > 0 else res)[:2]:
+        edge = lo if sgn > 0 else hi
+        span = f"{lo:.2f}" if lo == hi else f"{lo:.2f}–{hi:.2f}"
+        print(
+            f"  结构参考：{'支撑' if sgn > 0 else '阻力'}区 {span} 外侧 0.5ATR → "
+            f"{edge - sgn * 0.5 * atr:.2f}  {dist(edge - sgn * 0.5 * atr)}"
+        )
+
+
 def valuation(p: Path, state: dict[str, Any], vault: dict[str, Any]) -> float | None:
     """当日或之前最近一个 PE 历史分位；首次调用时缓存整窗估值到 vault。"""
     if vault.get("pe") is None:
@@ -1167,6 +1372,254 @@ def cmd_stats(a: argparse.Namespace) -> None:
     )
 
 
+# ---------------------------------------------------------------- 练习档案
+# 助手每局复盘后写入会话目录 review.json，`journal` 汇总全部已结束的会话：
+# journal.md 给助手读（结构化、紧凑），journal.html 给用户看（图表与全部复盘内容）。
+REVIEW_KEYS = (
+    "headline", "phases", "timeline", "good", "improve", "next_focus", "concepts", "notes", "sources",
+)  # fmt: skip
+
+
+def _finished_sessions() -> list[tuple[Path, dict[str, Any]]]:
+    """按会话 ID 升序返回全部已出报告的会话目录与状态。"""
+    out = []
+    for f in sorted(SESS_DIR.glob("*/state.json")):
+        s = json.loads(f.read_text(encoding="utf-8"))
+        if s.get("finished") and s.get("summary"):
+            out.append((f.parent, s))
+    return out
+
+
+def _load_review(p: Path) -> dict[str, Any] | None:
+    """读取会话目录下助手写的复盘 review.json；还没写时返回 None。
+
+    Raises:
+        SystemExit: 文件不是合法 JSON 或缺少必需字段时退出，并指明文件。
+    """
+    f = p / "review.json"
+    if not f.exists():
+        return None
+    try:
+        r = json.loads(f.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        sys.exit(f"{f} 不是合法 JSON：{e}")
+    missing = [k for k in REVIEW_KEYS if k not in r]
+    if missing:
+        sys.exit(f"{f} 缺少字段：{', '.join(missing)}（格式见技能 references/review.md）")
+    return r
+
+
+def _session_record(p: Path, state: dict[str, Any]) -> dict[str, Any]:
+    """汇总一局已结束练习的指标、交易、决策、复盘和揭晓后的全窗口图表数据。
+
+    Args:
+        p: 会话目录。
+        state: 该会话的状态（必须已结束并生成过 report）。
+
+    Returns:
+        供 journal.md / journal.html 使用的记录。
+    """
+    vault = _dec((p / "vault.bin").read_text())
+    m = state["summary"]
+    h, c = state["hist"], state["cursor"]
+    dates = vault["dates"]
+    df = features(state, vault)
+    calls = m["calls"]
+
+    def dt(day: int) -> str:
+        """练习日编号转真实日期。"""
+        return str(dates[day + h - 1])
+
+    def ser(col: str) -> list[float | None]:
+        """指标列转 JSON 列表（NaN → None）。"""
+        return [None if pd.isna(v) else round(float(v), 2) for v in df[col]]
+
+    decisions = []
+    for d in state["decisions"]:
+        if d["target"] is None:
+            act = "维持"
+        else:
+            act = f"目标 {d['target']:+.0%} @{d['fill']}"
+            if d.get("limit"):
+                act += f" {d['limit']}"
+            if d.get("cond") is not None:
+                act += f"（条件 {d['cond']}）"
+        decisions.append({
+            "day": d["day"], "date": dt(d["day"]), "close": d["close"], "view": d["view"],
+            "conf": d["conf"], "action": act, "stop": d["stop"], "note": d["note"],
+        })  # fmt: skip
+    trades = [
+        {"day": t["day"], "date": dt(t["day"]), "price": t["price"], "from_w": t["from_w"],
+         "to_w": t["to_w"], "reason": t["reason"]}
+        for t in state["trades"]
+    ]  # fmt: skip
+    marks = [
+        {"coord": [dt(t["day"]), t["price"]], "value": "B" if t["to_w"] > t["from_w"] else "S"}
+        for t in state["trades"]
+    ]
+    base = vault["bars"][h - 1][3]
+    nav = [None] * (h - 1) + [round(x[1] / INIT_CASH * base, 2) for x in state["nav"]]
+    return {
+        "id": state["id"],
+        "code": state["code"],
+        "name": state["name"],
+        "start": m["start"],
+        "end": m["end"],
+        "regime": REGIME_CN.get(m["regime"], m["regime"]),
+        "ret": m["ret"],
+        "bh": m["bh"],
+        "mdd": m["mdd"],
+        "avg_w": m["avg_w"],
+        "n_trades": len(trades),
+        "costs": round(state["costs"], 2),
+        "chase": m["chase"],
+        "fear": m["fear"],
+        "n_calls": len(calls),
+        "hit5": float(np.mean([x["hit5"] for x in calls])) if calls else None,
+        "conf": {
+            str(cf): {
+                "n": len(sub),
+                "hit5": float(np.mean([x["hit5"] for x in sub])),
+                "w": float(np.mean([x["w"] for x in sub])),
+            }
+            for cf in sorted({x["conf"] for x in calls})
+            for sub in [[x for x in calls if x["conf"] == cf]]
+        },
+        "rules": [
+            {"name": r["name"], "expr": r["expr"], "created": r["created_day"],
+             "first": r["triggers"][0] if r["triggers"] else None}
+            for r in state["rules"]
+        ],  # fmt: skip
+        "decisions": decisions,
+        "trades": trades,
+        "review": _load_review(p),
+        "chart": {
+            "labels": [str(x) for x in dates[:c]],
+            "k": [[r.open, r.close, r.low, r.high] for r in df.itertuples()],
+            "vol": df["vol"].tolist(),
+            "up": (df["close"] >= df["open"]).tolist(),
+            "ma20": ser("ma20"),
+            "ma60": ser("ma60"),
+            "nav": nav,
+            "marks": marks,
+            "start": h - 1,
+        },
+    }
+
+
+def _tag_counts(recs: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    """统计复盘条目标签出现的局数，按局数降序。
+
+    Args:
+        recs: 会话记录。
+        key: "improve" 或 "good"。
+
+    Returns:
+        [{"tag", "n", "sessions"}]，同一局内重复的标签只计一次。
+    """
+    seen: dict[str, list[str]] = {}
+    for r in recs:
+        if not r["review"]:
+            continue
+        tags = {t for item in r["review"][key] for t in item.get("tags", [])}
+        for t in tags:
+            seen.setdefault(t, []).append(r["id"])
+    return sorted(
+        ({"tag": t, "n": len(v), "sessions": v} for t, v in seen.items()),
+        key=lambda x: (-x["n"], x["tag"]),
+    )
+
+
+def _journal_md(recs: list[dict[str, Any]], bad: list[dict[str, Any]], good: list[dict[str, Any]]) -> str:
+    """生成给助手读的结构化档案 journal.md。"""
+    out: list[str] = []
+    P = out.append
+    P("# 盘感练习档案（`practice.py journal` 自动生成，勿手改）\n")
+    P(f"共 {len(recs)} 局，生成于 {datetime.now():%Y-%m-%d %H:%M}。每局明细在 "
+      "`sessions/<会话ID>/`：`report.md` 是引擎报告，`review.json` 是复盘。\n")  # fmt: skip
+    P("## 总览")
+    P("| 会话 | 指数 | 练习期 | 行情 | 收益 | 买入持有 | 超额 | 回撤 | 平均仓位 | 5日命中 |")
+    P("|---|---|---|---|---|---|---|---|---|---|")
+    for r in recs:
+        hit = f"{r['hit5']:.0%}" if r["hit5"] is not None else "-"
+        P(
+            f"| {r['id']} | {r['name']} | {r['start']}~{r['end']} | {r['regime']} | {r['ret']:+.2%} "
+            f"| {r['bh']:+.2%} | {r['ret'] - r['bh']:+.2%} | {r['mdd']:.2%} | {r['avg_w']:+.0%} | {hit} |"
+        )
+    P("")
+    P("## 跨局统计")
+    P(f"- 平均收益 {np.mean([r['ret'] for r in recs]):+.2%}，"
+      f"平均超额 {np.mean([r['ret'] - r['bh'] for r in recs]):+.2%}")  # fmt: skip
+    by_reg: dict[str, list[float]] = {}
+    for r in recs:
+        by_reg.setdefault(r["regime"], []).append(r["ret"] - r["bh"])
+    P("- 按行情平均超额：" + "，".join(f"{k} {np.mean(v):+.2%}（{len(v)}局）" for k, v in by_reg.items()))
+    P(f"- 追涨加仓 {sum(r['chase'] for r in recs)} 次，恐慌减仓 {sum(r['fear'] for r in recs)} 次")
+    conf: dict[str, list[tuple[int, float, float]]] = {}
+    for r in recs:
+        for cf, v in r["conf"].items():
+            conf.setdefault(cf, []).append((v["n"], v["hit5"], v["w"]))
+    if conf:
+        P("\n| 置信度 | 次数 | 5日命中 | 平均决策后仓位 |\n|---|---|---|---|")
+        for cf in sorted(conf):
+            n = sum(x[0] for x in conf[cf])
+            hit = sum(x[0] * x[1] for x in conf[cf]) / n
+            w = sum(x[0] * x[2] for x in conf[cf]) / n
+            P(f"| {cf} | {n} | {hit:.0%} | {w:+.0%} |")
+    P("\n## 反复出现的问题（复盘标签，按局数）")
+    P("\n".join(f"- {x['tag']}：{x['n']} 局（{'、'.join(x['sessions'])}）" for x in bad) or "- 暂无")
+    P("\n## 反复出现的优点")
+    P("\n".join(f"- {x['tag']}：{x['n']} 局" for x in good) or "- 暂无")
+    P("\n## 各局要点")
+    for r in recs:
+        P(f"\n### {r['id']} {r['name']} {r['start']}~{r['end']}（{r['regime']}）")
+        rv = r["review"]
+        if not rv:
+            P("- 尚未写 review.json")
+            continue
+        P(f"- 总结：{rv['headline']}")
+        for it in rv["improve"]:
+            P(f"- 改进：{it['title']} [{', '.join(it.get('tags', []))}]")
+        for it in rv["good"]:
+            P(f"- 优点：{it['title']} [{', '.join(it.get('tags', []))}]")
+        for x in rv["next_focus"]:
+            P(f"- 下局重点：{x}")
+    last = next((r for r in reversed(recs) if r["review"]), None)
+    if last:
+        P(f"\n## 最近一局（{last['id']}）留下的练习重点")
+        P("\n".join(f"{i}. {x}" for i, x in enumerate(last["review"]["next_focus"], 1)))
+    return "\n".join(out) + "\n"
+
+
+def cmd_journal(a: argparse.Namespace) -> None:
+    """汇总全部已结束的练习，生成 journal.md（助手读）与 journal.html（用户看）。"""
+    recs = [_session_record(p, s) for p, s in _finished_sessions()]
+    if not recs:
+        sys.exit("还没有已出报告的练习")
+    bad, good = _tag_counts(recs, "improve"), _tag_counts(recs, "good")
+    md = DATA_ROOT / "journal.md"
+    md.write_text(_journal_md(recs, bad, good), encoding="utf-8")
+    data = {
+        "generated": f"{datetime.now():%Y-%m-%d %H:%M}",
+        "sessions": recs,
+        "bad": bad,
+        "good": good,
+    }
+    if ECHARTS_LOCAL.exists():
+        lib = "<script>" + ECHARTS_LOCAL.read_text(encoding="utf-8") + "</script>"
+    else:
+        lib = f'<script src="{ECHARTS_CDN}"></script>'
+    # 内嵌 JSON 中的 "</" 转义，防止复盘文字提前闭合 <script>
+    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    html = JOURNAL_TMPL.replace("__DATA__", payload).replace("<!--ECHARTS-->", lib)
+    out = DATA_ROOT / "journal.html"
+    out.write_text(html, encoding="utf-8")
+    missing = [r["id"] for r in recs if not r["review"]]
+    print(f"已汇总 {len(recs)} 局：{md}、{out}")
+    if missing:
+        print("以下会话还没有 review.json：" + "、".join(missing))
+
+
 # ---------------------------------------------------------------- 图表
 def write_chart(state: dict[str, Any], vault: dict[str, Any], final: bool = False) -> None:
     """生成会话目录下的 chart.html（K 线、均线、布林、同期对比、量、MACD、RSI）。"""
@@ -1289,6 +1742,120 @@ ch.setOption({backgroundColor:'transparent',animation:false,
 addEventListener('resize',()=>ch.resize());
 </script></body></html>"""
 
+JOURNAL_TMPL = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>盘感练习档案</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<!--ECHARTS-->
+<style>
+:root{--bg:#f7f5f0;--card:#fff;--fg:#1f1f1f;--muted:#6f6c66;--line:#e4e0d8;--accent:#3b5bdb;
+ --up:#d9433b;--down:#2f9e5b;--chip:#eef1fb;--warn:#fff4e5;--warnfg:#8a5a00;--ok:#e9f7ef;--okfg:#1f6b3f}
+@media (prefers-color-scheme:dark){:root{--bg:#161618;--card:#1f1f22;--fg:#e8e6e1;--muted:#9a978f;
+ --line:#34343a;--accent:#8ea2ff;--chip:#262b40;--warn:#33280f;--warnfg:#f0c36d;--ok:#16301f;--okfg:#7fd3a0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.65 system-ui,"Microsoft YaHei","PingFang SC",sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:24px 16px 80px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:20px;margin:0}h3{font-size:15px;margin:22px 0 8px}
+.muted{color:var(--muted)}a{color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-top:20px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:14px}
+.tile{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.tile b{display:block;font-size:18px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:var(--muted)}
+.pos{color:var(--up)}.neg{color:var(--down)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600;white-space:nowrap}td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+.chip{display:inline-block;background:var(--chip);border-radius:999px;padding:1px 9px;margin:2px 4px 2px 0;font-size:12px}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:0 8px;font-size:12px;margin-left:8px;vertical-align:middle}
+.head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
+.headline{margin-top:14px;padding:10px 14px;border-left:3px solid var(--accent);background:var(--chip);border-radius:6px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:760px){.cols{grid-template-columns:1fr}}
+.box{border-radius:10px;padding:12px 14px}.box.good{background:var(--ok)}.box.bad{background:var(--warn)}
+.box h3{margin-top:0}.box.good h3{color:var(--okfg)}.box.bad h3{color:var(--warnfg)}
+.box ol{margin:0;padding-left:20px}.box li{margin-bottom:8px}
+.chart{width:100%;height:440px;margin-top:14px}
+details{margin-top:12px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+summary{cursor:pointer;font-weight:600}
+ul,ol{padding-left:22px}
+nav.toc a{display:inline-block;margin:4px 12px 0 0}
+</style></head><body><div class="wrap" id="app"></div><script>
+const D=__DATA__;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct=(v,s=true)=>v==null?'-':(s&&v>0?'+':'')+(v*100).toFixed(2)+'%';
+const cls=v=>v>0?'pos':v<0?'neg':'';
+const chips=t=>(t||[]).map(x=>`<span class="chip">${esc(x)}</span>`).join('');
+const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+const S=D.sessions;
+let h=`<h1>盘感练习档案</h1><div class="muted">共 ${S.length} 局 · 生成于 ${esc(D.generated)} · 练习记录，不构成投资建议</div>`;
+h+=`<div class="card"><h2>总览</h2><div class="tiles">
+<div class="tile"><span>局数</span><b>${S.length}</b></div>
+<div class="tile"><span>平均收益</span><b class="${cls(avg(S.map(s=>s.ret)))}">${pct(avg(S.map(s=>s.ret)))}</b></div>
+<div class="tile"><span>平均超额</span><b class="${cls(avg(S.map(s=>s.ret-s.bh)))}">${pct(avg(S.map(s=>s.ret-s.bh)))}</b></div>
+<div class="tile"><span>平均最大回撤</span><b>${pct(avg(S.map(s=>s.mdd)),false)}</b></div>
+<div class="tile"><span>平均仓位</span><b>${Math.round(avg(S.map(s=>s.avg_w))*100)}%</b></div></div>
+<h3>各局</h3><div class="scroll"><table><tr><th>会话</th><th>指数</th><th>练习期</th><th>行情</th><th>收益</th><th>买入持有</th><th>超额</th><th>回撤</th><th>平均仓位</th></tr>`;
+for(const s of [...S].reverse())h+=`<tr><td><a href="#s${s.id}">${esc(s.id)}</a></td><td>${esc(s.name)}</td><td class="num">${esc(s.start)} ~ ${esc(s.end)}</td><td>${esc(s.regime)}</td>
+<td class="num ${cls(s.ret)}">${pct(s.ret)}</td><td class="num ${cls(s.bh)}">${pct(s.bh)}</td><td class="num ${cls(s.ret-s.bh)}">${pct(s.ret-s.bh)}</td><td class="num">${pct(s.mdd,false)}</td><td class="num">${Math.round(s.avg_w*100)}%</td></tr>`;
+h+=`</table></div>`;
+if(D.bad.length)h+=`<h3>反复出现的问题</h3>`+D.bad.map(x=>`<span class="chip">${esc(x.tag)} × ${x.n}</span>`).join('');
+if(D.good.length)h+=`<h3>反复出现的优点</h3>`+D.good.map(x=>`<span class="chip">${esc(x.tag)} × ${x.n}</span>`).join('');
+const last=[...S].reverse().find(s=>s.review);
+if(last)h+=`<h3>下一局练习重点（来自 ${esc(last.id)}）</h3><ol>${last.review.next_focus.map(x=>`<li>${esc(x)}</li>`).join('')}</ol>`;
+h+=`</div>`;
+for(const s of [...S].reverse()){
+ const r=s.review;
+ h+=`<section class="card" id="s${s.id}"><div class="head"><h2>${esc(s.name)}<span class="badge">${esc(s.regime)}</span></h2>
+ <span class="muted">${esc(s.start)} ~ ${esc(s.end)} · 会话 ${esc(s.id)}</span></div>
+ <div class="tiles"><div class="tile"><span>收益</span><b class="${cls(s.ret)}">${pct(s.ret)}</b></div>
+ <div class="tile"><span>买入持有</span><b class="${cls(s.bh)}">${pct(s.bh)}</b></div>
+ <div class="tile"><span>超额</span><b class="${cls(s.ret-s.bh)}">${pct(s.ret-s.bh)}</b></div>
+ <div class="tile"><span>最大回撤</span><b>${pct(s.mdd,false)}</b></div>
+ <div class="tile"><span>平均仓位</span><b>${Math.round(s.avg_w*100)}%</b></div>
+ <div class="tile"><span>5日方向命中</span><b>${s.hit5==null?'-':Math.round(s.hit5*100)+'%'}</b></div>
+ <div class="tile"><span>成交 / 成本</span><b>${s.n_trades} / ${Math.round(s.costs).toLocaleString()}</b></div></div>`;
+ if(r)h+=`<div class="headline">${esc(r.headline)}</div>`;
+ h+=`<div class="chart" data-id="${s.id}"></div>`;
+ if(!r){h+=`<p class="muted">这一局还没有写复盘。</p>`;}
+ else{
+  h+=`<div class="cols" style="margin-top:16px"><div class="box good"><h3>做得好的</h3><ol>${r.good.map(x=>`<li><b>${esc(x.title)}</b> ${chips(x.tags)}<div>${esc(x.detail)}</div></li>`).join('')}</ol></div>
+  <div class="box bad"><h3>需要改进的</h3><ol>${r.improve.map(x=>`<li><b>${esc(x.title)}</b> ${chips(x.tags)}<div>${esc(x.detail)}</div></li>`).join('')}</ol></div></div>`;
+  h+=`<h3>下一局练习重点</h3><ol>${r.next_focus.map(x=>`<li>${esc(x)}</li>`).join('')}</ol>`;
+  if(r.phases.length)h+=`<h3>过程</h3><div class="scroll"><table><tr><th>练习日</th><th>阶段</th><th>决策</th><th>结果</th></tr>${r.phases.map(p=>`<tr><td class="num">${esc(p.days)}</td><td>${esc(p.stage)}</td><td>${esc(p.decision)}</td><td>${esc(p.result)}</td></tr>`).join('')}</table></div>`;
+  if(r.timeline.length)h+=`<h3>当时的市场背景</h3><div class="scroll"><table><tr><th>练习日</th><th>日期</th><th>事件</th></tr>${r.timeline.map(t=>`<tr><td class="num">${esc(t.day)}</td><td class="num">${esc(t.date)}</td><td>${esc(t.event)}</td></tr>`).join('')}</table></div>`;
+  if(r.concepts.length)h+=`<h3>学到的概念</h3><ul>${r.concepts.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`;
+  if(r.notes.length)h+=`<h3>备注</h3><ul>${r.notes.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`;
+ }
+ h+=`<details><summary>决策记录（${s.decisions.length} 条）</summary><div class="scroll"><table><tr><th>天</th><th>日期</th><th>收盘</th><th>观点</th><th>动作</th><th>止损</th><th>理由</th></tr>${s.decisions.map(d=>`<tr><td class="num">${d.day}</td><td class="num">${esc(d.date)}</td><td class="num">${(+d.close).toFixed(2)}</td><td>${esc(d.view)}/${d.conf}</td><td>${esc(d.action)}</td><td class="num">${esc(d.stop??'-')}</td><td>${esc(d.note)}</td></tr>`).join('')}</table></div></details>`;
+ h+=`<details><summary>交易明细（${s.trades.length} 笔）</summary><div class="scroll"><table><tr><th>天</th><th>日期</th><th>价格</th><th>仓位</th><th>原因</th></tr>${s.trades.map(t=>`<tr><td class="num">${t.day}</td><td class="num">${esc(t.date)}</td><td class="num">${t.price.toFixed(2)}</td><td class="num">${Math.round(t.from_w*100)}% → ${Math.round(t.to_w*100)}%</td><td>${esc(t.reason)}</td></tr>`).join('')}</table></div></details>`;
+ if(s.rules.length)h+=`<details><summary>监控规则（${s.rules.length} 条）</summary><div class="scroll"><table><tr><th>名称</th><th>表达式</th><th>设立</th><th>首次触发</th></tr>${s.rules.map(x=>`<tr><td>${esc(x.name)}</td><td><code>${esc(x.expr)}</code></td><td class="num">第 ${x.created} 天</td><td class="num">${x.first==null?'未触发':'第 '+x.first+' 天'}</td></tr>`).join('')}</table></div></details>`;
+ if(r&&r.sources.length)h+=`<details><summary>来源（${r.sources.length}）</summary><ul>${r.sources.map(x=>`<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a></li>`).join('')}</ul></details>`;
+ h+=`</section>`;
+}
+document.getElementById('app').innerHTML=h;
+const css=getComputedStyle(document.documentElement),V=n=>css.getPropertyValue(n).trim();
+function draw(el){
+ const s=S.find(x=>x.id===el.dataset.id),c=s.chart,up=V('--up'),dn=V('--down'),mu=V('--muted'),ln=V('--line');
+ const L=(name,data,color,extra)=>Object.assign({type:'line',name,data,symbol:'none',color,lineStyle:{width:1,color}},extra||{});
+ const ch=echarts.init(el);
+ ch.setOption({backgroundColor:'transparent',animation:false,
+  legend:{top:0,right:0,textStyle:{color:mu},data:['MA20','MA60','净值(换算)']},
+  tooltip:{trigger:'axis',axisPointer:{type:'cross'}},axisPointer:{link:[{xAxisIndex:'all'}]},
+  grid:[{left:56,right:16,top:28,height:'62%'},{left:56,right:16,top:'78%',height:'14%'}],
+  xAxis:[0,1].map(i=>({type:'category',data:c.labels,gridIndex:i,axisLabel:{show:i===1,color:mu},axisLine:{lineStyle:{color:ln}}})),
+  yAxis:[0,1].map(i=>({scale:true,gridIndex:i,splitLine:{lineStyle:{color:ln}},axisLabel:{color:mu}})),
+  dataZoom:[{type:'inside',xAxisIndex:[0,1],startValue:Math.max(0,c.start-60),endValue:c.labels.length-1}],
+  series:[{type:'candlestick',name:'K',data:c.k,itemStyle:{color:up,color0:dn,borderColor:up,borderColor0:dn},
+   markPoint:{symbol:'pin',symbolSize:30,label:{fontSize:10},data:c.marks.map(m=>Object.assign({},m,{itemStyle:{color:m.value==='B'?up:dn}}))},
+   markArea:{silent:true,itemStyle:{color:'rgba(120,120,200,0.08)'},data:[[{xAxis:c.labels[c.start]},{xAxis:c.labels[c.labels.length-1]}]]}},
+   L('MA20',c.ma20,'#3b7dd8'),L('MA60',c.ma60,'#b04fc4'),
+   L('净值(换算)',c.nav,'#8a6bd1',{lineStyle:{width:1.5,color:'#8a6bd1',type:'dotted'}}),
+   {type:'bar',name:'量',xAxisIndex:1,yAxisIndex:1,data:c.vol.map((v,i)=>({value:v,itemStyle:{color:c.up[i]?up:dn}}))}]});
+ addEventListener('resize',()=>ch.resize());
+}
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){io.unobserve(e.target);draw(e.target);}}),{rootMargin:'200px'});
+document.querySelectorAll('.chart').forEach(el=>io.observe(el));
+</script></body></html>"""
+
 
 # ---------------------------------------------------------------- CLI
 def build_parser() -> argparse.ArgumentParser:
@@ -1308,6 +1875,10 @@ def build_parser() -> argparse.ArgumentParser:
     x = sp.add_parser("show", help="最近 N 根 K 线与状态")
     x.add_argument("--n", type=int, default=10)
     sp.add_parser("ind", help="当前技术指标")
+    x = sp.add_parser("levels", help="支撑/阻力合成区间与止损候选（只用已放出的 K 线）")
+    x.add_argument("--entry", type=float, help="计划入场价，额外给出按它计算的 ATR 止损")
+    x.add_argument("--lookback", type=int, default=60, help="回看 K 线数（找波段与回调）")
+    x.add_argument("--zones", type=int, default=4, help="上下各列出的区间数")
     sp.add_parser("list", help="可用指数")
     sp.add_parser("exprvars", help="条件表达式可用变量")
     x = sp.add_parser("peer", help="同期其他指数（同时加入每日关注）")
@@ -1336,6 +1907,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("end", help="以当前收盘价平仓结束")
     sp.add_parser("report", help="结束后的完整报告")
     sp.add_parser("stats", help="跨局统计")
+    sp.add_parser("journal", help="汇总全部已结束练习：journal.md（助手读）与 journal.html（用户看）")
     return ap
 
 
