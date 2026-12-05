@@ -369,7 +369,7 @@ class DailyReportService:
             "title": "待填写标题",
             "subtitle": "待填写副标题",
             "generated_at": utcnow_aware().isoformat(),
-            "executive_summary": "根据事实快照与可核验新闻填写当日结论。",
+            "executive_summary": "填写当日结论：状态、驱动、边界三句，不超过 180 字。",
             "market_regime": state_label,
             "news_items": [],
             "claim_checks": [],
