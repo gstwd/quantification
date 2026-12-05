@@ -19,6 +19,7 @@ from quant_etf_api.domain.technical.levels import LevelZone
 from quant_etf_api.domain.technical.overlay import OverlayParams, TechnicalOverlay, build_overlay
 from quant_etf_api.domain.technical.patterns import PATTERN_OUTPUTS, PatternEvent
 from quant_etf_api.domain.technical.series import PriceSeries, window_start
+from quant_etf_api.domain.technical.td_sequential import td_required_bars, td_sequential
 from quant_etf_api.domain.technical.trendlines import TrendlineState
 from quant_etf_api.factors.base import period_lookback_days
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
@@ -167,6 +168,39 @@ class TechnicalOverlayService:
             min_gap_pct=min_gap_pct,
             gaps=gaps,
         )
+
+    def td_status(self, index_code: str, end_date: date, window: int = 120) -> dict[str, Any]:
+        """计算截至 end_date 收盘的 DeMark TD 序列状态，与因子模板 td_sequential 同一口径。
+
+        Args:
+            index_code: 指数代码。
+            end_date: 截止日（含）。
+            window: 状态回放窗口（交易日），缺省与因子模板默认参数一致。
+
+        Returns:
+            ``{"as_of", "window", ...TD 各分量}``；回放数据不足时只含 ``as_of`` 与 ``window``。
+
+        Raises:
+            TechnicalOverlayError: 窗口过短。
+            TechnicalOverlayNotFound: 截止日之前没有可用日线。
+        """
+        required = td_required_bars(window)
+        start = end_date - timedelta(days=period_lookback_days(required) + 30)
+        rows = self._bar_repo.find_by_code_date_range(index_code, start, end_date)
+        dates, series = _clean(rows)
+        if series is None:
+            raise TechnicalOverlayNotFound(
+                f"指数 {index_code} 在 {end_date} 之前没有完整高低收日线"
+            )
+        try:
+            values = td_sequential(series, len(dates) - 1, window)
+        except ValueError as exc:
+            raise TechnicalOverlayError(str(exc)) from exc
+        outputs = {
+            key: (round(value, 4) if value is not None else None)
+            for key, value in (values or {}).items()
+        }
+        return {"as_of": dates[-1].isoformat(), "window": window, **outputs}
 
 
 def _clean(rows: list[Any]) -> tuple[list[date], PriceSeries | None]:

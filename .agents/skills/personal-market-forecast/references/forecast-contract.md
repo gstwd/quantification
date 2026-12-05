@@ -22,7 +22,8 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `primary_index_code` | 等于 context `primary_index_code`（000001） |
 | `last_close` | 等于 context `recent_bars` 最后一根的 `close` |
 | `path_dates` | 原样照抄 context `path_dates`（20 个交易日） |
-| `pattern_state` | `{name, status: forming/confirmed/failed/none, structure, description}` |
+| `pattern_state` | `{name, status: forming/confirmed/failed/none, structure, description, primary_pattern_key}`；识别到形态时 `primary_pattern_key` 必填并指向 `patterns` 中的主导形态 |
+| `patterns` | 按级别识别的形态，最多 6 个，见下；`pattern_state.status` 不是 none 时至少一个 |
 | `key_levels` | `[{price, label, kind: resistance/support/neckline/target}]`，至少一项 |
 | `scenarios` | 3–5 个情景，见下 |
 | `base_scenario_key` | 基准情景的键 |
@@ -39,6 +40,39 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `revision_action / revision_title / revision_reason / chain_id / previous_horizon_id` | 判断链，见下 |
 | `warnings` | 原样来自 context |
 
+## 形态 `patterns[]`
+
+分类、级别与写法见[形态分类与级别手册](pattern-playbook.md)。
+
+```json
+{
+  "key": "hs_bottom",
+  "name": "头肩底",
+  "category": "reversal",
+  "timeframe": "intermediate",
+  "prior_trend": "down",
+  "bias": "bullish",
+  "status": "forming",
+  "start_date": "2026-10-09",
+  "structure": "左肩 3575 / 头 3455 / 右肩待形成 / 颈线 3700",
+  "trigger_level": 3700,
+  "target_price": 3945,
+  "volume_check": "头部缩量、反包放量；突破颈线需放量",
+  "failure_implication": "跌破 3455 视为下降趋势延续"
+}
+```
+
+- `key` 用小写字母、数字和下划线，跨日跟踪同一形态时保持不变，不能重复。
+- `category`：`reversal` 反转 / `continuation` 持续 / `bilateral` 方向待突破。
+- `timeframe` 由 `start_date` 到基准日的 K 线根数决定（含两端）：≤20 根 `short`，21–120 根
+  `intermediate`，>120 根 `major`。起点在 `recent_bars` 窗口（120 根）内时必须与实际根数一致；
+  起点早于窗口时只能写 `major`。`start_date` 不能晚于基准日。
+- `prior_trend`：`up / down / sideways`。反转与持续形态不能是 `sideways`；反转形态的 `bias` 与前置
+  趋势相反且不能为 `neutral`，持续形态的 `bias` 与前置趋势一致（up→bullish，down→bearish）。
+- `bilateral` 确认前 `bias` 可为 `neutral`，确认后必须写突破方向。
+- `status`：`forming / confirmed / failed`。
+- `target_price` 可空；`bias=neutral` 时必须为空，看涨时高于 `trigger_level`，看跌时低于它。
+
 ## 情景 `scenarios[]`
 
 ```json
@@ -51,13 +85,15 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
   "expected_path": "12/10≈3570 → 12/22 破 3700 → 1/4≈3800",
   "path_points": [{"trade_date": "2026-12-07", "close": 3605}, "... 共 20 个"],
   "confirmation": "回踩缩量守住 3530，突破日成交 ≥1 万亿元",
-  "invalidation": "收盘跌破 3530"
+  "invalidation": "收盘跌破 3530",
+  "pattern_keys": ["hs_bottom"]
 }
 ```
 
 - `key` 用小写字母、数字和下划线，跨日保持稳定。
 - `path_points` 的日期必须与 `path_dates` 逐一相同；首日点位相对 `last_close` 偏离不超过 6%。
 - 概率合计 100%；方向只能是 `bullish / neutral / bearish`。
+- `pattern_keys` 可空，引用的形态必须存在于 `patterns`。
 
 ## 概率调整 `probability_changes[]`
 

@@ -105,6 +105,32 @@ class TestTechnicalOverlayService:
         with pytest.raises(TechnicalOverlayNotFound):
             TechnicalOverlayService(MagicMock()).overlay("000300", None, OverlayParams())
 
+    def test_td_status_matches_domain(self, fake_bars: list[Any]) -> None:
+        """TD 状态与领域函数在同一清洗序列上的结果一致。"""
+        from quant_etf_api.domain.technical.series import PriceSeries
+        from quant_etf_api.domain.technical.td_sequential import td_sequential
+
+        end = fake_bars[350].trade_date
+        status = TechnicalOverlayService(MagicMock()).td_status("000300", end)
+        assert status["as_of"] == end.isoformat()
+        assert status["window"] == 120
+        rows = [r for r in fake_bars if r.trade_date <= end]
+        series = PriceSeries(
+            [r.high_price for r in rows], [r.low_price for r in rows], [r.close_price for r in rows]
+        )
+        expected = td_sequential(series, len(rows) - 1, 120)
+        assert expected is not None
+        assert status["setup_count"] == pytest.approx(expected["setup_count"])
+        assert status["countdown"] == pytest.approx(expected["countdown"])
+
+    def test_td_status_short_history_has_no_components(self, fake_bars: list[Any]) -> None:
+        """回放数据不足时只返回截止日与窗口。"""
+        status = TechnicalOverlayService(MagicMock()).td_status("000300", fake_bars[50].trade_date)
+        assert set(status) == {"as_of", "window"}
+        fake_bars.clear()
+        with pytest.raises(TechnicalOverlayNotFound):
+            TechnicalOverlayService(MagicMock()).td_status("000300", date(2023, 6, 1))
+
     def test_invalid_params_raise(self, fake_bars: list[Any]) -> None:
         """窗口容纳不下摆动点时报 422 语义异常。"""
         with pytest.raises(TechnicalOverlayError):

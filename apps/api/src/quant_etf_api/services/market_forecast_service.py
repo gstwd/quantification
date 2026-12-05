@@ -40,6 +40,8 @@ from quant_etf_api.domain.research.market_forecast import (
     summarize_scorecard,
     validate_experience_adjustments,
 )
+from quant_etf_api.domain.technical.overlay import OverlayParams
+from quant_etf_api.domain.technical.weekly import DailyBarInput, aggregate_weekly
 from quant_etf_api.infra.db.models.market_research import (
     MarketExperienceCaseModel,
     MarketForecastHorizonModel,
@@ -76,16 +78,28 @@ from quant_etf_api.schemas.market_research import (
     MarketForecastHistoryResponse,
     MarketForecastListResponse,
     MarketForecastSummary,
+    PatternTimeframe,
     ScenarioPathForecastContent,
     StructuredRule,
+    pattern_timeframe_for_bars,
 )
 from quant_etf_api.services.market_experience_service import MarketExperienceService
 from quant_etf_api.services.market_feature_service import MarketFeatureService
+from quant_etf_api.services.technical_overlay_service import (
+    TechnicalOverlayError,
+    TechnicalOverlayNotFound,
+    TechnicalOverlayService,
+)
 
 _PATH_PRIMARY_INDEX = "000001"
 _FORECAST_INDEX_CODES = (_PATH_PRIMARY_INDEX, "000300", "000905", "000852", "000688")
 """特征快照与历史基率覆盖的指数：情景路径主指数上证综指加四个核心宽基。"""
-_RECENT_BAR_COUNT = 60
+_RECENT_BAR_COUNT = 120
+"""日线根数：覆盖中期形态上限（120 根），使窗口内形态的级别可以按实际根数校验。"""
+_RECENT_WEEK_COUNT = 60
+"""周线根数（约 14 个月）：用于判断形态前置趋势与大级别背景。"""
+_BAR_LOOKBACK_DAYS = 760
+"""主指数日线回看自然日：覆盖 60 根周线加最长周均线（40 周）预热，也覆盖日线 MA60 预热。"""
 _CONTENT_ADAPTER: TypeAdapter[MarketForecastContent | ScenarioPathForecastContent] = (
     TypeAdapter(ForecastContent)
 )
@@ -182,6 +196,7 @@ class MarketForecastService:
         self._bars = IndexDailyBarRepository(db)
         self._features = MarketFeatureService(db)
         self._experience = MarketExperienceService(db)
+        self._overlay = TechnicalOverlayService(db)
 
     def context(self, as_of_trade_date: date) -> MarketForecastContext:
         """构建生成预测所需的只读上下文。"""
@@ -251,15 +266,22 @@ class MarketForecastService:
         path_dates = self._daily_repo.future_trading_dates(as_of_trade_date, PATH_FORECAST_DAYS)
         if len(path_dates) < PATH_FORECAST_DAYS:
             raise MarketForecastError("交易日历不足以生成未来 20 个交易日的情景路径")
-        recent_bars = self._recent_bars(_PATH_PRIMARY_INDEX, as_of_trade_date)
+        primary_bars = self._primary_bars(_PATH_PRIMARY_INDEX, as_of_trade_date)
+        recent_bars = self._recent_bars(primary_bars)
         if not recent_bars or recent_bars[-1]["trade_date"] != as_of_trade_date.isoformat():
             raise MarketForecastError(f"{_PATH_PRIMARY_INDEX} 缺少 {as_of_trade_date} 的日线")
+        recent_weekly_bars = aggregate_weekly(primary_bars, _RECENT_WEEK_COUNT)
+        technical_structure = self._technical_structure(
+            _PATH_PRIMARY_INDEX, as_of_trade_date, date.fromisoformat(recent_bars[0]["trade_date"])
+        )
         feature_payload = {
             "features": features,
             "target_end_dates": {key: value.isoformat() for key, value in future_dates.items()},
             "base_rates": [item.model_dump(mode="json") for item in base_rates],
             "path_dates": [item.isoformat() for item in path_dates],
             "recent_bars": recent_bars,
+            "recent_weekly_bars": recent_weekly_bars,
+            "technical_structure": technical_structure,
         }
         return MarketForecastContext(
             as_of_trade_date=report.report_date,
@@ -284,16 +306,71 @@ class MarketForecastService:
             primary_index_code=_PATH_PRIMARY_INDEX,
             path_dates=path_dates,
             recent_bars=recent_bars,
+            recent_weekly_bars=recent_weekly_bars,
+            technical_structure=technical_structure,
             prior_path_forecast=self._prior_path_forecast(as_of_trade_date),
         )
 
-    def _recent_bars(self, index_code: str, as_of_trade_date: date) -> list[dict[str, Any]]:
-        """读取主指数最近 60 根日线，附 MA5/10/20/60，供形态识别。"""
+    def _technical_structure(
+        self, index_code: str, as_of_trade_date: date, gap_start: date
+    ) -> dict[str, Any]:
+        """主指数截至基准日的确定性技术结构，与 K 线叠加和正式因子模板同一判定口径。
+
+        包含趋势线、水平支撑阻力区、摆动高低点、形态事件（叠加缺省参数），``gap_start`` 起
+        形成的严格跳空缺口及回补状态，以及 TD 序列状态。某一部分计算失败时在 ``errors``
+        中记录原因、该部分为空，不中断 context 生成。
+
+        Args:
+            index_code: 主指数代码。
+            as_of_trade_date: 基准日。
+            gap_start: 缺口列表起始日（通常为日线窗口首日）。
+
+        Returns:
+            ``{"overlay", "gaps", "td_sequential", "errors"}``。
+        """
+        result: dict[str, Any] = {
+            "overlay": None,
+            "gaps": [],
+            "td_sequential": None,
+            "errors": [],
+        }
+        try:
+            overlay = self._overlay.overlay(index_code, as_of_trade_date, OverlayParams())
+            result["overlay"] = overlay.model_dump(mode="json", exclude={"notes"})
+        except (TechnicalOverlayError, TechnicalOverlayNotFound) as exc:
+            result["errors"].append(f"技术结构叠加：{exc}")
+        try:
+            gaps = self._overlay.gaps(index_code, gap_start, as_of_trade_date, 0.0)
+            result["gaps"] = [item.model_dump(mode="json") for item in gaps.gaps]
+        except (TechnicalOverlayError, TechnicalOverlayNotFound) as exc:
+            result["errors"].append(f"跳空缺口：{exc}")
+        try:
+            result["td_sequential"] = self._overlay.td_status(index_code, as_of_trade_date)
+        except (TechnicalOverlayError, TechnicalOverlayNotFound) as exc:
+            result["errors"].append(f"TD 序列：{exc}")
+        return result
+
+    def _primary_bars(self, index_code: str, as_of_trade_date: date) -> list[DailyBarInput]:
+        """读取主指数截至基准日的日线（升序），覆盖日线均线与周线均线的预热。"""
         rows = self._bars.find_by_code_date_range(
-            index_code, as_of_trade_date - timedelta(days=200), as_of_trade_date
+            index_code, as_of_trade_date - timedelta(days=_BAR_LOOKBACK_DAYS), as_of_trade_date
         )
-        bars = [item for item in rows if item.close_price is not None]
-        closes = [float(item.close_price) for item in bars]
+        return [
+            DailyBarInput(
+                trade_date=item.trade_date,
+                open=None if item.open_price is None else float(item.open_price),
+                high=None if item.high_price is None else float(item.high_price),
+                low=None if item.low_price is None else float(item.low_price),
+                close=float(item.close_price),
+                turnover=None if item.turnover is None else float(item.turnover),
+            )
+            for item in rows
+            if item.close_price is not None
+        ]
+
+    def _recent_bars(self, bars: list[DailyBarInput]) -> list[dict[str, Any]]:
+        """取最近 120 根日线，附 MA5/10/20/60，供形态识别。"""
+        closes = [item.close for item in bars]
         result: list[dict[str, Any]] = []
         start = max(0, len(bars) - _RECENT_BAR_COUNT)
         for index in range(start, len(bars)):
@@ -309,12 +386,12 @@ class MarketForecastService:
             result.append(
                 {
                     "trade_date": item.trade_date.isoformat(),
-                    "open": self._round_price(item.open_price),
-                    "high": self._round_price(item.high_price),
-                    "low": self._round_price(item.low_price),
+                    "open": self._round_price(item.open),
+                    "high": self._round_price(item.high),
+                    "low": self._round_price(item.low),
                     "close": round(closes[index], 2),
                     "turnover_billion": (
-                        None if item.turnover is None else round(float(item.turnover) / 1e8, 1)
+                        None if item.turnover is None else round(item.turnover / 1e8, 1)
                     ),
                     **moving,
                 }
@@ -341,6 +418,7 @@ class MarketForecastService:
             "status": row.status,
             "base_scenario_key": content.get("base_scenario_key"),
             "pattern_state": content.get("pattern_state"),
+            "patterns": content.get("patterns") or [],
             "key_levels": content.get("key_levels") or [],
             "scenarios": [
                 {
@@ -350,6 +428,7 @@ class MarketForecastService:
                     "direction": item.get("direction"),
                     "expected_path": item.get("expected_path"),
                     "path_points": item.get("path_points") or [],
+                    "pattern_keys": item.get("pattern_keys") or [],
                 }
                 for item in content.get("scenarios") or []
             ],
@@ -375,7 +454,7 @@ class MarketForecastService:
             raise MarketForecastError("经验库在预测生成后发生变化，请重新生成 context")
 
     def validate_path_content(self, content: ScenarioPathForecastContent) -> MarketForecastContext:
-        """校验情景路径预测：绑定、路径日期、经验快照、基率、推翻条件、判断链与概率调整。"""
+        """校验情景路径预测：绑定、路径日期、经验快照、基率、推翻条件、判断链、概率调整与形态。"""
         context = self.context(content.as_of_trade_date)
         self._check_bindings(content, context)
         if content.primary_index_code != context.primary_index_code:
@@ -433,7 +512,49 @@ class MarketForecastService:
         elif content.chain_id == prior["chain_id"]:
             raise MarketForecastError("开启新判断链时必须使用新的 chain_id")
         self._check_probability_changes(content, prior)
+        self._check_patterns(content, context.recent_bars)
         return context
+
+    @staticmethod
+    def _check_patterns(
+        content: ScenarioPathForecastContent, recent_bars: list[dict[str, Any]]
+    ) -> None:
+        """新发布的预测必须结构化写出形态，且形态级别与形成期 K 线根数一致。
+
+        识别到形态（``pattern_state.status`` 不是 none）时，``patterns`` 不能为空并须指定主导形态。
+        形成期起点落在 ``recent_bars`` 窗口内时按实际根数判定级别；起点早于窗口时只知道根数
+        超过窗口长度，级别不得低于该下限对应的级别。
+        """
+        if content.pattern_state.status != "none":
+            if not content.patterns:
+                raise MarketForecastError("识别到形态时必须在 patterns 中结构化写出形态")
+            if content.pattern_state.primary_pattern_key is None:
+                raise MarketForecastError("识别到形态时必须用 primary_pattern_key 指定主导形态")
+        if not content.patterns or not recent_bars:
+            return
+        order: dict[PatternTimeframe, int] = {"short": 0, "intermediate": 1, "major": 2}
+        labels: dict[PatternTimeframe, str] = {
+            "short": "短期",
+            "intermediate": "中期",
+            "major": "大级别",
+        }
+        bar_dates = [str(item["trade_date"]) for item in recent_bars]
+        for pattern in content.patterns:
+            start = pattern.start_date.isoformat()
+            if start >= bar_dates[0]:
+                bars = sum(1 for item in bar_dates if item >= start)
+                expected = pattern_timeframe_for_bars(bars)
+                if pattern.timeframe != expected:
+                    raise MarketForecastError(
+                        f"形态 {pattern.key} 形成期 {bars} 根 K 线，级别应为{labels[expected]}"
+                    )
+                continue
+            floor = pattern_timeframe_for_bars(len(bar_dates) + 1)
+            if order[pattern.timeframe] < order[floor]:
+                raise MarketForecastError(
+                    f"形态 {pattern.key} 起点早于近 {len(bar_dates)} 根 K 线，"
+                    f"级别不能低于{labels[floor]}"
+                )
 
     @staticmethod
     def _check_probability_changes(

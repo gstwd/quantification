@@ -930,6 +930,39 @@ def _path(start: float, end: float) -> list[dict]:
     ]
 
 
+def _pattern_payload(**updates: object) -> dict:
+    payload: dict = {
+        "key": "hs_bottom",
+        "name": "头肩底",
+        "category": "reversal",
+        "timeframe": "intermediate",
+        "prior_trend": "down",
+        "bias": "bullish",
+        "status": "forming",
+        "start_date": "2026-10-09",
+        "structure": "左肩 3575 / 头 3455 / 颈线 3700",
+        "trigger_level": 3700,
+        "target_price": 3945,
+        "volume_check": "右肩缩量，突破需放量",
+        "failure_implication": "跌破头部低点转为下降中继",
+    }
+    payload.update(updates)
+    return payload
+
+
+def _bars(count: int) -> list[dict]:
+    """以 2026-12-04 结尾的 count 根工作日 K 线（测试不依赖交易日历）。"""
+    from datetime import timedelta
+
+    days: list[date] = []
+    current = date(2026, 12, 4)
+    while len(days) < count:
+        if current.weekday() < 5:
+            days.append(current)
+        current -= timedelta(days=1)
+    return [{"trade_date": day.isoformat(), "close": 3618.69} for day in reversed(days)]
+
+
 def _path_content_payload(**updates: object) -> dict:
     payload: dict = {
         "schema_version": "market_forecast_v2",
@@ -952,7 +985,9 @@ def _path_content_payload(**updates: object) -> dict:
             "status": "forming",
             "structure": "左肩 3575 / 头 3455 / 颈线 3700",
             "description": "测试",
+            "primary_pattern_key": "hs_bottom",
         },
+        "patterns": [_pattern_payload()],
         "key_levels": [{"price": 3700, "label": "颈线", "kind": "neckline"}],
         "scenarios": [
             {
@@ -1109,6 +1144,69 @@ class TestScenarioPathSchema:
                 _path_content_payload(experience_snapshots=[snapshot])
             )
 
+    def test_legacy_v2_without_patterns_still_parses(self) -> None:
+        payload = _path_content_payload()
+        payload.pop("patterns")
+        payload["pattern_state"].pop("primary_pattern_key")
+        content = ScenarioPathForecastContent.model_validate(payload)
+        assert content.patterns == []
+        assert content.scenarios[0].pattern_keys == []
+
+    @pytest.mark.parametrize(
+        ("updates", "message"),
+        [
+            ({"prior_trend": "sideways"}, "前置趋势"),
+            ({"prior_trend": "up", "target_price": None}, "相反"),
+            ({"category": "continuation"}, "一致"),
+            ({"target_price": 3600}, "高于确认价位"),
+            (
+                {
+                    "category": "bilateral",
+                    "status": "confirmed",
+                    "bias": "neutral",
+                    "target_price": None,
+                },
+                "突破方向",
+            ),
+            ({"category": "bilateral", "bias": "neutral"}, "不能给测算目标"),
+        ],
+    )
+    def test_pattern_logic_rules(self, updates: dict, message: str) -> None:
+        with pytest.raises(ValidationError, match=message):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(patterns=[_pattern_payload(**updates)])
+            )
+
+    def test_continuation_pattern_follows_prior_trend(self) -> None:
+        flag = _pattern_payload(
+            key="bull_flag",
+            name="上升旗形",
+            category="continuation",
+            timeframe="short",
+            prior_trend="up",
+            start_date="2026-11-24",
+            trigger_level=3650,
+            target_price=3780,
+        )
+        payload = _path_content_payload(patterns=[_pattern_payload(), flag])
+        payload["scenarios"][0]["pattern_keys"] = ["hs_bottom", "bull_flag"]
+        content = ScenarioPathForecastContent.model_validate(payload)
+        assert [item.key for item in content.patterns] == ["hs_bottom", "bull_flag"]
+
+    def test_pattern_references_must_exist(self) -> None:
+        payload = _path_content_payload()
+        payload["pattern_state"]["primary_pattern_key"] = "missing"
+        with pytest.raises(ValidationError, match="主导形态"):
+            ScenarioPathForecastContent.model_validate(payload)
+        payload = _path_content_payload()
+        payload["scenarios"][0]["pattern_keys"] = ["missing"]
+        with pytest.raises(ValidationError, match="不存在的形态"):
+            ScenarioPathForecastContent.model_validate(payload)
+        with pytest.raises(ValidationError, match="晚于基准日"):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(patterns=[_pattern_payload(start_date="2026-12-07")])
+            )
+
     def test_detail_union_reads_both_versions(self) -> None:
         from pydantic import TypeAdapter
 
@@ -1154,6 +1252,127 @@ class TestScenarioPathService:
     def test_first_forecast_initiates_chain(self) -> None:
         content = ScenarioPathForecastContent.model_validate(_path_content_payload())
         self._service(_path_context()).validate_content(content)
+
+    def test_recognized_pattern_must_be_structured(self) -> None:
+        payload = _path_content_payload(patterns=[])
+        payload["pattern_state"]["primary_pattern_key"] = None
+        with pytest.raises(ValueError, match="结构化写出形态"):
+            self._service(_path_context()).validate_content(
+                ScenarioPathForecastContent.model_validate(payload)
+            )
+        payload = _path_content_payload()
+        payload["pattern_state"]["primary_pattern_key"] = None
+        with pytest.raises(ValueError, match="primary_pattern_key"):
+            self._service(_path_context()).validate_content(
+                ScenarioPathForecastContent.model_validate(payload)
+            )
+        payload = _path_content_payload(patterns=[])
+        payload["pattern_state"].update(status="none", primary_pattern_key=None)
+        self._service(_path_context()).validate_content(
+            ScenarioPathForecastContent.model_validate(payload)
+        )
+
+    def test_pattern_timeframe_must_match_bar_count(self) -> None:
+        context = _path_context(recent_bars=_bars(60))
+        # 2026-11-24 至 2026-12-04 共 9 根：短期
+        short = _path_content_payload(patterns=[_pattern_payload(start_date="2026-11-24")])
+        with pytest.raises(ValueError, match="级别应为短期"):
+            self._service(context).validate_content(
+                ScenarioPathForecastContent.model_validate(short)
+            )
+        ok = _path_content_payload(
+            patterns=[_pattern_payload(start_date="2026-11-24", timeframe="short")]
+        )
+        self._service(context).validate_content(ScenarioPathForecastContent.model_validate(ok))
+        # 起点早于 60 根窗口：至少 61 根，不能标为短期
+        early = _path_content_payload(
+            patterns=[_pattern_payload(start_date="2026-06-01", timeframe="short")]
+        )
+        with pytest.raises(ValueError, match="不能低于中期"):
+            self._service(context).validate_content(
+                ScenarioPathForecastContent.model_validate(early)
+            )
+        major = _path_content_payload(
+            patterns=[_pattern_payload(start_date="2026-06-01", timeframe="major")]
+        )
+        self._service(context).validate_content(ScenarioPathForecastContent.model_validate(major))
+
+    def test_full_window_pushes_early_patterns_to_major(self) -> None:
+        context = _path_context(recent_bars=_bars(120))
+        early = _path_content_payload(
+            patterns=[_pattern_payload(start_date="2026-01-05", timeframe="intermediate")]
+        )
+        with pytest.raises(ValueError, match="不能低于大级别"):
+            self._service(context).validate_content(
+                ScenarioPathForecastContent.model_validate(early)
+            )
+        # 2026-06-22 至 2026-12-04 共 120 根：仍是中期
+        edge = _path_content_payload(
+            patterns=[_pattern_payload(start_date="2026-06-22", timeframe="intermediate")]
+        )
+        self._service(context).validate_content(ScenarioPathForecastContent.model_validate(edge))
+
+    def test_primary_bars_feed_daily_and_weekly_windows(self) -> None:
+        rows = []
+        for item in _bars(520):
+            row = MagicMock()
+            row.trade_date = date.fromisoformat(item["trade_date"])
+            row.open_price = row.high_price = row.low_price = row.close_price = 3600.0
+            row.turnover = 8e11
+            rows.append(row)
+        service = MarketForecastService(MagicMock())
+        service._bars = MagicMock()
+        service._bars.find_by_code_date_range.return_value = rows
+        bars = service._primary_bars("000001", date(2026, 12, 4))
+        daily = service._recent_bars(bars)
+        assert len(daily) == 120
+        assert daily[0]["ma60"] == 3600.0
+        assert daily[-1]["trade_date"] == "2026-12-04"
+        assert daily[-1]["turnover_billion"] == 8000.0
+
+        from quant_etf_api.domain.technical.weekly import aggregate_weekly
+
+        weekly = aggregate_weekly(bars, 60)
+        assert len(weekly) == 60
+        assert weekly[0]["ma40"] == 3600.0
+        assert weekly[-1]["week_end"] == "2026-12-04"
+
+    def test_technical_structure_collects_parts_and_errors(self) -> None:
+        from quant_etf_api.schemas.market_data import IndexGapOverlay, OverlayGap
+        from quant_etf_api.services.technical_overlay_service import TechnicalOverlayNotFound
+
+        service = MarketForecastService(MagicMock())
+        service._overlay = MagicMock()
+        overlay = MagicMock()
+        overlay.model_dump.return_value = {"events": [{"kind": "double_bottom_confirmed"}]}
+        service._overlay.overlay.return_value = overlay
+        service._overlay.gaps.return_value = IndexGapOverlay(
+            index_code="000001",
+            start_date=date(2026, 6, 11),
+            end_date=date(2026, 12, 4),
+            min_gap_pct=0.0,
+            gaps=[
+                OverlayGap(
+                    trade_date=date(2026, 11, 27),
+                    direction=1,
+                    lower=3560.0,
+                    upper=3572.0,
+                    size_pct=0.34,
+                    fill_date=None,
+                )
+            ],
+        )
+        service._overlay.td_status.side_effect = TechnicalOverlayNotFound("没有日线")
+        result = service._technical_structure("000001", date(2026, 12, 4), date(2026, 6, 11))
+        assert result["overlay"] == {"events": [{"kind": "double_bottom_confirmed"}]}
+        overlay.model_dump.assert_called_once_with(mode="json", exclude={"notes"})
+        assert result["gaps"][0]["trade_date"] == "2026-11-27"
+        assert result["gaps"][0]["fill_date"] is None
+        service._overlay.gaps.assert_called_once_with(
+            "000001", date(2026, 6, 11), date(2026, 12, 4), 0.0
+        )
+        assert result["td_sequential"] is None
+        assert result["errors"] == ["TD 序列：没有日线"]
 
     def test_last_close_must_match_context(self) -> None:
         content = ScenarioPathForecastContent.model_validate(

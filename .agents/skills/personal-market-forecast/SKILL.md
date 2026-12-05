@@ -13,8 +13,8 @@ description: >
 生成由用户每日明确发起（通常说“更新情景”）。所有数值只能来自项目 CLI 输出的 context、
 日报和历史预测。
 
-先读仓库根目录 `AGENTS.md`、本文件和
-[预测内容契约](references/forecast-contract.md)。
+先读仓库根目录 `AGENTS.md`、本文件、[预测内容契约](references/forecast-contract.md)和
+[形态分类与级别手册](references/pattern-playbook.md)。
 
 ## 硬约束
 
@@ -55,11 +55,17 @@ description: >
    python -m quant_etf_api.cli personal-forecast context --date <L> --output <临时目录>/forecast-context.json
    ```
 
-5. 阅读 context：`recent_bars`（60 根日线与 MA5/10/20/60）、`features["000001"]`（RSI、MACD、KDJ、
+5. 阅读 context：`recent_bars`（120 根日线与 MA5/10/20/60）、`recent_weekly_bars`（60 根周线与
+   周 MA10/20/40，最后一根的 `trading_days` 可能不足一周）、`technical_structure`（算法给出的
+   趋势线、支撑阻力区、摆动高低点、形态事件、跳空缺口与 TD 序列，`errors` 非空时说明哪部分缺失）、
+   `features["000001"]`（RSI、MACD、KDJ、
    量比、波动率等）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
    经验评估与 warnings。
 6. 技术分析，顺序固定：
-   - 识别形态与结构点（头肩、双底/顶、三角、箱体、旗形等），给出 `pattern_state`；
+   - 按[形态手册](references/pattern-playbook.md)的顺序识别形态：先定前置趋势，再定中期结构，
+     再定短期结构，最后写清两级关系。每个形态标明反转 / 持续 / 待突破、短期 / 中期 / 大级别、
+     确认价位、测算目标、量能是否配合和失败含义，写入 `patterns`；`pattern_state` 写主导形态摘要
+     并用 `primary_pattern_key` 指向它；
    - 量价：放量/缩量与涨跌是否配合；
    - 均线与指标：排列、乖离、背离、超买超卖；
    - 对照 `prior_path_forecast`：当日 K 线落在哪条路径附近、哪些确认或失效条件已经出现。
@@ -88,5 +94,9 @@ description: >
 
 - 先写形态与当前位置，再写基准情景、替代情景和推翻条件。
 - 路径要符合形态逻辑：回踩、突破、反抽、加速都要体现在点位节奏上，不要画直线。
+  短期形态决定前几个拐点，中期形态决定颈线附近的分叉与终点区域；情景用 `pattern_keys`
+  标明依据的形态。
+- 反转形态没有前置趋势不成立，持续形态逆向突破往往变成反转；形态失败本身就是替代情景。
 - 历史基率只作锚：方向概率偏离 `reference_base_rate_pct` 超过 15pp 时写 `base_rate_deviation_note`。
-- 复盘时区分方向错误、关键价位错误、时点错误和路径形态错误。
+- 复盘时区分方向错误、关键价位错误、时点错误和路径形态错误；形态错误再区分类别判断错误
+  （把中继当反转）和级别判断错误（把短期波动当中期结构）。

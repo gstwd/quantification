@@ -456,13 +456,84 @@ class ScenarioKeyLevel(_StrictModel):
 
 
 class PatternState(_StrictModel):
-    """当前 K 线形态的识别状态。"""
+    """当前 K 线形态的识别状态（主导形态的摘要）。"""
 
     name: str
     status: Literal["forming", "confirmed", "failed", "none"]
     structure: str
     """结构点描述，例如“左肩 3575 / 头 3455 / 颈线 3700”。"""
     description: str
+    primary_pattern_key: str | None = None
+    """主导形态在 ``patterns`` 中的键；存量预测没有结构化形态时为空。"""
+
+
+# 形态级别按形成期 K 线根数划分：短期 ≤20 根（约一个月内），中期 21–120 根，大级别 >120 根
+PATTERN_SHORT_MAX_BARS = 20
+PATTERN_INTERMEDIATE_MAX_BARS = 120
+
+PatternCategory = Literal["reversal", "continuation", "bilateral"]
+PatternTimeframe = Literal["short", "intermediate", "major"]
+PatternTrend = Literal["up", "down", "sideways"]
+
+
+def pattern_timeframe_for_bars(bars: int) -> PatternTimeframe:
+    """按形成期 K 线根数返回形态级别。"""
+    if bars <= PATTERN_SHORT_MAX_BARS:
+        return "short"
+    if bars <= PATTERN_INTERMEDIATE_MAX_BARS:
+        return "intermediate"
+    return "major"
+
+
+class ChartPattern(_StrictModel):
+    """一个结构化识别的价格形态：类别、级别、前置趋势、触发价与测算目标。"""
+
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    name: str
+    """形态名称，例如“头肩底”“上升旗形”“对称三角形”。"""
+    category: PatternCategory
+    """reversal 反转 / continuation 持续 / bilateral 方向待突破（如对称三角形、矩形）。"""
+    timeframe: PatternTimeframe
+    """形态级别，必须与 ``start_date`` 至基准日的 K 线根数一致。"""
+    prior_trend: PatternTrend
+    """形态之前的趋势；反转与持续形态都必须有明确的前置趋势。"""
+    bias: ForecastDirection
+    """形态完成后指向的方向；方向待突破的形态在确认前写 neutral。"""
+    status: Literal["forming", "confirmed", "failed"]
+    start_date: date
+    """形态形成期的起点（第一个结构点所在交易日）。"""
+    structure: str
+    """结构点，例如“左肩 3575 / 头 3455 / 右肩 3560 / 颈线 3700”。"""
+    trigger_level: float = Field(gt=0)
+    """确认价位：颈线、箱体边界或旗形上/下沿。"""
+    target_price: float | None = Field(default=None, gt=0)
+    """等幅测算目标；方向未定时为空。"""
+    volume_check: str
+    """量能是否符合该形态的要求，例如“右肩缩量、突破需放量”。"""
+    failure_implication: str
+    """形态失败后的技术含义，例如“旗形下破转为顶部反转”。"""
+
+    @model_validator(mode="after")
+    def _validate_logic(self) -> "ChartPattern":
+        if self.category in {"reversal", "continuation"} and self.prior_trend == "sideways":
+            raise ValueError(f"形态 {self.key}：反转与持续形态必须有明确的前置趋势")
+        trend_direction = {"up": "bullish", "down": "bearish"}.get(self.prior_trend)
+        if self.category == "reversal" and self.bias == trend_direction:
+            raise ValueError(f"形态 {self.key}：反转形态的方向必须与前置趋势相反")
+        if self.category == "reversal" and self.bias == "neutral":
+            raise ValueError(f"形态 {self.key}：反转形态必须写明反转后的方向")
+        if self.category == "continuation" and self.bias != trend_direction:
+            raise ValueError(f"形态 {self.key}：持续形态的方向必须与前置趋势一致")
+        if self.category == "bilateral" and self.status == "confirmed" and self.bias == "neutral":
+            raise ValueError(f"形态 {self.key}：方向待突破形态确认后必须写明突破方向")
+        if self.target_price is not None:
+            if self.bias == "neutral":
+                raise ValueError(f"形态 {self.key}：方向未定时不能给测算目标")
+            if self.bias == "bullish" and self.target_price <= self.trigger_level:
+                raise ValueError(f"形态 {self.key}：看涨形态的测算目标必须高于确认价位")
+            if self.bias == "bearish" and self.target_price >= self.trigger_level:
+                raise ValueError(f"形态 {self.key}：看跌形态的测算目标必须低于确认价位")
+        return self
 
 
 class PathScenario(_StrictModel):
@@ -479,6 +550,8 @@ class PathScenario(_StrictModel):
     path_points: list[ScenarioPathPoint]
     confirmation: str
     invalidation: str
+    pattern_keys: list[str] = Field(default_factory=list)
+    """驱动该情景的形态键（引用 ``patterns``），供按形态复盘。"""
 
 
 class ProbabilityChange(_StrictModel):
@@ -523,6 +596,8 @@ class ScenarioPathForecastContent(_StrictModel):
     last_close: float = Field(gt=0)
     path_dates: list[date]
     pattern_state: PatternState
+    patterns: list[ChartPattern] = Field(default_factory=list, max_length=6)
+    """按级别识别的形态（可同时含中期与短期结构）；存量预测为空列表。"""
     key_levels: list[ScenarioKeyLevel] = Field(min_length=1)
     scenarios: list[PathScenario] = Field(min_length=3, max_length=5)
     base_scenario_key: str
@@ -588,6 +663,19 @@ class ScenarioPathForecastContent(_StrictModel):
             raise ValueError("预测方向必须是情景概率汇总最高的方向")
         if abs(self.direction_probability_pct - top) > 0.01:
             raise ValueError("方向概率必须等于该方向情景概率之和")
+        pattern_keys = [item.key for item in self.patterns]
+        if len(pattern_keys) != len(set(pattern_keys)):
+            raise ValueError("形态键不能重复")
+        for pattern in self.patterns:
+            if pattern.start_date > self.as_of_trade_date:
+                raise ValueError(f"形态 {pattern.key} 的起点不能晚于基准日")
+        primary = self.pattern_state.primary_pattern_key
+        if primary is not None and primary not in pattern_keys:
+            raise ValueError(f"主导形态 {primary} 不在 patterns 中")
+        for scenario in self.scenarios:
+            unknown = [key for key in scenario.pattern_keys if key not in pattern_keys]
+            if unknown:
+                raise ValueError(f"情景 {scenario.key} 引用了不存在的形态 {', '.join(unknown)}")
         change_keys = [item.scenario_key for item in self.probability_changes]
         if len(change_keys) != len(set(change_keys)):
             raise ValueError("同一情景的概率调整只能记录一次")
@@ -850,6 +938,10 @@ class MarketForecastContext(_StrictModel):
     path_dates: list[date] = Field(default_factory=list)
     """未来 20 个交易日，情景路径点位必须与之一一对应。"""
     recent_bars: list[dict[str, Any]] = Field(default_factory=list)
-    """主指数最近 60 根日线（含均线），供形态识别。"""
+    """主指数最近 120 根日线（含 MA5/10/20/60），供形态识别与级别校验。"""
+    recent_weekly_bars: list[dict[str, Any]] = Field(default_factory=list)
+    """主指数最近 60 根周线（含周 MA10/20/40），供判断形态前置趋势与大级别背景。"""
+    technical_structure: dict[str, Any] | None = None
+    """主指数确定性技术结构：趋势线、支撑阻力区、摆动点、形态事件、跳空缺口与 TD 序列。"""
     prior_path_forecast: dict[str, Any] | None = None
     """上一版情景路径预测（周期 ID、判断链、情景概率与路径）；没有时为空。"""

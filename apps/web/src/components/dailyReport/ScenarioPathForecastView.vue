@@ -53,6 +53,33 @@
           <h3>A. 形态与技术面</h3>
           <p class="structure">{{ forecast.pattern_state.structure }}</p>
           <p class="body-text">{{ forecast.pattern_state.description }}</p>
+          <div v-if="sortedPatterns.length" class="pattern-list">
+            <article
+              v-for="pattern in sortedPatterns"
+              :key="pattern.key"
+              class="pattern-card"
+              :class="{ primary: pattern.key === forecast.pattern_state.primary_pattern_key }"
+            >
+              <header>
+                <strong>{{ pattern.name }}</strong>
+                <span class="pattern-chip">{{ timeframeLabel(pattern.timeframe) }}</span>
+                <span class="pattern-chip">{{ categoryLabel(pattern.category) }}</span>
+                <em :class="`direction-${pattern.bias}`">{{ directionLabel(pattern.bias) }}</em>
+                <span class="pattern-tag" :class="`pattern-${pattern.status}`">{{ patternStatusLabel(pattern.status) }}</span>
+              </header>
+              <p class="structure">{{ pattern.structure }}</p>
+              <dl>
+                <dt>前置趋势</dt><dd>{{ trendLabel(pattern.prior_trend) }}（{{ monthDay(pattern.start_date) }} 起）</dd>
+                <dt>确认价位</dt>
+                <dd>
+                  {{ pattern.trigger_level }}
+                  <template v-if="pattern.target_price != null">· 测算目标 {{ pattern.target_price }}</template>
+                </dd>
+                <dt>量能</dt><dd>{{ pattern.volume_check }}</dd>
+                <dt>失败含义</dt><dd>{{ pattern.failure_implication }}</dd>
+              </dl>
+            </article>
+          </div>
           <p class="body-text analysis">{{ forecast.technical_analysis }}</p>
         </section>
 
@@ -72,6 +99,9 @@
             <div class="prob-bar"><i :style="{ width: `${scenario.probability_pct}%` }" :class="`bar-${scenario.direction}`"></i></div>
             <p class="body-text">{{ scenario.summary }}</p>
             <p class="anchors">{{ scenario.expected_path }}</p>
+            <p v-if="scenario.pattern_keys.length" class="muted-line">
+              依据形态：{{ scenario.pattern_keys.map(patternLabel).join('、') }}
+            </p>
             <dl>
               <dt>确认</dt><dd>{{ scenario.confirmation }}</dd>
               <dt>失效</dt><dd>{{ scenario.invalidation }}</dd>
@@ -183,7 +213,8 @@
 <script setup lang="ts">
 /**
  * 情景路径预测视图（market_forecast_v2）：围绕未来 20 个交易日的模拟路径图，
- * 展示形态、情景锚点、技术指标、概率调整、关键价位与结算；经验卡只作数据快照。
+ * 展示形态（按级别列出反转 / 持续 / 待突破结构）、情景锚点、技术指标、概率调整、关键价位与结算；
+ * 经验卡只作数据快照。
  */
 import { computed, ref, watch } from 'vue'
 
@@ -195,6 +226,9 @@ import { fetchIndexDailyBars } from '../../api/market_data'
 import { fetchForecastPathHistory } from '../../api/marketForecasts'
 import { demoPathBars, demoPathHistory } from '../../demo/personalResearchDemo'
 import type {
+  ChartPattern,
+  ChartPatternCategory,
+  ChartPatternTimeframe,
   DailyBar,
   ExperienceMaturity,
   ForecastInvalidation,
@@ -238,6 +272,11 @@ const baseScenario = computed(() =>
 const sortedLevels = computed<ScenarioKeyLevel[]>(() =>
   [...props.forecast.key_levels].sort((a, b) => b.price - a.price),
 )
+/** 形态按级别从大到小排列：先看中期结构，再看其中的短期结构 */
+const sortedPatterns = computed<ChartPattern[]>(() => {
+  const order: Record<ChartPatternTimeframe, number> = { major: 0, intermediate: 1, short: 2 }
+  return [...props.forecast.patterns].sort((a, b) => order[a.timeframe] - order[b.timeframe])
+})
 const outcome = computed(() => props.outcomes[0] ?? null)
 const invalidation = computed(() => props.invalidations[0] ?? null)
 const triggeredCount = computed(() => props.forecast.experience_snapshots.filter(item => item.triggered).length)
@@ -307,6 +346,26 @@ function actionLabel(action: ForecastRevisionAction): string {
 /** 形态状态中文 */
 function patternStatusLabel(status: ScenarioPathForecast['pattern_state']['status']): string {
   return { forming: '形成中', confirmed: '已确认', failed: '已失败', none: '无明确形态' }[status]
+}
+
+/** 形态级别中文 */
+function timeframeLabel(timeframe: ChartPatternTimeframe): string {
+  return { short: '短期', intermediate: '中期', major: '大级别' }[timeframe]
+}
+
+/** 形态类别中文 */
+function categoryLabel(category: ChartPatternCategory): string {
+  return { reversal: '反转', continuation: '持续', bilateral: '待突破' }[category]
+}
+
+/** 前置趋势中文 */
+function trendLabel(trend: ChartPattern['prior_trend']): string {
+  return { up: '上升', down: '下降', sideways: '横盘' }[trend]
+}
+
+/** 形态键转名称 */
+function patternLabel(key: string): string {
+  return props.forecast.patterns.find(item => item.key === key)?.name ?? key
 }
 
 /** 关键价位类型中文 */
@@ -534,6 +593,58 @@ function endPoint(points: ScenarioPathPoint[]): string {
 .pattern-confirmed { color: #22c55e; border-color: rgba(34, 197, 94, 0.5); }
 .pattern-failed { color: #ef4444; border-color: rgba(239, 68, 68, 0.5); }
 .pattern-none { color: var(--report-muted); }
+
+.pattern-list {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.pattern-card {
+  padding: 10px 12px;
+  border: 1px solid var(--report-line);
+  border-left-width: 3px;
+}
+
+.pattern-card.primary {
+  border-left-color: var(--report-gold);
+}
+
+.pattern-card header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.pattern-card em {
+  font-style: normal;
+  font-size: 11px;
+}
+
+.pattern-chip {
+  padding: 1px 6px;
+  border: 1px solid rgba(126, 181, 255, 0.4);
+  color: var(--path-ice);
+  font-size: 11px;
+}
+
+.pattern-card dl {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.pattern-card dt {
+  color: var(--report-muted);
+}
+
+.pattern-card dd {
+  margin: 0;
+}
 
 .panel-state {
   display: flex;

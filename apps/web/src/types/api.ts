@@ -2659,12 +2659,40 @@ export interface ScenarioKeyLevel {
   kind: 'resistance' | 'support' | 'neckline' | 'target'
 }
 
-/** 当前 K 线形态识别状态。 */
+/** 当前 K 线形态识别状态（主导形态摘要）。 */
 export interface PatternState {
   name: string
   status: 'forming' | 'confirmed' | 'failed' | 'none'
   structure: string
   description: string
+  /** 主导形态在 patterns 中的键；存量预测为空 */
+  primary_pattern_key?: string | null
+}
+
+/** 形态类别：反转 / 持续 / 方向待突破。 */
+export type ChartPatternCategory = 'reversal' | 'continuation' | 'bilateral'
+
+/** 形态级别：短期 ≤20 根 K 线，中期 21–120 根，大级别 >120 根。 */
+export type ChartPatternTimeframe = 'short' | 'intermediate' | 'major'
+
+/** 结构化识别的价格形态。 */
+export interface ChartPattern {
+  key: string
+  name: string
+  category: ChartPatternCategory
+  timeframe: ChartPatternTimeframe
+  prior_trend: 'up' | 'down' | 'sideways'
+  /** 形态完成后指向的方向 */
+  bias: PersonalForecastDirection
+  status: 'forming' | 'confirmed' | 'failed'
+  start_date: string
+  structure: string
+  /** 确认价位：颈线、箱体边界或旗形上/下沿 */
+  trigger_level: number
+  /** 等幅测算目标 */
+  target_price: number | null
+  volume_check: string
+  failure_implication: string
 }
 
 /** 带逐日模拟路径的互斥情景。 */
@@ -2679,6 +2707,8 @@ export interface PathScenario {
   path_points: ScenarioPathPoint[]
   confirmation: string
   invalidation: string
+  /** 驱动该情景的形态键 */
+  pattern_keys: string[]
 }
 
 /** 相对上一版的概率调整。 */
@@ -2719,6 +2749,8 @@ export interface ScenarioPathForecast {
   last_close: number
   path_dates: string[]
   pattern_state: PatternState
+  /** 按级别识别的形态；存量预测为空列表 */
+  patterns: ChartPattern[]
   key_levels: ScenarioKeyLevel[]
   scenarios: PathScenario[]
   base_scenario_key: string
