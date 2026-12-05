@@ -232,6 +232,29 @@ class MarketForecastRepository:
             .first()
         )
 
+    def list_recent_published_horizons(
+        self,
+        horizon_key: str,
+        as_of_trade_date: date,
+        limit: int,
+    ) -> list[tuple[MarketForecastRunModel, MarketForecastHorizonModel]]:
+        """按基准日倒序读取截至某日的已发布预测周期（每个基准日只取当前发布版本）。"""
+        return (
+            self._db.query(MarketForecastRunModel, MarketForecastHorizonModel)
+            .join(
+                MarketForecastHorizonModel,
+                MarketForecastRunModel.forecast_id == MarketForecastHorizonModel.forecast_id,
+            )
+            .filter(
+                MarketForecastHorizonModel.horizon_key == horizon_key,
+                MarketForecastRunModel.as_of_trade_date <= as_of_trade_date,
+                MarketForecastRunModel.status == "published",
+            )
+            .order_by(MarketForecastRunModel.as_of_trade_date.desc())
+            .limit(limit)
+            .all()
+        )
+
     def list_due_horizons(self, as_of_trade_date: date) -> list[MarketForecastHorizonModel]:
         """读取已发布预测中已到期但尚未结算的周期（含到期前已被推翻的周期）。
 

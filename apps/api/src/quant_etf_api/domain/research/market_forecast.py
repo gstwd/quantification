@@ -51,6 +51,18 @@ RESOLUTION_CALIBER = "forecast_resolution_v2"
 
 LEGACY_RESOLUTION_CALIBER = "forecast_resolution_v1"
 
+PATH_RESOLUTION_CALIBER = "scenario_path_v1"
+"""情景路径预测（``market_forecast_v2``）的结算口径：方向与规则沿用 v2 判定，另记路径误差。"""
+
+PATH_FORECAST_HORIZON = "next_month"
+"""情景路径预测在周期表中使用的周期键，经验卡按该周期的结果定义结算。"""
+
+PATH_FORECAST_DAYS = 20
+"""情景路径预测覆盖的未来交易日数。"""
+
+PATH_FIRST_POINT_MAX_GAP_PCT = 6.0
+"""情景路径首日点位相对基准日收盘的最大偏离（%），防止路径与当前价格脱节。"""
+
 NEUTRAL_BAND_PCT: dict[str, float] = {
     "next_day": 0.4,
     "next_week": 1.0,
@@ -472,6 +484,53 @@ def resolve_forecast_outcome(
         climatology_brier_score=_binary_brier(reference_probability_pct, direction_hit),
         **common,
     )
+
+
+def score_scenario_paths(
+    actual_closes: Sequence[float],
+    scenarios: Iterable[tuple[str, float, Sequence[float]]],
+) -> dict[str, object] | None:
+    """计算各情景模拟路径与实际收盘的平均绝对百分比误差（MAPE）。
+
+    Args:
+        actual_closes: 周期内逐日实际收盘（不含基准日），与路径点位一一对应。
+        scenarios: (情景键, 概率百分比, 逐日路径收盘) 序列。
+
+    Returns:
+        ``scenario_mape``（情景键 → MAPE%）、``closest_scenario``、
+        ``closest_probability_pct`` 与 ``probability_weighted_mape``；无可比路径时返回 None。
+    """
+    if not actual_closes:
+        return None
+    mape: dict[str, float] = {}
+    probabilities: dict[str, float] = {}
+    for key, probability, path in scenarios:
+        if len(path) != len(actual_closes):
+            continue
+        errors = [
+            abs(predicted / actual - 1.0) * 100.0
+            for predicted, actual in zip(path, actual_closes)
+            if actual
+        ]
+        if not errors:
+            continue
+        mape[key] = round(sum(errors) / len(errors), 4)
+        probabilities[key] = probability
+    if not mape:
+        return None
+    closest = min(mape, key=lambda item: mape[item])
+    total_probability = sum(probabilities.values())
+    weighted = (
+        round(sum(mape[key] * probabilities[key] for key in mape) / total_probability, 4)
+        if total_probability > 0
+        else None
+    )
+    return {
+        "scenario_mape": mape,
+        "closest_scenario": closest,
+        "closest_probability_pct": probabilities[closest],
+        "probability_weighted_mape": weighted,
+    }
 
 
 @dataclass(frozen=True)

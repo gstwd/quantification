@@ -33,7 +33,10 @@ from quant_etf_api.infra.db.models.core import IndexValuationModel
 from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.backtest import BacktestCreateRequest
 from quant_etf_api.schemas.daily_report import DailyReportContent
-from quant_etf_api.schemas.market_research import ExperienceCardDraft, MarketForecastContent
+from quant_etf_api.schemas.market_research import (
+    ExperienceCardDraft,
+    ScenarioPathForecastContent,
+)
 from quant_etf_api.schemas.strategy import StrategyConfigCreate, StrategyConfigUpdate
 from quant_etf_api.services.backtest_reconcile_service import BacktestReconcileService
 from quant_etf_api.services.backtest_service import BacktestService, IndexDetailPrunedError
@@ -982,10 +985,10 @@ def _build_personal_forecast_group(subparsers: argparse._SubParsersAction) -> No
         "--horizon", choices=["next_day", "next_week", "next_month", "next_year"]
     )
 
-    p = sub.add_parser("validate", help="校验预测内容与当前上下文")
+    p = sub.add_parser("validate", help="校验情景路径预测（market_forecast_v2）与当前上下文")
     p.add_argument("--file", required=True)
 
-    p = sub.add_parser("publish", help="发布预测修订")
+    p = sub.add_parser("publish", help="发布情景路径预测（market_forecast_v2）修订")
     p.add_argument("--file", required=True)
 
     p = sub.add_parser("list", help="列出已发布预测")
@@ -2919,7 +2922,7 @@ def _run_personal_forecast(args: argparse.Namespace) -> None:
             _emit(service.scorecard(args.horizon).model_dump(mode="json"), True)
             return
         if args.subcommand == "validate":
-            content = MarketForecastContent.model_validate(_read_json_file(args.file))
+            content = ScenarioPathForecastContent.model_validate(_read_json_file(args.file))
             context = service.validate_content(content)
             _emit(
                 {
@@ -2933,7 +2936,7 @@ def _run_personal_forecast(args: argparse.Namespace) -> None:
             )
             return
         if args.subcommand == "publish":
-            content = MarketForecastContent.model_validate(_read_json_file(args.file))
+            content = ScenarioPathForecastContent.model_validate(_read_json_file(args.file))
             detail = service.publish(content)
             _emit(detail.model_dump(mode="json"), True)
             return

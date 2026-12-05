@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.api.deps import get_db
 from quant_etf_api.schemas.market_research import (
+    ForecastPathHistoryResponse,
     ForecastScorecardResponse,
     MarketForecastDetail,
     MarketForecastHistoryResponse,
@@ -73,3 +74,16 @@ def get_market_forecast_history(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except MarketForecastError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get(
+    "/market-forecasts/{as_of_trade_date}/path-history",
+    response_model=ForecastPathHistoryResponse,
+)
+def get_market_forecast_path_history(
+    as_of_trade_date: date,
+    limit: int = Query(default=10, ge=1, le=60),
+    db: Session = Depends(get_db),
+) -> ForecastPathHistoryResponse:
+    """返回截至指定日期最近若干版情景路径预测的路径与概率。"""
+    return MarketForecastService(db).path_history(as_of_trade_date, limit)

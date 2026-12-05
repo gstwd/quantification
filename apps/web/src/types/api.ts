@@ -2588,6 +2588,17 @@ export interface PersonalForecastOutcome {
   multiclass_brier_score: number | null
   /** 以历史基率为预测时的 Brier 分数，作对照基线。 */
   climatology_brier_score: number | null
+  /** 情景路径误差（scenario_path_v1）；四周期存量为空。 */
+  path_scores: ForecastPathScores | null
+}
+
+/** 情景路径预测到期后的路径误差。 */
+export interface ForecastPathScores {
+  /** 情景键 → 平均绝对百分比误差（%） */
+  scenario_mape: Record<string, number>
+  closest_scenario: string
+  closest_probability_pct: number
+  probability_weighted_mape: number | null
 }
 
 /** 单条结算规则的判定结果；passed 为 null 表示数据缺失。 */
@@ -2635,9 +2646,128 @@ export interface ForecastScorecardResponse {
   current_caliber: string
 }
 
-/** 个人预测详情。 */
+/** 情景路径上的一个交易日点位。 */
+export interface ScenarioPathPoint {
+  trade_date: string
+  close: number
+}
+
+/** 形态分析关键价位。 */
+export interface ScenarioKeyLevel {
+  price: number
+  label: string
+  kind: 'resistance' | 'support' | 'neckline' | 'target'
+}
+
+/** 当前 K 线形态识别状态。 */
+export interface PatternState {
+  name: string
+  status: 'forming' | 'confirmed' | 'failed' | 'none'
+  structure: string
+  description: string
+}
+
+/** 带逐日模拟路径的互斥情景。 */
+export interface PathScenario {
+  key: string
+  label: string
+  probability_pct: number
+  direction: PersonalForecastDirection
+  summary: string
+  /** 文本锚点 */
+  expected_path: string
+  path_points: ScenarioPathPoint[]
+  confirmation: string
+  invalidation: string
+}
+
+/** 相对上一版的概率调整。 */
+export interface ProbabilityChange {
+  scenario_key: string
+  from_pct: number | null
+  to_pct: number
+  reason: string
+}
+
+/** 经验卡触发快照：只积累数据，不参与概率调整。 */
+export interface PathExperienceSnapshot {
+  experience_id: string
+  title: string
+  version: number
+  maturity: ExperienceMaturity
+  applicable: boolean
+  triggered: boolean
+  trigger_values: Record<string, number | null>
+  note: string
+}
+
+/** 未来一个月情景路径预测（纯技术，market_forecast_v2）。 */
+export interface ScenarioPathForecast {
+  schema_version: 'market_forecast_v2'
+  forecast_id: string
+  as_of_trade_date: string
+  generated_at: string
+  data_cutoff: string
+  readiness_status: 'ready' | 'partial'
+  daily_report_id: string
+  fact_snapshot_hash: string
+  feature_snapshot_hash: string
+  experience_library_hash: string
+  verdict_title: string
+  verdict: string
+  primary_index_code: string
+  last_close: number
+  path_dates: string[]
+  pattern_state: PatternState
+  key_levels: ScenarioKeyLevel[]
+  scenarios: PathScenario[]
+  base_scenario_key: string
+  direction: PersonalForecastDirection
+  direction_probability_pct: number
+  reference_base_rate_pct: number | null
+  base_rate_deviation_note: string | null
+  technical_analysis: string
+  indicators: ForecastIndicator[]
+  invalidations: string[]
+  invalidation_rules: StructuredRule[]
+  resolution_rules: ForecastResolutionRule[]
+  probability_changes: ProbabilityChange[]
+  experience_snapshots: PathExperienceSnapshot[]
+  revision_action: ForecastRevisionAction
+  revision_title: string
+  revision_reason: string
+  chain_id: string
+  previous_horizon_id: string | null
+  warnings: string[]
+}
+
+/** 历史情景路径预测中的单个情景。 */
+export interface ForecastPathHistoryScenario {
+  key: string
+  label: string
+  probability_pct: number
+  direction: PersonalForecastDirection
+  path_points: ScenarioPathPoint[]
+}
+
+/** 一版情景路径预测的路径与概率。 */
+export interface ForecastPathHistoryItem {
+  forecast_id: string
+  as_of_trade_date: string
+  last_close: number
+  base_scenario_key: string
+  scenarios: ForecastPathHistoryScenario[]
+}
+
+/** 最近若干版情景路径预测（基准日升序）。 */
+export interface ForecastPathHistoryResponse {
+  primary_index_code: string | null
+  items: ForecastPathHistoryItem[]
+}
+
+/** 个人预测详情；content 按 schema_version 区分四周期存量与情景路径。 */
 export interface PersonalMarketForecastDetail extends PersonalMarketForecastSummary {
-  content: PersonalMarketForecast
+  content: PersonalMarketForecast | ScenarioPathForecast
   revisions: ForecastRevision[]
   outcomes: PersonalForecastOutcome[]
   invalidations: ForecastInvalidation[]

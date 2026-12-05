@@ -1,104 +1,93 @@
-# 预测内容契约
+# 预测内容契约（`market_forecast_v2` 情景路径）
 
-CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `MarketForecastContent`。
+CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `ScenarioPathForecastContent`
+（`apps/api/src/quant_etf_api/schemas/market_research.py`），未知字段一律拒绝。
 
 ## 日期准入与时间语义
 
-先运行不带 `--date` 的 `daily-report snapshot`，把 `facts.report_date` 记为最新已完成
-交易日 `L`。
-
-- `as_of_trade_date` 必须等于 `L`，并且该日存在已发布日报。
-- 历史日报即使已经发布，也不允许据此补生成历史预测。
-- 已有历史预测可以通过 `personal-forecast resolve` 结算、通过查询接口复盘，但不能发布
-  新的历史预测版本。
-- `generated_at` 是实际生成预测的 UTC 时间戳，不伪造为基准日或历史时间。
-- 预测内容只使用截至 `L` 收盘可见的行情、因子、经验状态和日报事实，不引用后续行情、
-  后续新闻或已经发生的结算结果。
-- `context` 必须成功返回与 `L` 一致的 `daily_report_id`、日报快照哈希和目标结束日期；
-  context 失败时停止，不自行补数。
+- `as_of_trade_date` 必须等于最新已完成交易日 `L`，且该日有已发布日报。
+- 历史日报不允许补生成历史预测；已有预测只能 `resolve/show` 复盘。
+- `generated_at` 是实际生成时刻的 UTC 时间戳。
+- 内容只使用截至 `L` 收盘的行情和指标，不引用后续行情或结算结果。
 
 ## 顶层字段
 
-- `forecast_id`：本次预测运行 ID，使用 `mf_` 前缀加十六进制。
-- `as_of_trade_date`：最新已完成交易日 `L`，必须与同日已发布日报一致。
-- `generated_at`：实际生成时刻的 UTC 时间戳。
-- `daily_report_id / fact_snapshot_hash`：原样来自 context。
-- `feature_snapshot_hash / experience_library_hash`：原样来自 context。
-- `readiness_status / data_cutoff / warnings`：原样来自日报和 context。
-- `verdict_title / verdict`：总体研究结论。
-- `horizons`：必须恰好四项。
-- `revisions`：本次新增判断链事件。
-- `allocation_view / index_assessments`：个人研究姿态和宽基排序，不是交易建议。
-- `stock_research_boundary`：说明个股不在平台研究范围。
+| 字段 | 要求 |
+| --- | --- |
+| `schema_version` | 固定 `market_forecast_v2` |
+| `forecast_id` | `mf_` 前缀加十六进制 |
+| `as_of_trade_date / generated_at / data_cutoff / readiness_status` | 如上；`data_cutoff`、`readiness_status`、`warnings` 原样来自 context |
+| `daily_report_id / fact_snapshot_hash / feature_snapshot_hash / experience_library_hash` | 原样来自 context |
+| `verdict_title / verdict` | 总体技术结论 |
+| `primary_index_code` | 等于 context `primary_index_code`（000001） |
+| `last_close` | 等于 context `recent_bars` 最后一根的 `close` |
+| `path_dates` | 原样照抄 context `path_dates`（20 个交易日） |
+| `pattern_state` | `{name, status: forming/confirmed/failed/none, structure, description}` |
+| `key_levels` | `[{price, label, kind: resistance/support/neckline/target}]`，至少一项 |
+| `scenarios` | 3–5 个情景，见下 |
+| `base_scenario_key` | 基准情景的键 |
+| `direction / direction_probability_pct` | 情景按方向汇总后概率最高的方向及其概率之和 |
+| `reference_base_rate_pct` | context `base_rates` 中 000001、`next_month`、同方向的无条件频率，原样照抄；没有时为 null |
+| `base_rate_deviation_note` | 方向概率偏离基率超过 15pp 时必填 |
+| `technical_analysis` | 纯技术分析正文（形态、量价、均线、指标） |
+| `indicators` | `[{key, label, display_value, stance: positive/negative/mixed, note, source}]`，至少一项 |
+| `invalidations` | 推翻条件文字，至少一条 |
+| `invalidation_rules` | 可选结构化推翻条件，特征必须能被解析（context `feature_catalog` 或正式因子模板）；`index_code` 写 000001 |
+| `resolution_rules` | 至少一条：`{metric, operator, threshold, benchmark_index_code}`，metric 取 `end_return_pct / max_return_pct / min_return_pct / max_drawdown_pct / relative_return_pct` |
+| `probability_changes` | 相对上一版的概率变化，见下 |
+| `experience_snapshots` | 全部未退休经验卡的数据快照，见下 |
+| `revision_action / revision_title / revision_reason / chain_id / previous_horizon_id` | 判断链，见下 |
+| `warnings` | 原样来自 context |
 
-## 周期字段
+## 情景 `scenarios[]`
 
-每个周期必须包含：
-
-- 起止日期、主指数和可选基准指数
-- 方向、技术基础概率、经验净调整、最终方向概率
-- `reference_base_rate_pct`：context `base_rates` 中主指数同周期同方向的无条件频率，原样照抄；
-  主指数没有基率时为 null
-- `base_rate_deviation_note`：技术基础概率偏离基率超过 15pp 时必填
-- 3–5 个互斥情景，概率合计100%
-- 当前技术指标及其来源
-- 全部未退休经验卡的快照
-- 至少一个推翻条件（文字），可选 `invalidation_rules`：结构化条件组
-  `{index_code, logic: all|any, conditions: [{feature: {source, key, params}, operator, threshold}]}`，
-  特征必须能被解析（`feature_catalog` 中的标准特征或正式因子模板），否则校验失败
-- 至少一个确定性结算规则
-- `revision_action / chain_id / previous_horizon_id`
-
-## 经验快照
-
-每次预测必须为每张未退休经验卡写入该周期快照：
-
-- `maturity`
-- `horizons`
-- `applicable`
-- `triggered`
-- `used_in_prediction`
-- `adjustment_pct`
-- `trigger_values`
-- `note`
-- `latest_promotion`
-- `promotion_this_run`
-
-只有同时满足以下条件才能参与调整：
-
-```text
-maturity ∈ {candidate, validated}
-applicable = true
-triggered = true
-当前周期 ∈ horizons
+```json
+{
+  "key": "breakout",
+  "label": "头肩底突破",
+  "probability_pct": 30,
+  "direction": "bullish",
+  "summary": "回踩 3560–3590 形成右肩后放量突破 3700",
+  "expected_path": "12/10≈3570 → 12/22 破 3700 → 1/4≈3800",
+  "path_points": [{"trade_date": "2026-12-07", "close": 3605}, "... 共 20 个"],
+  "confirmation": "回踩缩量守住 3530，突破日成交 ≥1 万亿元",
+  "invalidation": "收盘跌破 3530"
+}
 ```
 
-未触发、退休或观察中的经验仍写入快照，但调整必须为0。
+- `key` 用小写字母、数字和下划线，跨日保持稳定。
+- `path_points` 的日期必须与 `path_dates` 逐一相同；首日点位相对 `last_close` 偏离不超过 6%。
+- 概率合计 100%；方向只能是 `bullish / neutral / bearish`。
 
-## 周期定义
+## 概率调整 `probability_changes[]`
 
-- `next_day`：下一交易日，1个交易日
-- `next_week`：5个交易日
-- `next_month`：20个交易日
-- `next_year`：252个交易日
+`{scenario_key, from_pct, to_pct, reason}`：
 
-各周期目标结束日必须来自 context 的 `target_end_dates`，不能自行推自然日。
+- 有上一版（context `prior_path_forecast` 非空）时，每个概率有变化或新增的情景都必须有一条；
+  `from_pct` 等于上一版概率（新增情景为 null），`to_pct` 等于本版概率。
+- 被移除的情景写一条 `to_pct = 0`。
+- `reason` 只写技术事实。
 
-## 写作要求
+## 经验快照 `experience_snapshots[]`
 
-- 每个周期只有一个主结论，避免把多个互不相容的方向写在同一基准情景。
-- 方向概率不是收益承诺，不使用“必然”“确定”“稳赚”“风险很低”。
-- “长期估值不贵”只能作为长期条件，不能直接推导次日反弹。
-- 使用经验卡时说明它改变的是哪个周期、哪个情景及多少百分点。
-- 判断链的推翻节点保留原判断，不删除、不重写历史。
+`{experience_id, title, version, maturity, applicable, triggered, trigger_values, note}`：
 
-## 结算口径 `forecast_resolution_v2`
+- 覆盖 context `experience_cards` 的全部卡，不重复。
+- `triggered`、`trigger_values` 照抄 context 中该卡 `next_month` 的评估；没有该周期评估时写 `false` 与 `{}`。
+- 不得写任何调整字段：经验卡不参与预测概率，只积累数据。
 
-- 行情必须覆盖周期内每个交易日才结算；缺失时保持待结算，到期超过 10 个交易日仍缺失记 unscorable。
-- 实际方向按周期中性带判定：次日 ±0.4%、一周 ±1%、一月 ±2%、一年 ±8%（沪深300 2016 年以来约 35% / 34% / 34% / 23% 的样本落在中性带内）。
-- 方向命中且 `resolution_rules` 全部成立记 hit，只中其一记 partial，都不中记 miss。
-- `invalidation_rules` 在到期前成立的周期记 invalidated，但方向、规则与分数照常计算。
-- 分数：最终概率 Brier、基础概率 Brier（两者之差即经验增益）、情景三分类 Brier、
-  以历史基率为预测的 Brier（基线）。
-- 存量结算没有 `resolution_caliber`，按 `forecast_resolution_v1`（中性带一律 ±1%，只看方向）解释，
-  成绩单按口径分开统计。
+## 判断链
+
+- 没有上一版：`initiated`，`previous_horizon_id` 为 null。
+- 延续或调整：`continued` / `adjusted`，`previous_horizon_id` 等于 `prior_path_forecast.horizon_id`，
+  `chain_id` 等于 `prior_path_forecast.chain_id`。
+- 推翻后开新链：`initiated`，使用新的 `chain_id`（`mfc_` 前缀），`previous_horizon_id` 为 null。
+
+## 结算口径
+
+- 行情覆盖 20 个交易日才结算；缺失时等待，到期超过 10 个交易日仍缺失记 unscorable。
+- 实际方向按 ±2% 中性带判定；方向命中且 `resolution_rules` 全部成立记 hit，只中其一记 partial，都不中记 miss。
+- `invalidation_rules` 在到期前成立记 invalidated，但方向、规则与分数照常计算。
+- 分数：方向概率 Brier、情景三分类 Brier、历史基率 Brier；另记口径 `scenario_path_v1` 的路径误差：
+  各情景 MAPE、最接近情景及其概率、概率加权 MAPE。
+- 存量 `market_forecast_v1` 预测按原口径解释，成绩单按口径分开统计。

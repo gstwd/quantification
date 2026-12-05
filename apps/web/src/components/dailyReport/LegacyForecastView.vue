@@ -326,9 +326,10 @@
 
 <script setup lang="ts">
 /**
- * 个人市场预测展示页签。
+ * 四周期存量个人预测（market_forecast_v1）只读视图。
  *
- * 以日、周、月、年四个独立周期展示情景、指标、经验快照、结算与判断链。
+ * 以日、周、月、年四个独立周期展示情景、指标、经验快照、结算与判断链；
+ * 当前版本的情景路径预测由 ScenarioPathForecastView 展示。
  */
 
 import { computed, ref } from 'vue'

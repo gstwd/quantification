@@ -35,6 +35,7 @@ from quant_etf_api.domain.research.market_forecast import (
     realized_direction,
     resolve_forecast_outcome,
     return_metrics,
+    score_scenario_paths,
     summarize_scorecard,
     validate_experience_adjustments,
     validate_horizon_scenarios,
@@ -48,6 +49,7 @@ from quant_etf_api.schemas.market_research import (
     HorizonBaseRates,
     MarketForecastContext,
     MarketForecastContent,
+    ScenarioPathForecastContent,
 )
 from quant_etf_api.services.market_experience_service import MarketExperienceService
 from quant_etf_api.services.market_forecast_service import MarketForecastService
@@ -793,10 +795,23 @@ class TestBaseRateValidation:
             setattr(horizon, key, value)
         return horizon
 
+    @staticmethod
+    def _check(horizon: MagicMock, context: MarketForecastContext) -> None:
+        MarketForecastService._check_base_rate(
+            context,
+            label=horizon.label,
+            index_code=horizon.primary_index_code,
+            horizon_key=horizon.key,
+            direction=horizon.direction,
+            probability_pct=horizon.base_probability_pct,
+            reference_pct=horizon.reference_base_rate_pct,
+            deviation_note=horizon.base_rate_deviation_note,
+        )
+
     def test_reference_must_match_context(self) -> None:
         """引用的基率必须原样等于 context 中的同方向无条件频率。"""
         with pytest.raises(ValueError, match="reference_base_rate_pct"):
-            MarketForecastService._check_base_rate(
+            self._check(
                 self._horizon(reference_base_rate_pct=60.0), _base_rates_context(52.0)
             )
 
@@ -804,22 +819,22 @@ class TestBaseRateValidation:
         """偏离超过阈值必须写理由，写了即放行。"""
         context = _base_rates_context(52.0)
         with pytest.raises(ValueError, match="base_rate_deviation_note"):
-            MarketForecastService._check_base_rate(
+            self._check(
                 self._horizon(base_probability_pct=70.0), context
             )
-        MarketForecastService._check_base_rate(
+        self._check(
             self._horizon(base_probability_pct=70.0, base_rate_deviation_note="放量突破"),
             context,
         )
 
     def test_index_without_rates_must_leave_reference_empty(self) -> None:
         """主指数没有基率时不能编造引用值。"""
-        MarketForecastService._check_base_rate(
+        self._check(
             self._horizon(primary_index_code="399006", reference_base_rate_pct=None),
             _base_rates_context(52.0),
         )
         with pytest.raises(ValueError, match="应为空"):
-            MarketForecastService._check_base_rate(
+            self._check(
                 self._horizon(primary_index_code="399006"), _base_rates_context(52.0)
             )
 
@@ -891,3 +906,343 @@ class TestStructuredRules:
         service._apply_invalidations(date(2026, 11, 30))
         assert horizon.status == "pending"
         service._features.evaluate_rule_days.assert_not_called()
+
+
+def _path_dates() -> list[date]:
+    """2026-12-04 之后的 20 个工作日（测试不依赖交易日历）。"""
+    from datetime import timedelta
+
+    days: list[date] = []
+    current = date(2026, 12, 4)
+    while len(days) < 20:
+        current += timedelta(days=1)
+        if current.weekday() < 5:
+            days.append(current)
+    return days
+
+
+def _path(start: float, end: float) -> list[dict]:
+    dates = _path_dates()
+    step = (end - start) / (len(dates) - 1)
+    return [
+        {"trade_date": day.isoformat(), "close": round(start + step * index, 2)}
+        for index, day in enumerate(dates)
+    ]
+
+
+def _path_content_payload(**updates: object) -> dict:
+    payload: dict = {
+        "schema_version": "market_forecast_v2",
+        "forecast_id": "mf_path0001",
+        "as_of_trade_date": "2026-12-04",
+        "generated_at": "2026-12-05T08:00:00Z",
+        "data_cutoff": "2026-12-04 收盘",
+        "readiness_status": "ready",
+        "daily_report_id": "report-1",
+        "fact_snapshot_hash": "fact-1",
+        "feature_snapshot_hash": "feature-1",
+        "experience_library_hash": "library-1",
+        "verdict_title": "反弹试压 3700，区间震荡为基准",
+        "verdict": "测试",
+        "primary_index_code": "000001",
+        "last_close": 3618.69,
+        "path_dates": [day.isoformat() for day in _path_dates()],
+        "pattern_state": {
+            "name": "潜在头肩底",
+            "status": "forming",
+            "structure": "左肩 3575 / 头 3455 / 颈线 3700",
+            "description": "测试",
+        },
+        "key_levels": [{"price": 3700, "label": "颈线", "kind": "neckline"}],
+        "scenarios": [
+            {
+                "key": "breakout",
+                "label": "头肩底突破",
+                "probability_pct": 30,
+                "direction": "bullish",
+                "summary": "测试",
+                "expected_path": "12/10≈3570→1/5≈3800",
+                "path_points": _path(3600, 3800),
+                "confirmation": "放量站上 3700",
+                "invalidation": "跌破 3530",
+            },
+            {
+                "key": "range",
+                "label": "区间震荡",
+                "probability_pct": 40,
+                "direction": "neutral",
+                "summary": "测试",
+                "expected_path": "3580–3680 往复",
+                "path_points": _path(3610, 3640),
+                "confirmation": "缩量震荡",
+                "invalidation": "突破任一边界",
+            },
+            {
+                "key": "breakdown",
+                "label": "破位下行",
+                "probability_pct": 30,
+                "direction": "bearish",
+                "summary": "测试",
+                "expected_path": "跌破 3455→1/5≈3360",
+                "path_points": _path(3600, 3360),
+                "confirmation": "放量跌破 3530",
+                "invalidation": "收复 3700",
+            },
+        ],
+        "base_scenario_key": "range",
+        "direction": "neutral",
+        "direction_probability_pct": 40,
+        "reference_base_rate_pct": None,
+        "base_rate_deviation_note": None,
+        "technical_analysis": "测试",
+        "indicators": [
+            {
+                "key": "ma20",
+                "label": "MA20",
+                "display_value": "3605",
+                "stance": "mixed",
+                "note": "走平",
+                "source": "context.recent_bars",
+            }
+        ],
+        "invalidations": ["放量突破 3700 或跌破 3530"],
+        "invalidation_rules": [],
+        "resolution_rules": [{"metric": "end_return_pct", "operator": "gte", "threshold": -2}],
+        "probability_changes": [],
+        "experience_snapshots": [],
+        "revision_action": "initiated",
+        "revision_title": "开启情景路径判断链",
+        "revision_reason": "测试",
+        "chain_id": "mfc_path",
+        "previous_horizon_id": None,
+        "warnings": [],
+    }
+    payload.update(updates)
+    return payload
+
+
+def _path_context(**updates: object) -> MarketForecastContext:
+    fields: dict = {
+        "as_of_trade_date": date(2026, 12, 4),
+        "next_trade_date": date(2026, 12, 7),
+        "target_end_dates": {
+            "next_day": date(2026, 12, 7),
+            "next_week": date(2026, 12, 11),
+            "next_month": date(2027, 1, 1),
+            "next_year": date(2027, 12, 3),
+        },
+        "daily_report_id": "report-1",
+        "daily_report_revision_no": 1,
+        "fact_snapshot_hash": "fact-1",
+        "readiness_status": "ready",
+        "data_cutoff": "2026-12-04 收盘",
+        "feature_snapshot_hash": "feature-1",
+        "experience_library_hash": "library-1",
+        "features": {},
+        "experience_cards": [],
+        "experience_evaluations": [],
+        "prior_horizons": [],
+        "warnings": [],
+        "path_dates": _path_dates(),
+        "recent_bars": [{"trade_date": "2026-12-04", "close": 3618.69}],
+        "prior_path_forecast": None,
+    }
+    fields.update(updates)
+    return MarketForecastContext(**fields)
+
+
+def _prior(probabilities: dict[str, float]) -> dict:
+    return {
+        "horizon_id": "mfh_prior",
+        "chain_id": "mfc_path",
+        "scenarios": [
+            {"key": key, "probability_pct": value} for key, value in probabilities.items()
+        ],
+    }
+
+
+class TestScenarioPathSchema:
+    """情景路径预测（market_forecast_v2）的内容契约。"""
+
+    def test_valid_payload(self) -> None:
+        content = ScenarioPathForecastContent.model_validate(_path_content_payload())
+        assert content.target_end_date == _path_dates()[-1]
+
+    def test_probabilities_must_sum_to_100(self) -> None:
+        payload = _path_content_payload()
+        payload["scenarios"][0]["probability_pct"] = 35
+        with pytest.raises(ValidationError, match="合计100%"):
+            ScenarioPathForecastContent.model_validate(payload)
+
+    def test_path_points_must_align_with_dates(self) -> None:
+        payload = _path_content_payload()
+        payload["scenarios"][1]["path_points"] = payload["scenarios"][1]["path_points"][:-1]
+        with pytest.raises(ValidationError, match="一一对应"):
+            ScenarioPathForecastContent.model_validate(payload)
+
+    def test_direction_must_be_top_aggregate(self) -> None:
+        with pytest.raises(ValidationError, match="汇总最高"):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(direction="bullish", direction_probability_pct=30)
+            )
+
+    def test_first_point_must_stay_near_last_close(self) -> None:
+        payload = _path_content_payload()
+        payload["scenarios"][2]["path_points"][0]["close"] = 3300
+        with pytest.raises(ValidationError, match="首日点位"):
+            ScenarioPathForecastContent.model_validate(payload)
+
+    def test_experience_snapshot_cannot_carry_adjustment(self) -> None:
+        snapshot = {
+            "experience_id": "exp_1",
+            "title": "测试",
+            "version": 1,
+            "maturity": "validated",
+            "applicable": True,
+            "triggered": True,
+            "trigger_values": {},
+            "note": "测试",
+            "adjustment_pct": 5,
+        }
+        with pytest.raises(ValidationError):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(experience_snapshots=[snapshot])
+            )
+
+    def test_detail_union_reads_both_versions(self) -> None:
+        from pydantic import TypeAdapter
+
+        from quant_etf_api.schemas.market_research import ForecastContent
+
+        adapter: TypeAdapter = TypeAdapter(ForecastContent)
+        assert isinstance(adapter.validate_python(_path_content_payload()), ScenarioPathForecastContent)
+        assert isinstance(adapter.validate_python(_forecast_content_payload()), MarketForecastContent)
+
+
+class TestScenarioPathScoring:
+    """情景路径误差。"""
+
+    def test_closest_scenario_and_weighted_mape(self) -> None:
+        result = score_scenario_paths(
+            [100.0, 102.0],
+            [("up", 40.0, [100.0, 102.0]), ("down", 60.0, [99.0, 97.0])],
+        )
+        assert result is not None
+        assert result["closest_scenario"] == "up"
+        assert result["closest_probability_pct"] == 40.0
+        mape = result["scenario_mape"]
+        assert mape["up"] == 0.0
+        assert result["probability_weighted_mape"] == pytest.approx(mape["down"] * 0.6, abs=1e-3)
+
+    def test_service_scores_only_v2_content(self) -> None:
+        payload = _path_content_payload()
+        closes: list[float | None] = [3618.69] + [3620.0] * 20
+        scores = MarketForecastService._path_scores(payload, closes, [])
+        assert scores is not None and scores["closest_scenario"] == "range"
+        assert MarketForecastService._path_scores(_forecast_content_payload(), closes, []) is None
+        assert MarketForecastService._path_scores(payload, closes, [date(2026, 12, 7)]) is None
+
+
+class TestScenarioPathService:
+    """情景路径预测的上下文校验与发布。"""
+
+    def _service(self, context: MarketForecastContext) -> MarketForecastService:
+        service = MarketForecastService(MagicMock())
+        service.context = MagicMock(return_value=context)  # type: ignore[method-assign]
+        return service
+
+    def test_first_forecast_initiates_chain(self) -> None:
+        content = ScenarioPathForecastContent.model_validate(_path_content_payload())
+        self._service(_path_context()).validate_content(content)
+
+    def test_last_close_must_match_context(self) -> None:
+        content = ScenarioPathForecastContent.model_validate(
+            _path_content_payload(last_close=3600.0)
+        )
+        with pytest.raises(ValueError, match="last_close"):
+            self._service(_path_context()).validate_content(content)
+
+    def test_continuation_requires_prior_binding_and_changes(self) -> None:
+        context = _path_context(
+            prior_path_forecast=_prior({"breakout": 30, "range": 40, "breakdown": 30})
+        )
+        unbound = ScenarioPathForecastContent.model_validate(
+            _path_content_payload(revision_action="continued")
+        )
+        with pytest.raises(ValueError, match="未正确绑定"):
+            self._service(context).validate_content(unbound)
+        bound = _path_content_payload(
+            revision_action="continued", previous_horizon_id="mfh_prior"
+        )
+        self._service(context).validate_content(ScenarioPathForecastContent.model_validate(bound))
+
+    def test_probability_change_must_be_recorded(self) -> None:
+        context = _path_context(
+            prior_path_forecast=_prior({"breakout": 25, "range": 45, "breakdown": 30})
+        )
+        base = {"revision_action": "adjusted", "previous_horizon_id": "mfh_prior"}
+        missing = ScenarioPathForecastContent.model_validate(_path_content_payload(**base))
+        with pytest.raises(ValueError, match="probability_changes"):
+            self._service(context).validate_content(missing)
+        wrong_from = _path_content_payload(
+            **base,
+            probability_changes=[
+                {"scenario_key": "breakout", "from_pct": 20, "to_pct": 30, "reason": "放量"},
+                {"scenario_key": "range", "from_pct": 45, "to_pct": 40, "reason": "试压"},
+            ],
+        )
+        with pytest.raises(ValueError, match="from_pct"):
+            self._service(context).validate_content(
+                ScenarioPathForecastContent.model_validate(wrong_from)
+            )
+        recorded = _path_content_payload(
+            **base,
+            probability_changes=[
+                {"scenario_key": "breakout", "from_pct": 25, "to_pct": 30, "reason": "放量"},
+                {"scenario_key": "range", "from_pct": 45, "to_pct": 40, "reason": "试压"},
+            ],
+        )
+        self._service(context).validate_content(
+            ScenarioPathForecastContent.model_validate(recorded)
+        )
+
+    def test_publish_writes_single_horizon_without_experience_weight(self) -> None:
+        snapshot = {
+            "experience_id": "exp_1",
+            "title": "测试",
+            "version": 1,
+            "maturity": "validated",
+            "applicable": True,
+            "triggered": True,
+            "trigger_values": {"x": 1.0},
+            "note": "只记录",
+        }
+        content = ScenarioPathForecastContent.model_validate(
+            _path_content_payload(experience_snapshots=[snapshot])
+        )
+        repo = MagicMock()
+        repo.latest_published.return_value = None
+        repo.next_revision.return_value = 2
+        service = MarketForecastService(MagicMock())
+        service.validate_content = MagicMock()  # type: ignore[method-assign]
+        service.get_forecast = MagicMock(return_value=object())  # type: ignore[method-assign]
+        service._repo = repo
+        service._experience_repo = MagicMock()
+        service.publish(content)
+
+        run = repo.add_run.call_args.args[0]
+        assert run.generator_version == "personal-market-forecast/v2"
+        assert run.payload_version == "market_forecast_v2"
+        assert repo.add_horizon.call_count == 1
+        horizon = repo.add_horizon.call_args.args[0]
+        assert horizon.horizon_key == "next_month"
+        assert horizon.experience_adjustment_pct == 0.0
+        assert horizon.base_probability_pct == horizon.direction_probability_pct == 40
+        case = service._experience_repo.add_case.call_args.args[0]
+        assert case.used_in_prediction is False
+        assert case.adjustment_pct == 0.0
+        assert repo.add_revision.call_args.args[0].is_branch_start is True
+
+    def test_path_history_route_registered(self) -> None:
+        paths = app.openapi()["paths"]
+        assert set(paths["/api/market-forecasts/{as_of_trade_date}/path-history"]) == {"get"}

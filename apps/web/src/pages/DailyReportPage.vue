@@ -1037,7 +1037,14 @@
       <div class="loading-spinner"></div>
       <span>加载个人预测...</span>
     </div>
-    <PersonalForecastView
+    <ScenarioPathForecastView
+      v-else-if="personalForecast?.schema_version === 'market_forecast_v2'"
+      :forecast="personalForecast"
+      :outcomes="forecastOutcomes"
+      :invalidations="forecastInvalidations"
+      :demo="isDemoMode"
+    />
+    <LegacyForecastView
       v-else-if="personalForecast"
       :forecast="personalForecast"
       :outcomes="forecastOutcomes"
@@ -1048,7 +1055,7 @@
       <strong>{{ forecastError ? '个人预测加载失败' : '尚无个人预测' }}</strong>
       <p v-if="forecastError">{{ forecastError }}</p>
       <p v-else>
-        日报发布后可运行 <code>$personal-market-forecast</code> 生成日、周、月、年判断。
+        日报发布后可运行 <code>personal-market-forecast</code> 技能，生成未来一个月的情景路径预测。
       </p>
     </div>
     </template>
@@ -1069,11 +1076,12 @@ import { fetchDailyReport, fetchDailyReports } from '../api/dailyReports'
 import { getErrorMessage } from '../api/client'
 import { fetchOptionalMarketForecast } from '../api/marketForecasts'
 import DailyReportTrendsView from '../components/dailyReport/DailyReportTrendsView.vue'
-import PersonalForecastView from '../components/dailyReport/PersonalForecastView.vue'
+import LegacyForecastView from '../components/dailyReport/LegacyForecastView.vue'
+import ScenarioPathForecastView from '../components/dailyReport/ScenarioPathForecastView.vue'
 import {
   demoDailyReport,
   demoDailyReports,
-  demoPersonalForecast,
+  demoPathForecast,
 } from '../demo/personalResearchDemo'
 import type {
   DailyReportClaimStatus,
@@ -1090,6 +1098,7 @@ import type {
   DailyReportVerificationStatus,
   PersonalForecastOutcome,
   PersonalMarketForecast,
+  ScenarioPathForecast,
 } from '../types/api'
 import { formatCnTime, parseDateCn } from '../utils/date'
 
@@ -1120,7 +1129,7 @@ const availableDates = computed(() => reports.value.map(item => item.report_date
 const selectedDate = ref('')
 const detail = ref<DailyReportDetail | null>(null)
 const report = computed(() => detail.value?.content ?? null)
-const personalForecast = ref<PersonalMarketForecast | null>(null)
+const personalForecast = ref<PersonalMarketForecast | ScenarioPathForecast | null>(null)
 const forecastOutcomes = ref<PersonalForecastOutcome[]>([])
 const forecastInvalidations = ref<ForecastInvalidation[]>([])
 const forecastLoading = ref(false)
@@ -1613,7 +1622,7 @@ async function loadPersonalForecast(date: string): Promise<void> {
   forecastError.value = null
   try {
     if (isDemoMode.value && date === demoDailyReport.report_date) {
-      personalForecast.value = demoPersonalForecast
+      personalForecast.value = demoPathForecast
       forecastOutcomes.value = []
       forecastInvalidations.value = []
       return
@@ -1643,7 +1652,7 @@ async function loadInitial(): Promise<void> {
       reports.value = demoDailyReports
       detail.value = demoDailyReport
       selectedDate.value = demoDailyReport.report_date
-      personalForecast.value = demoPersonalForecast
+      personalForecast.value = demoPathForecast
       forecastOutcomes.value = []
       forecastInvalidations.value = []
       return

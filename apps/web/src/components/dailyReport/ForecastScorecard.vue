@@ -6,7 +6,7 @@
         <h3 id="forecast-scorecard-title">预测成绩单</h3>
       </div>
       <p>
-        方向按周期中性带判定（{{ bandText }}）；Brier 越小越准，经验增益为正表示经验调整让概率更准。
+        方向按周期中性带判定（{{ bandText }}）；Brier 越小越准。经验增益只适用于四周期存量预测，情景路径预测不做经验调整。
       </p>
     </div>
 
@@ -37,7 +37,7 @@
         >
           <span role="cell">
             <strong>{{ horizonLabel(row.horizon_key) }}</strong>
-            <small v-if="row.caliber !== data.current_caliber">存量 v1 口径</small>
+            <small v-if="row.caliber !== data.current_caliber">存量口径 {{ row.caliber }}</small>
           </span>
           <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
           <span role="cell">{{ pct(row.direction_hit_rate_pct) }}</span>

@@ -1,4 +1,4 @@
 interface:
   display_name: "个人市场预测"
-  short_description: "结合日报、因子和经验卡生成日周月年预测与复盘"
-  default_prompt: "使用 $personal-market-forecast 基于最近日报生成个人市场预测并结算到期判断。"
+  short_description: "纯技术更新上证一个月情景路径与概率，并复盘到期预测"
+  default_prompt: "使用 $personal-market-forecast 结算到期预测，并按最新 K 线形态更新上证一个月情景路径与概率。"

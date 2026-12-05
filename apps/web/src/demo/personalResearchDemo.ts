@@ -1,19 +1,13 @@
 import type {
-  BroadIndexAssessment,
+  DailyBar,
   DailyReportDetail,
   DailyReportSummary,
   ExperienceMaturityEvent,
   FactorSpec,
-  ForecastExperienceSnapshot,
-  ForecastHorizonKey,
-  ForecastHorizonView,
-  ForecastIndicator,
-  ForecastIndexRange,
-  ForecastRevision,
-  ForecastScenario,
+  ForecastPathHistoryItem,
   MarketExperienceCard,
-  PersonalMarketForecast,
-  ResearchAllocationView,
+  ScenarioPathForecast,
+  ScenarioPathPoint,
 } from '../types/api'
 
 /** 每日研究 demo 的事实快照日期。 */
@@ -199,452 +193,6 @@ export const demoDailyReports: DailyReportSummary[] = [
     published_at: demoDailyReport.published_at,
   },
 ]
-
-/** 页面演示预测数据源，由文件末尾的适配器转换为正式契约。 */
-const demoLegacyPersonalForecast: Record<string, unknown> = {
-  schema_version: 'personal_market_forecast_demo_v1',
-  forecast_id: 'PMF-20261127-01',
-  as_of_trade_date: '2026-11-27',
-  target_trade_date: '2026-11-30',
-  generated_at: '2026-11-27T09:40:00+00:00',
-  direction: 'bullish',
-  verdict_title: '中证1000底部抬升，短线不追高；真正值得等的是回踩后的中期确认。',
-  verdict:
-    '短线仍强，但 11月27日的情绪和 KDJ 已经过热，11月30日追高性价比不高。更重要的中期信号是：中证1000从两年低位抬升，估值仍处于偏低区，若未来一周回踩6880附近后完成缩量止跌，底部长趋势会比单日涨幅更值得跟踪。',
-  confidence_pct: 74,
-  horizon: '短中期优先：下一交易日、未来一周和未来一个月；长期仅作估值与结构背景',
-  horizon_views: [
-    {
-      key: 'next_day',
-      label: '下一交易日',
-      window: '2026-11-30',
-      lookback_label: '回看最近5个交易日判断',
-      direction: 'bullish',
-      confidence_pct: 68,
-      headline: '偏多，但更可能冲高分化',
-      detail: '指数仍有惯性，沪深300看4000—4070，中证1000相对占优；高位追价不是优势位置。',
-      confirmation: '成交额维持1.7万亿以上，上涨广度守住55%。',
-    },
-    {
-      key: 'next_week',
-      label: '未来一周',
-      window: '1–5个交易日',
-      lookback_label: '回看最近4周判断',
-      direction: 'bullish',
-      confidence_pct: 72,
-      headline: '回踩确认比继续加速更重要',
-      detail: '若中证1000回踩6880附近缩量止跌，底部抬升结构会得到确认；若放量跌回6800下方，则中期底部假设失效。',
-      confirmation: '回踩不破6880，5日均线重新转平并伴随广度回升。',
-    },
-    {
-      key: 'next_month',
-      label: '未来一个月',
-      window: '4–20个交易日',
-      lookback_label: '回看最近6个月判断',
-      direction: 'bullish',
-      confidence_pct: 70,
-      headline: '中证1000中期占优，宽基优先',
-      detail: '小盘相对动量、低位估值和成交活跃度形成共振。沪深300更偏稳定，科创50弹性高但拥挤风险更大。',
-      confirmation: '中证1000继续跑赢沪深300，10日均线保持上行，成交不出现连续萎缩。',
-    },
-    {
-      key: 'next_year',
-      label: '未来一年',
-      window: '6–12个月',
-      lookback_label: '回看最近3年年度判断',
-      direction: 'bullish',
-      confidence_pct: 62,
-      headline: '长期估值不贵，但盈利决定空间',
-      detail: '长期底部更依赖估值与盈利修正，而不是短线技术指标。中证1000 PE 分位约26%，具备配置价值，但年度趋势仍需业绩兑现。',
-      confirmation: '盈利预期上修、成交中枢抬升，且指数不重新跌破两年低点。',
-    },
-  ],
-  revisions: [
-    {
-      revision_id: 'RV-DAY-01',
-      forecast_id: 'PMF-20261118-01',
-      horizon: 'next_day',
-      trade_date: '2026-11-18',
-      target_date: '2026-11-19',
-      action: 'invalidated',
-      title: '短线偏弱判断被广度修复推翻',
-      reason: '上涨家数占比从42%回升至58%，原“继续回落”假设失效。',
-      previous_revision_id: null,
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-DAY-02',
-      forecast_id: 'PMF-20261124-01',
-      horizon: 'next_day',
-      trade_date: '2026-11-24',
-      target_date: '2026-11-25',
-      action: 'initiated',
-      title: '重建短线偏多判断',
-      reason: '广度连续两日改善，成交开始放大。',
-      previous_revision_id: 'RV-DAY-01',
-      is_branch_start: true,
-    },
-    {
-      revision_id: 'RV-DAY-03',
-      forecast_id: 'PMF-20261126-01',
-      horizon: 'next_day',
-      trade_date: '2026-11-26',
-      target_date: '2026-11-27',
-      action: 'continued',
-      title: '放量突破后成长继续占优',
-      reason: '成交和上涨广度同步改善，延续偏多判断。',
-      previous_revision_id: 'RV-DAY-02',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-DAY-04',
-      forecast_id: 'PMF-20261127-01',
-      horizon: 'next_day',
-      trade_date: '2026-11-27',
-      target_date: '2026-11-30',
-      action: 'adjusted',
-      title: '由趋势加速调整为冲高分化',
-      reason: '情绪温度88.2、KDJ-J 101.8，短线拥挤度已进入约束区。',
-      previous_revision_id: 'RV-DAY-03',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-WEEK-01',
-      forecast_id: 'PMF-20261107-01',
-      horizon: 'next_week',
-      trade_date: '2026-11-07',
-      target_date: '2026-11-14',
-      action: 'initiated',
-      title: '周度进入探底反弹观察',
-      reason: '中证1000接近两年低位，广度出现第一次止跌。',
-      previous_revision_id: null,
-      is_branch_start: true,
-    },
-    {
-      revision_id: 'RV-WEEK-02',
-      forecast_id: 'PMF-20261118-01',
-      horizon: 'next_week',
-      trade_date: '2026-11-18',
-      target_date: '2026-11-25',
-      action: 'invalidated',
-      title: '放量跌破6800，底部反弹假设失效',
-      reason: '中证1000收盘跌破6800且成交未缩，原周度反弹窗口被推翻。',
-      previous_revision_id: 'RV-WEEK-01',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-WEEK-03',
-      forecast_id: 'PMF-20261121-01',
-      horizon: 'next_week',
-      trade_date: '2026-11-21',
-      target_date: '2026-11-28',
-      action: 'initiated',
-      title: '重新建立底部抬升判断',
-      reason: '指数收复6800并重新站上5日均线，广度扩散。',
-      previous_revision_id: 'RV-WEEK-02',
-      is_branch_start: true,
-    },
-    {
-      revision_id: 'RV-WEEK-04',
-      forecast_id: 'PMF-20261127-01',
-      horizon: 'next_week',
-      trade_date: '2026-11-27',
-      target_date: '2026-12-04',
-      action: 'continued',
-      title: '回踩6880不破是关键确认',
-      reason: '中期底部假设延续，但短线过热要求等待回踩而非追价。',
-      previous_revision_id: 'RV-WEEK-03',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-MONTH-01',
-      forecast_id: 'PMF-20261016-01',
-      horizon: 'next_month',
-      trade_date: '2026-10-16',
-      target_date: '2026-11-13',
-      action: 'initiated',
-      title: '中期维持防守观察',
-      reason: '盈利预期下修，估值低位缺乏价格确认。',
-      previous_revision_id: null,
-      is_branch_start: true,
-    },
-    {
-      revision_id: 'RV-MONTH-02',
-      forecast_id: 'PMF-20261030-01',
-      horizon: 'next_month',
-      trade_date: '2026-10-30',
-      target_date: '2026-11-27',
-      action: 'invalidated',
-      title: '中期防守判断被趋势和估值共振推翻',
-      reason: '中证1000站上10日均线，成交活跃度回升，原防守判断失效。',
-      previous_revision_id: 'RV-MONTH-01',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-MONTH-03',
-      forecast_id: 'PMF-20261031-01',
-      horizon: 'next_month',
-      trade_date: '2026-10-31',
-      target_date: '2026-11-28',
-      action: 'initiated',
-      title: '中期转为宽基优先、偏多观察',
-      reason: '低位估值、小盘相对动量和两年低点抬升形成共振。',
-      previous_revision_id: 'RV-MONTH-02',
-      is_branch_start: true,
-    },
-    {
-      revision_id: 'RV-MONTH-04',
-      forecast_id: 'PMF-20261127-01',
-      horizon: 'next_month',
-      trade_date: '2026-11-27',
-      target_date: '2026-12-25',
-      action: 'continued',
-      title: '中证1000中期占优判断延续',
-      reason: '相对沪深300的动量仍在，估值与成交未出现反向证据。',
-      previous_revision_id: 'RV-MONTH-03',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-YEAR-01',
-      forecast_id: 'PMF-20251231-01',
-      horizon: 'next_year',
-      trade_date: '2025-12-31',
-      target_date: '2026-12-31',
-      action: 'initiated',
-      title: '年度估值修复判断',
-      reason: '宽基估值处于历史低位，盈利预期尚待确认。',
-      previous_revision_id: null,
-      is_branch_start: true,
-    },
-    {
-      revision_id: 'RV-YEAR-02',
-      forecast_id: 'PMF-20260630-01',
-      horizon: 'next_year',
-      trade_date: '2026-06-30',
-      target_date: '2027-06-30',
-      action: 'continued',
-      title: '低估值与低点抬升继续支持年度偏多',
-      reason: '年度低点没有继续下移，但盈利修复仍偏慢。',
-      previous_revision_id: 'RV-YEAR-01',
-      is_branch_start: false,
-    },
-    {
-      revision_id: 'RV-YEAR-03',
-      forecast_id: 'PMF-20261127-01',
-      horizon: 'next_year',
-      trade_date: '2026-11-27',
-      target_date: '2027-11-26',
-      action: 'adjusted',
-      title: '年度逻辑由估值修复转向盈利验证',
-      reason: '估值修复已部分兑现，未来空间更依赖盈利预期上修。',
-      previous_revision_id: 'RV-YEAR-02',
-      is_branch_start: false,
-    },
-  ],
-  expected_ranges: [
-    { code: '000300', name: '沪深300', support: 3960, resistance: 4070, expectation: '4000–4070 高位震荡，收盘小涨概率更高' },
-    { code: '000852', name: '中证1000', support: 6880, resistance: 7130, expectation: '相对沪深300继续占优，但日内波动会放大' },
-  ],
-  scenarios: [
-    { key: 'differentiation', label: '高位分化，小涨收场', probability_pct: 52, direction: 'bullish', summary: '指数延续惯性，但上涨家数从极高位回落，强弱行业明显分层。', expected_path: '高开或平开后冲高，午后分化，沪深300守住4000附近，中证1000相对更强。' },
-    { key: 'breakout', label: '放量突破，趋势加速', probability_pct: 25, direction: 'bullish', summary: '成交额维持 1.8 万亿元以上，广度与权重同时扩散，指数突破上沿。', expected_path: '开盘半小时放量，午后不回落，沪深300站上4070并向4100靠拢。' },
-    { key: 'fade', label: '冲高转弱，回踩确认', probability_pct: 23, direction: 'bearish', summary: '高位兑现与超买共振，成交萎缩或广度快速掉头，指数回踩3960附近。', expected_path: '早盘冲高后量价背离，尾盘跌破3980，成长方向回吐相对收益。' },
-  ],
-  indicators: [
-    { key: 'ma', label: '均线结构', display_value: 'MA20 +4.8%', stance: 'positive', note: '收盘位于 MA20、MA60 上方，趋势方向仍向上。', source: '系统因子' },
-    { key: 'rsi', label: 'RSI14', display_value: '73.6', stance: 'mixed', note: '进入偏热区，趋势中不单独反手，但追高胜率下降。', source: '系统因子' },
-    { key: 'macd', label: 'MACD', display_value: '+7.6', stance: 'positive', note: 'DIF 与 DEA 位于零轴上方，红柱继续扩张。', source: '通用指标' },
-    { key: 'kdj', label: 'KDJ-J', display_value: '101.8', stance: 'mixed', note: 'J 值极端高位，放大了冲高回落风险。', source: '通用指标' },
-    { key: 'turnover', label: '成交额', display_value: '1.99 万亿', stance: 'positive', note: '较 20 日均值放量 22.4%，资金参与度充足。', source: '日报事实' },
-    { key: 'breadth', label: '上涨广度', display_value: '80.17%', stance: 'positive', note: '上涨覆盖全市场，而非单一权重拉动。', source: '日报事实' },
-    { key: 'sentiment', label: '情绪温度', display_value: '88.2', stance: 'mixed', note: '处于沸点区间，强势与拥挤并存。', source: '日报事实' },
-    { key: 'basis', label: 'IF 基差', display_value: '+12.4 点', stance: 'positive', note: '期货升水，短线风险偏好偏强。', source: '市场指标' },
-    { key: 'pcr', label: '300 PCR', display_value: '0.74', stance: 'positive', note: '看涨交易活跃，但尚未达到极端拥挤。', source: '市场指标' },
-    { key: 'valuation', label: '中证1000 PE分位', display_value: '26.4%', stance: 'positive', note: '处于长期偏低区，长期持有估值压力相对有限。', source: '指数估值' },
-    { key: 'long_trend', label: '两年低点', display_value: '+10.6%', stance: 'positive', note: '中证1000较两年低点抬升，长期底部结构正在形成。', source: '系统因子' },
-  ],
-  allocation_view: {
-    stance: 'light',
-    stance_label: '轻仓偏积极',
-    explanation: '个人研究姿态偏“轻仓观察”：底部结构改善，但短线过热，适合等待回踩确认后再提高参与度。该标签不表示实盘仓位指令。',
-    preferred_asset: 'broad_index',
-    asset_note: '宽基优先，尤其是中证1000；系统不输出个股名单，也不把个股筛选纳入平台结论。',
-    risk_note: '若中证1000放量跌破6800或沪深300跌破3960，轻仓偏积极姿态应降为防守观察。',
-  },
-  index_assessments: [
-    {
-      code: '000852',
-      name: '中证1000',
-      rank: 1,
-      preference: 'favored',
-      valuation_note: 'PE 分位约26%，长期估值不贵。',
-      trend_note: '两年低点抬高，短中期相对沪深300持续占优。',
-      attention_condition: '回踩6880附近缩量止跌，是比追高更清晰的观察窗口。',
-    },
-    {
-      code: '000905',
-      name: '中证500',
-      rank: 2,
-      preference: 'neutral',
-      valuation_note: '估值中性偏低，长期空间弱于中证1000。',
-      trend_note: '趋势改善但相对强度不突出。',
-      attention_condition: '需要成交与广度进一步扩散才能提升研究优先级。',
-    },
-    {
-      code: '000300',
-      name: '沪深300',
-      rank: 3,
-      preference: 'neutral',
-      valuation_note: '估值合理，长期稳定性更高。',
-      trend_note: '权重蓝筹支撑指数，但短期弹性弱于小盘。',
-      attention_condition: '站稳4000并放量突破4070后，中期稳定性才会提高。',
-    },
-    {
-      code: '000688',
-      name: '科创50',
-      rank: 4,
-      preference: 'watch',
-      valuation_note: '成长溢价仍在，估值与拥挤度更敏感。',
-      trend_note: '弹性高但波动大，适合作为高波动卫星观察。',
-      attention_condition: '仅在广度继续改善且成交不缩时保留关注。',
-    },
-  ],
-  stock_research_boundary:
-    '当前系统只研究A股指数和指数级因子，不输出个股筛选、个股名单或个股买卖判断。个股经验可以留存为外部个人笔记，但不能进入本页结论或平台策略资产。',
-  experience_snapshots: [
-    {
-      experience_id: 'EXP-0004',
-      title: '放量全面上涨后次日常见分化',
-      version: 3,
-      maturity: 'candidate',
-      horizons: ['next_day'],
-      applicable: true,
-      used_in_prediction: true,
-      weight_pct: 30,
-      note: '支持“指数偏强、行业分层”的基准情景。',
-      latest_promotion: {
-        date: '2026-11-21',
-        from: 'observing',
-        to: 'candidate',
-        reason: '独立事件达到20个且相对基准增量稳定。',
-      },
-    },
-    {
-      experience_id: 'EXP-0011',
-      title: '小盘动量胜出后的短期延续',
-      version: 2,
-      maturity: 'validated',
-      horizons: ['next_week', 'next_month'],
-      applicable: true,
-      used_in_prediction: true,
-      weight_pct: 28,
-      note: '支持中证1000继续跑赢沪深300。',
-      latest_promotion: {
-        date: '2026-10-30',
-        from: 'candidate',
-        to: 'validated',
-        reason: '完成43个独立事件及跨市场环境验证。',
-      },
-    },
-    {
-      experience_id: 'EXP-0007',
-      title: '高情绪不等于立即见顶',
-      version: 4,
-      maturity: 'candidate',
-      horizons: ['next_day', 'next_week'],
-      applicable: true,
-      used_in_prediction: true,
-      weight_pct: 22,
-      note: '约束“沸点即反手”的过度悲观判断。',
-      latest_promotion: {
-        date: '2026-11-10',
-        from: 'observing',
-        to: 'candidate',
-        reason: '独立事件达到20个，趋势分层后仍有正增量。',
-      },
-    },
-    {
-      experience_id: 'EXP-0001',
-      title: '多日情绪冰点后反弹',
-      version: 5,
-      maturity: 'validated',
-      horizons: ['next_week'],
-      applicable: false,
-      used_in_prediction: false,
-      weight_pct: 0,
-      note: '当前情绪为沸点，不触发；已记录但未参与本次判断。',
-      latest_promotion: {
-        date: '2026-09-26',
-        from: 'candidate',
-        to: 'validated',
-        reason: '完成54个独立事件并通过样本外验证。',
-      },
-    },
-    {
-      experience_id: 'EXP-0023',
-      title: '宽基长期低位后中期收益分布改善',
-      version: 2,
-      maturity: 'candidate',
-      horizons: ['next_month', 'next_year'],
-      applicable: true,
-      used_in_prediction: true,
-      weight_pct: 20,
-      note: '支撑中证1000中期优于沪深300的研究偏好。',
-      latest_promotion: {
-        date: '2026-11-27',
-        from: 'observing',
-        to: 'candidate',
-        reason: '达到候选样本门槛，等待下一阶段样本外验证。',
-      },
-    },
-    {
-      experience_id: 'EXP-0014',
-      title: 'KDJ 超买在强趋势中不应单独反手',
-      version: 1,
-      maturity: 'observing',
-      horizons: ['next_day', 'next_week'],
-      applicable: true,
-      used_in_prediction: false,
-      weight_pct: 0,
-      note: '观察中，不参与预测权重；本次仅记录触发数据。',
-      latest_promotion: null,
-    },
-    {
-      experience_id: 'EXP-0019',
-      title: '高位放量滞涨后回撤风险抬升',
-      version: 2,
-      maturity: 'candidate',
-      horizons: ['next_week'],
-      applicable: false,
-      used_in_prediction: false,
-      weight_pct: 0,
-      note: '候选规则，但本次滞涨条件尚未触发，仅积累数据。',
-      latest_promotion: {
-        date: '2026-11-25',
-        from: 'observing',
-        to: 'candidate',
-        reason: '样本接近门槛且量价条件具备独立解释力。',
-      },
-    },
-  ],
-  confirmations: [
-    '沪深300 保持在 3980 上方，且上涨家数占比不低于 55%。',
-    '中证1000 相对沪深300 的日内超额维持为正。',
-    '成交额不低于 1.7 万亿元，高位换手没有引发广度快速塌缩。',
-  ],
-  invalidations: [
-    '沪深300 收盘跌破 3960，且上涨家数占比低于 45%。',
-    '成交额萎缩至 1.5 万亿元以下，同时中证1000 相对收益转负。',
-    '高位出现连续放量滞涨，涨停扩散度明显回落。',
-  ],
-  previous_review: {
-    forecast_id: 'PMF-20261126-01',
-    as_of_trade_date: '2026-11-26',
-    target_trade_date: '2026-11-27',
-    result: 'hit',
-    summary: '前一交易日判断“放量突破后成长继续占优”得到验证：中证1000上涨2.08%，上涨广度扩张至80.17%。',
-  },
-}
 
 /** 因子中心的经验卡死数据。 */
 export const demoExperienceCards: MarketExperienceCard[] = [
@@ -928,187 +476,184 @@ export const demoFactorSpecs: FactorSpec[] = [
   },
 ]
 
-const demoForecastDirectionProbability: Record<ForecastHorizonKey, number> = {
-  next_day: 68,
-  next_week: 72,
-  next_month: 70,
-  next_year: 62,
-}
-
-const demoForecastBaseProbability: Record<ForecastHorizonKey, number> = {
-  next_day: 62,
-  next_week: 64,
-  next_month: 62,
-  next_year: 59,
-}
-
-/**
- * 为指定周期生成全部经验卡快照。
- *
- * @param horizon - 预测周期
- * @returns 包含所有经验卡的预测快照
- */
-function demoExperienceSnapshots(horizon: ForecastHorizonKey): ForecastExperienceSnapshot[] {
-  return demoExperienceCards.map(card => {
-    const applies = card.horizons.includes(horizon)
-    const triggered = applies && card.applicability === 'active'
-    const used = triggered && card.maturity !== 'observing'
-    const adjustment =
-      used && card.maturity === 'validated' ? 5 : used && card.maturity === 'candidate' ? 3 : 0
-    const maturityEvents = card.maturity_events ?? []
-    const latestEvent = maturityEvents[maturityEvents.length - 1] ?? null
-    return {
-      experience_id: card.experience_id,
-      title: card.title,
-      version: card.version,
-      maturity: card.maturity,
-      horizons: card.horizons,
-      applicable: card.applicability !== 'inactive',
-      triggered,
-      used_in_prediction: used,
-      adjustment_pct: adjustment,
-      note:
-        card.maturity === 'observing'
-          ? '观察中，不参与预测权重，仅积累数据。'
-          : triggered
-            ? '条件与当前周期匹配，计入有限经验调整。'
-            : '当前不触发或周期不匹配，仅记录快照。',
-      trigger_values: {},
-      latest_promotion: latestEvent,
-      promotion_this_run: latestEvent?.date === DEMO_REPORT_DATE,
-    }
-  })
-}
-
-/**
- * 输出正式预测契约的 11 月 27 日演示数据。
- */
-function buildDemoPersonalForecast(): PersonalMarketForecast {
-  const scenarios = demoLegacyPersonalForecast.scenarios as ForecastScenario[]
-  const indicators = demoLegacyPersonalForecast.indicators as ForecastIndicator[]
-  const revisions = demoLegacyPersonalForecast.revisions as ForecastRevision[]
-  const expectedRanges = demoLegacyPersonalForecast.expected_ranges as ForecastIndexRange[]
-  const allocation = demoLegacyPersonalForecast.allocation_view as ResearchAllocationView
-  const indexAssessments =
-    demoLegacyPersonalForecast.index_assessments as BroadIndexAssessment[]
-  const horizonSeeds: Array<{
-    key: ForecastHorizonKey
-    label: string
-    end: string
-    headline: string
-    detail: string
-    confirmation: string
-    invalidations: string[]
-    action: ForecastRevision['action']
-  }> = [
-    {
-      key: 'next_day',
-      label: '下一交易日',
-      end: '2026-11-30',
-      headline: '偏多，但更可能冲高分化',
-      detail: '指数仍有惯性，但高位追价不是优势位置，盘中分化会扩大。',
-      confirmation: '成交额维持1.7万亿元以上，上涨广度守住55%。',
-      invalidations: ['沪深300跌破3960且广度低于45%。'],
-      action: 'adjusted',
-    },
-    {
-      key: 'next_week',
-      label: '未来一周',
-      end: '2026-12-04',
-      headline: '回踩确认比继续加速更重要',
-      detail: '中证1000回踩6880附近若缩量止跌，中期底部抬升结构会更可信。',
-      confirmation: '回踩不破6880，5日均线重新转平并伴随广度回升。',
-      invalidations: ['中证1000放量跌破6800，周度底部假设失效。'],
-      action: 'continued',
-    },
-    {
-      key: 'next_month',
-      label: '未来一个月',
-      end: '2026-12-25',
-      headline: '中证1000中期占优，宽基优先',
-      detail: '小盘相对动量、低位估值和成交活跃度形成共振。',
-      confirmation: '中证1000继续跑赢沪深300，10日均线保持上行。',
-      invalidations: ['相对收益转负并跌破两年低点。'],
-      action: 'continued',
-    },
-    {
-      key: 'next_year',
-      label: '未来一年',
-      end: '2027-11-26',
-      headline: '长期估值不贵，但盈利决定空间',
-      detail: '长期底部更依赖估值与盈利修正，而不是短线技术指标。',
-      confirmation: '盈利预期上修且指数不重新跌破两年低点。',
-      invalidations: ['盈利预期持续下修并创出新低。'],
-      action: 'adjusted',
-    },
-  ]
-  const horizons: ForecastHorizonView[] = horizonSeeds.map(seed => {
-    const snapshots = demoExperienceSnapshots(seed.key)
-    const adjustment = snapshots.reduce((total, item) => total + item.adjustment_pct, 0)
-    return {
-      key: seed.key,
-      label: seed.label,
-      target_start_date: DEMO_REPORT_DATE,
-      target_end_date: seed.end,
-      primary_index_code: seed.key === 'next_day' ? '000300' : '000852',
-      benchmark_index_code: '000300',
-      expected_return_low_pct: seed.key === 'next_day' ? -0.4 : seed.key === 'next_week' ? -1.0 : -3,
-      expected_return_high_pct: seed.key === 'next_day' ? 1.2 : seed.key === 'next_week' ? 3.0 : 8,
-      lookback_label: {
-        next_day: '回看最近5个交易日判断',
-        next_week: '回看最近4周判断',
-        next_month: '回看最近6个月判断',
-        next_year: '回看最近3年年度判断',
-      }[seed.key],
-      direction: 'bullish',
-      base_probability_pct: demoForecastBaseProbability[seed.key],
-      experience_adjustment_pct: adjustment,
-      direction_probability_pct: demoForecastDirectionProbability[seed.key],
-      reference_base_rate_pct: null,
-      base_rate_deviation_note: null,
-      conflict_flag: false,
-      headline: seed.headline,
-      detail: seed.detail,
-      confirmation: seed.confirmation,
-      scenarios,
-      indicators,
-      experience_snapshots: snapshots,
-      invalidations: seed.invalidations,
-      resolution_rules: [
-        {
-          metric: 'end_return_pct',
-          operator: 'gt',
-          threshold: 0,
-          benchmark_index_code: null,
-        },
-      ],
-      revision_action: seed.action,
-      chain_id: `demo-chain-${seed.key}`,
-      previous_horizon_id: null,
-    }
-  })
-  return {
-    schema_version: 'market_forecast_v1',
-    forecast_id: String(demoLegacyPersonalForecast.forecast_id),
-    as_of_trade_date: DEMO_REPORT_DATE,
-    generated_at: String(demoLegacyPersonalForecast.generated_at),
-    data_cutoff: '2026-11-27 收盘',
-    readiness_status: 'ready',
-    daily_report_id: demoDailyReport.report_id,
-    fact_snapshot_hash: 'demo-fact-snapshot-hash',
-    feature_snapshot_hash: 'demo-feature-snapshot-hash',
-    experience_library_hash: 'demo-experience-library-hash',
-    verdict_title: String(demoLegacyPersonalForecast.verdict_title),
-    verdict: String(demoLegacyPersonalForecast.verdict),
-    horizons,
-    revisions,
-    expected_ranges: expectedRanges,
-    allocation_view: allocation,
-    index_assessments: indexAssessments,
-    stock_research_boundary: String(demoLegacyPersonalForecast.stock_research_boundary),
-    warnings: [],
+/** 演示路径的 20 个未来交易日（只跳过周末，不代表真实交易日历）。 */
+function demoPathDates(start: string, count: number): string[] {
+  const result: string[] = []
+  const cursor = new Date(`${start}T00:00:00Z`)
+  while (result.length < count) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1)
+    const weekday = cursor.getUTCDay()
+    if (weekday !== 0 && weekday !== 6) result.push(cursor.toISOString().slice(0, 10))
   }
+  return result
 }
 
-/** 面向日、周、月、年四周期的个人预测死数据。 */
-export const demoPersonalForecast = buildDemoPersonalForecast()
+/**
+ * 按锚点线性插值生成演示路径，叠加确定性的小幅摆动。
+ *
+ * @param dates - 路径日期
+ * @param anchors - 下标 → 点位（必须包含 0 与最后一个下标）
+ * @param seed - 摆动相位
+ * @returns 路径点位
+ */
+function demoPath(dates: string[], anchors: Record<number, number>, seed: number): ScenarioPathPoint[] {
+  const keys = Object.keys(anchors).map(Number).sort((a, b) => a - b)
+  return dates.map((trade_date, index) => {
+    const left = keys.filter(key => key <= index).pop() ?? 0
+    const right = keys.find(key => key >= index) ?? keys[keys.length - 1]
+    const base =
+      left === right
+        ? anchors[left]
+        : anchors[left] + ((anchors[right] - anchors[left]) * (index - left)) / (right - left)
+    const wiggle = index === dates.length - 1 ? 0 : Math.sin(index * 1.7 + seed) * 10
+    return { trade_date, close: Math.round(base + wiggle) }
+  })
+}
+
+const DEMO_PATH_PREVIOUS_DATE = '2026-11-26'
+const demoPathDatesCurrent = demoPathDates(DEMO_REPORT_DATE, 20)
+const demoPathDatesPrevious = demoPathDates(DEMO_PATH_PREVIOUS_DATE, 20)
+
+/** 演示主指数日线：合成的 60 个交易日走势，不代表真实行情。 */
+export const demoPathBars: DailyBar[] = (() => {
+  const closes = [
+    3797, 3801, 3767, 3707, 3716, 3731, 3735, 3713, 3658, 3690, 3697, 3648, 3681, 3651, 3599,
+    3638, 3608, 3686, 3690, 3649, 3661, 3664, 3681, 3656, 3634, 3603, 3585, 3588, 3578, 3534,
+    3539, 3548, 3476, 3477, 3606,
+  ]
+  const dates: string[] = []
+  const cursor = new Date(`${DEMO_REPORT_DATE}T00:00:00Z`)
+  while (dates.length < closes.length) {
+    const weekday = cursor.getUTCDay()
+    if (weekday !== 0 && weekday !== 6) dates.unshift(cursor.toISOString().slice(0, 10))
+    cursor.setUTCDate(cursor.getUTCDate() - 1)
+  }
+  return closes.map((close, index) => ({
+    trade_date: dates[index],
+    open_price: close,
+    high_price: close + 12,
+    low_price: close - 12,
+    close_price: close,
+    change_pct: index === 0 ? 0 : Number(((close / closes[index - 1] - 1) * 100).toFixed(2)),
+    volume: 0,
+  })) as DailyBar[]
+})()
+
+/** 演示的上一版情景路径（11 月 26 日），用于历史路径叠加与概率趋势。 */
+export const demoPathHistory: ForecastPathHistoryItem[] = [
+  {
+    forecast_id: 'mf_demo_path_1126',
+    as_of_trade_date: DEMO_PATH_PREVIOUS_DATE,
+    last_close: 3477,
+    base_scenario_key: 'breakdown',
+    scenarios: [
+      { key: 'breakout', label: '头肩底突破', probability_pct: 20, direction: 'bullish', path_points: demoPath(demoPathDatesPrevious, { 0: 3490, 10: 3600, 19: 3700 }, 1) },
+      { key: 'range', label: '区间震荡', probability_pct: 35, direction: 'neutral', path_points: demoPath(demoPathDatesPrevious, { 0: 3480, 10: 3560, 19: 3540 }, 2) },
+      { key: 'breakdown', label: '破位下行', probability_pct: 45, direction: 'bearish', path_points: demoPath(demoPathDatesPrevious, { 0: 3470, 10: 3400, 19: 3330 }, 3) },
+    ],
+  },
+]
+
+/** 演示的情景路径预测（11 月 27 日，纯技术）。 */
+export const demoPathForecast: ScenarioPathForecast = {
+  schema_version: 'market_forecast_v2',
+  forecast_id: 'mf_demo_path_1127',
+  as_of_trade_date: DEMO_REPORT_DATE,
+  generated_at: '2026-11-27T12:10:00Z',
+  data_cutoff: '2026-11-27 收盘',
+  readiness_status: 'ready',
+  daily_report_id: 'demo-daily-report-20261127',
+  fact_snapshot_hash: 'demo-fact',
+  feature_snapshot_hash: 'demo-feature',
+  experience_library_hash: 'demo-library',
+  verdict_title: '放量长阳收复 3600，潜在头肩底右肩待确认',
+  verdict: '急跌缩量见底后出现放量反包，短线转为反弹试压；3700 颈线未破前以区间震荡为基准。',
+  primary_index_code: '000001',
+  last_close: 3606,
+  path_dates: demoPathDatesCurrent,
+  pattern_state: {
+    name: '潜在头肩底',
+    status: 'forming',
+    structure: '左肩 3575 / 头 3455 / 颈线 3700 / 右肩待形成',
+    description: '头部缩量创新低后放量长阳收复 3600，右肩需要回踩不破 3530 才成形。',
+  },
+  key_levels: [
+    { price: 3700, label: '颈线 / 横盘上沿', kind: 'neckline' },
+    { price: 3730, label: 'MA60', kind: 'resistance' },
+    { price: 3530, label: '右肩支撑', kind: 'support' },
+    { price: 3455, label: '年内低点', kind: 'support' },
+    { price: 3945, label: '头肩底测算', kind: 'target' },
+  ],
+  scenarios: [
+    {
+      key: 'breakout',
+      label: '头肩底突破',
+      probability_pct: 30,
+      direction: 'bullish',
+      summary: '回踩 3560–3590 形成右肩后放量突破 3700。',
+      expected_path: '12/03≈3570 → 12/14 破 3700 → 12/24≈3800',
+      path_points: demoPath(demoPathDatesCurrent, { 0: 3610, 4: 3570, 10: 3705, 19: 3800 }, 1),
+      confirmation: '回踩缩量守住 3530，突破日成交 ≥1 万亿元',
+      invalidation: '收盘跌破 3530',
+    },
+    {
+      key: 'range',
+      label: '区间震荡',
+      probability_pct: 40,
+      direction: 'neutral',
+      summary: '3700 压制、3550 承接，区间往复磨底。',
+      expected_path: '3580 ↔ 3680 往复 → 12/24≈3640',
+      path_points: demoPath(demoPathDatesCurrent, { 0: 3612, 4: 3580, 8: 3670, 12: 3600, 19: 3640 }, 2),
+      confirmation: '波动收窄、成交递减',
+      invalidation: '放量突破 3700 或跌破 3530',
+    },
+    {
+      key: 'breakdown',
+      label: '破位下行',
+      probability_pct: 30,
+      direction: 'bearish',
+      summary: '反抽失败后跌破 3530 与 3455，延续头肩顶下跌。',
+      expected_path: '12/08 破 3530 → 12/15 破 3455 → 12/24≈3360',
+      path_points: demoPath(demoPathDatesCurrent, { 0: 3600, 6: 3530, 12: 3450, 19: 3360 }, 3),
+      confirmation: '放量跌破 3530，反弹不过 3600',
+      invalidation: '收复 3700',
+    },
+  ],
+  base_scenario_key: 'range',
+  direction: 'neutral',
+  direction_probability_pct: 40,
+  reference_base_rate_pct: 33,
+  base_rate_deviation_note: null,
+  technical_analysis:
+    '量价：11/25–11/26 缩量创新低（0.6 万亿元），11/27 放量 0.9 万亿元长阳反包，抛压衰竭特征明显。\n均线：收盘站上 MA10、MA20，MA60 仍向下，中期空头排列未改。',
+  indicators: [
+    { key: 'ma20', label: 'MA20', display_value: '3605', stance: 'mixed', note: '走平，收盘略高于均线', source: 'context.recent_bars' },
+    { key: 'ma60', label: 'MA60', display_value: '3756', stance: 'negative', note: '向下，构成中期压力', source: 'context.recent_bars' },
+    { key: 'rsi14', label: 'RSI14', display_value: '46', stance: 'mixed', note: '从超卖区回升', source: 'context.features' },
+    { key: 'volume_ratio', label: '量比(20)', display_value: '1.25', stance: 'positive', note: '反弹放量', source: 'context.features' },
+  ],
+  invalidations: ['收盘跌破 3455 年内低点：头肩底与区间情景同时失效'],
+  invalidation_rules: [],
+  resolution_rules: [{ metric: 'end_return_pct', operator: 'gte', threshold: -2, benchmark_index_code: null }],
+  probability_changes: [
+    { scenario_key: 'breakout', from_pct: 20, to_pct: 30, reason: '放量长阳收复 3600，右肩雏形出现' },
+    { scenario_key: 'range', from_pct: 35, to_pct: 40, reason: '3700 压力未破，区间概率上升' },
+    { scenario_key: 'breakdown', from_pct: 45, to_pct: 30, reason: '缩量新低后反包，抛压衰竭' },
+  ],
+  experience_snapshots: demoExperienceCards.map(card => ({
+    experience_id: card.experience_id,
+    title: card.title,
+    version: card.version,
+    maturity: card.maturity,
+    applicable: card.applicability !== 'inactive',
+    triggered: card.applicability === 'active',
+    trigger_values: {},
+    note: '只积累数据，不参与概率调整。',
+  })),
+  revision_action: 'adjusted',
+  revision_title: '反包长阳后上调突破与震荡情景',
+  revision_reason: '11/27 放量反包改变了短线结构，主路径从破位下行切换为区间震荡。',
+  chain_id: 'mfc_demo_path',
+  previous_horizon_id: 'mfh_demo_1126',
+  warnings: [],
+}

@@ -1,16 +1,17 @@
 ---
 name: personal-market-forecast
 description: >
-  基于已发布的 A 股研究日报、正式因子和个人经验卡，生成并复盘日、周、月、年多周期
-  个人市场预测。适用于“生成最新已完成交易日的个人预测”“复盘个人预测”
-  “更新价格判断链”等请求；不补生成历史预测，不生成正式日报、不筛选个股、
-  不提供实盘交易指令。
+  以纯技术角度生成、每日更新并复盘上证指数未来一个月（20 个交易日）的情景路径预测：
+  3–5 个互斥情景各带逐日模拟路径与概率，依据 K 线形态、量价和技术指标调整。适用于
+  “更新情景”“生成最新已完成交易日的个人预测”“复盘个人预测”“调整模拟路径/概率”等请求；
+  不补生成历史预测，不生成正式日报，不筛选个股，不提供实盘交易指令。
 ---
 
-# 个人市场预测
+# 个人市场预测：一个月情景路径（纯技术）
 
-把日报事实、正式技术指标和个人经验卡组合成可结算、可连续复盘的个人研究判断。
-生成必须由用户明确发起。所有数值来源只允许项目 CLI 输出的 context、日报和历史预测。
+把上证指数最近的 K 线形态、量价和技术指标整理成可结算、可逐日对照的情景路径判断。
+生成由用户每日明确发起（通常说“更新情景”）。所有数值只能来自项目 CLI 输出的 context、
+日报和历史预测。
 
 先读仓库根目录 `AGENTS.md`、本文件和
 [预测内容契约](references/forecast-contract.md)。
@@ -18,91 +19,74 @@ description: >
 ## 硬约束
 
 1. 不调用 `quant-postgres` MCP，不直接读写数据库，不启动 API、worker 或数据同步。
-2. 预测只能针对默认快照的最新已完成交易日 `L`。先运行不带 `--date` 的
-   `daily-report snapshot`，以 `facts.report_date` 确定 `L`；用户指定的
-   `as_of_trade_date` 必须等于 `L`。
-3. 历史日报不赋予补预测资格。目标日早于 `L` 时停止；已有历史预测只允许通过
-   `resolve/show` 复盘和结算，不得创建新的历史预测版本。
-4. 必须存在与 `L` 一致的已发布日报；没有日报时停止，并提示先使用
+2. 只针对默认快照的最新已完成交易日 `L` 预测。先运行不带 `--date` 的
+   `daily-report snapshot`，以 `facts.report_date` 确定 `L`；用户指定的日期必须等于 `L`。
+3. 历史日报不赋予补预测资格。目标日早于 `L` 时停止；历史预测只允许 `resolve/show` 复盘。
+4. 必须存在与 `L` 一致的已发布日报（作为数据就绪的准入门槛）；没有日报时停止，并提示先用
    `market-daily-report`。
-5. `generated_at` 使用实际生成时刻，不得伪造成基准日或历史时间；预测内容只使用
-   context 中截至 `L` 收盘可见的信息。
-6. 每次生成前先运行 `personal-forecast resolve` 结算到期判断，再读取新的 context。
-7. 所有行情、因子、估值、市场特征和经验状态必须来自 context；不得自行补数或编造值。
-8. 必须覆盖 `next_day / next_week / next_month / next_year` 四个周期。短中期是主判断，
-   长期结论只作为背景，不可用长期估值替代短线确认。
-9. `observing` 经验强制0调整。`candidate` 单卡最多 ±5pp，`validated` 单卡最多 ±10pp，
-   每周期经验净调整最多 ±20pp。
-10. 每周期情景概率必须合计100%，并给出确认条件、推翻条件和确定性结算规则。
-11. 判断必须可证伪，不允许使用“可能涨也可能跌”式回避。允许中等强度方向概率，但必须明确
-   基准情景和失效条件。
-12. 只研究 A 股指数和宽基。不得输出个股名单、买卖动作、目标仓位比例或收益承诺。
-13. 技术基础概率从 context `base_rates` 出发：取主指数、本周期、所选方向的无条件频率，
-    原样写入 `reference_base_rate_pct`；`base_probability_pct` 偏离它超过 15pp 时必须写
-    `base_rate_deviation_note`。条件频率（趋势、RSI、波动分桶）只作参考，窗口重叠，样本量看
-    `effective_samples`。主指数没有基率时 `reference_base_rate_pct` 留空。
-14. 推翻条件除文字外，尽量写成 `invalidation_rules`（特征取 context `feature_catalog`
-    或正式因子）。`resolve` 逐日判定，首次成立即把周期标为推翻，到期后照常计分，
-    推翻不能用来回避计分。
+5. **纯技术**：概率与路径只依据价格、成交、均线、技术指标和形态结构。日报里的新闻、政策、
+   资金叙事和估值不进入概率，也不写进技术理由。
+6. **经验卡不参与调整**：全部未退休经验卡都要写进 `experience_snapshots`，`triggered` 与
+   `trigger_values` 原样照抄 context 中 `next_month` 的评估（没有该周期评估的卡写 `triggered=false`、
+   空触发值），`note` 只记录观察，不改变任何概率。
+7. 每次生成前先运行 `personal-forecast resolve` 结算到期预测，再读取新的 context。
+8. `generated_at` 使用实际生成时刻；内容只使用截至 `L` 收盘可见的信息。
+9. 情景 3–5 个、互斥、概率合计 100%；情景键跨日保持稳定（例如 `breakout / range / breakdown`），
+   新增或移除情景要在 `probability_changes` 中写明。
+10. 判断必须可证伪：每个情景写确认与失效条件，整体写推翻条件和确定性结算规则。不允许
+    “可能涨也可能跌”式回避；基准情景必须明确。
+11. 只研究 A 股指数。不得输出个股名单、买卖动作、目标仓位比例或收益承诺。
 
-## 工作流
+## 每日工作流
 
 1. 确定最新已完成交易日：
 
    ```bash
-   python -m quant_etf_api.cli daily-report snapshot \
-     --output <临时目录>/daily-report-latest.json
+   python -m quant_etf_api.cli daily-report snapshot --output <临时目录>/daily-report-latest.json
    ```
 
-   读取 `facts.report_date` 作为 `L`。用户未指定日期时使用 `L`；指定日期不等于 `L`
-   时停止，并说明“个人预测只允许最新已完成交易日”。
-2. 确认真实基准日 `L` 存在已发布日报：
+   读取 `facts.report_date` 作为 `L`。
+2. 确认 `L` 有已发布日报：`python -m quant_etf_api.cli daily-report show --date <L>`。
+3. 结算到期预测：`python -m quant_etf_api.cli personal-forecast resolve --date <L>`。
+   `waiting` 表示行情尚未覆盖完整，向用户说明缺哪几天，不要自行同步数据。
+4. 生成只读上下文（经验卡评估较慢，通常需要数分钟，放后台运行）：
 
    ```bash
-   python -m quant_etf_api.cli daily-report show --date <L>
+   python -m quant_etf_api.cli personal-forecast context --date <L> --output <临时目录>/forecast-context.json
    ```
 
-   没有日报时停止，不要先结算或生成 context。
-3. 结算到期预测：
-
-   ```bash
-   python -m quant_etf_api.cli personal-forecast resolve --date <L>
-   ```
-
-   输出的 `resolved` 是本次结算结果，`waiting` 是行情尚未覆盖完整的到期周期：向用户说明缺哪几天，
-   不要自行同步数据；到期超过 10 个交易日仍缺数据的周期会记为 unscorable。
-   复盘整体表现时运行 `personal-forecast scorecard`（只读）。
-
-4. 生成只读上下文：
-
-   ```bash
-   python -m quant_etf_api.cli personal-forecast context \
-     --date <L> --output <临时目录>/forecast-context.json
-   ```
-
-5. 阅读 context 中的日报哈希、特征快照、全部经验评估、上一周期判断和 warnings。
-6. 按
-   [预测内容契约](references/forecast-contract.md)
-   生成完整 JSON；写清技术基础、经验调整和最终方向概率的差异。
-7. 校验：
+5. 阅读 context：`recent_bars`（60 根日线与 MA5/10/20/60）、`features["000001"]`（RSI、MACD、KDJ、
+   量比、波动率等）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
+   经验评估与 warnings。
+6. 技术分析，顺序固定：
+   - 识别形态与结构点（头肩、双底/顶、三角、箱体、旗形等），给出 `pattern_state`；
+   - 量价：放量/缩量与涨跌是否配合；
+   - 均线与指标：排列、乖离、背离、超买超卖；
+   - 对照 `prior_path_forecast`：当日 K 线落在哪条路径附近、哪些确认或失效条件已经出现。
+7. 重画路径：以 `last_close` 为起点重新锚定，每个情景给出 20 个逐日点位
+   （日期与 `path_dates` 一一对应），并写文本锚点 `expected_path`。
+8. 调整概率：每个变化都写入 `probability_changes`，`from_pct` 等于上一版，理由只写技术事实
+   （例如“放量跌破 3530，右肩失败”）。没有上一版时 `revision_action=initiated`。
+9. 按[预测内容契约](references/forecast-contract.md)写完整 JSON，然后校验并发布：
 
    ```bash
    python -m quant_etf_api.cli personal-forecast validate --file <预测JSON>
-   ```
-
-8. 校验通过后直接发布：
-
-   ```bash
    python -m quant_etf_api.cli personal-forecast publish --file <预测JSON>
    ```
 
-9. 返回发布结果和 `/daily-report?date=<L>&view=forecast` 查看入口。
+10. 在对话里用图展示本版路径（实际收盘 + 各情景虚线 + 关键价位），简述相对上一版的调整，
+    并给出页面入口 `/daily-report?date=<L>&view=forecast`。
+
+## 判断链
+
+- 结构未变、只微调路径：`continued`；概率或基准情景有实质变化：`adjusted`。
+  两者都要绑定 `previous_horizon_id = prior_path_forecast.horizon_id`，沿用 `chain_id`。
+- 上一判断的核心结构被明确推翻（例如头肩底情景的颈线逻辑失效、基准情景整体失败）时开新链：
+  `initiated`，使用新的 `chain_id`，`previous_horizon_id` 为空，并在 `revision_reason` 说明。
 
 ## 判断质量
 
-- 先写市场当前状态，再写基准情景、替代情景和推翻条件。
-- 技术基础概率与经验调整分开列出；不要用经验卡重复支持同一技术信号。
-- 冲突经验不静默抵消；降低总信心并说明哪组环境条件尚未统一。
-- 复盘时区分方向错误、目标区间错误、时点错误、路径错误和事件覆盖错误。
-- 上一判断被明确推翻时开启新链；普通方向修正使用 `adjusted`，结构未变使用 `continued`。
-- “底部区间”“估值不贵”必须与价格确认、成交和广度条件同时出现。
+- 先写形态与当前位置，再写基准情景、替代情景和推翻条件。
+- 路径要符合形态逻辑：回踩、突破、反抽、加速都要体现在点位节奏上，不要画直线。
+- 历史基率只作锚：方向概率偏离 `reference_base_rate_pct` 超过 15pp 时写 `base_rate_deviation_note`。
+- 复盘时区分方向错误、关键价位错误、时点错误和路径形态错误。

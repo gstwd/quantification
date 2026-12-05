@@ -3,6 +3,7 @@ import axios from 'axios'
 import { apiClient } from './client'
 import type {
   ForecastHorizonKey,
+  ForecastPathHistoryResponse,
   ForecastScorecardResponse,
   PersonalMarketForecastDetail,
   PersonalMarketForecastListResponse,
@@ -62,5 +63,23 @@ export async function fetchForecastScorecard(
   const { data } = await apiClient.get<ForecastScorecardResponse>('/market-forecasts/scorecard', {
     params: horizon ? { horizon } : undefined,
   })
+  return data
+}
+
+/**
+ * 获取截至指定日期最近若干版情景路径预测的路径与概率（基准日升序）。
+ *
+ * @param asOfTradeDate - YYYY-MM-DD 交易日
+ * @param limit - 最多返回版本数
+ * @returns 历史路径与概率
+ */
+export async function fetchForecastPathHistory(
+  asOfTradeDate: string,
+  limit = 10,
+): Promise<ForecastPathHistoryResponse> {
+  const { data } = await apiClient.get<ForecastPathHistoryResponse>(
+    `/market-forecasts/${asOfTradeDate}/path-history`,
+    { params: { limit } },
+  )
   return data
 }

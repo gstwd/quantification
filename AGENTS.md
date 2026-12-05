@@ -177,11 +177,11 @@ HTTP → api/routers → services → engine
 ### 个人市场预测与经验卡
 
 - 个人预测由 Codex skill `.agents/skills/personal-market-forecast/` 在日报发布后显式生成；不自动触发，不写回日报事实块。经验卡由 `.agents/skills/market-experience-card/` 创建、分析、版本化和人工晋升。
-- `market_forecast_run` 保存不可变预测修订；`market_forecast_horizon` 按日、周、月、年保存独立判断。每周期必须有自己的情景、方向概率、确认/推翻条件和结算规则。
-- 判断链按周期维护；`initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 按 `forecast_resolution_v2` 从原始指数日线确定性结算：周期内行情不全时等待，到期超过 10 个交易日仍缺失记 `unscorable`；方向用分周期中性带，同时执行结算规则；结构化 `invalidation_rules` 逐日判定，推翻的周期到期照常计分。存量结算按 v1 口径保留，成绩单按口径分开统计。
-- 全部未退休经验卡都写入每次预测快照。`observing` 强制 0 权重；`candidate` 单卡最多 ±5pp；`validated` 单卡最多 ±10pp；每周期经验净调整最多 ±20pp。未触发、周期不匹配或不适用的经验不参与调整。
+- 当前预测内容为 `market_forecast_v2`（情景路径，纯技术）：以上证指数（000001）为主指数，覆盖未来 20 个交易日，3–5 个互斥情景各带逐日模拟路径 `path_points` 与文本锚点，概率合计 100%，并写明形态、关键价位、技术指标、推翻条件、结算规则和相对上一版的 `probability_changes`。只用价格、成交和技术指标判断；日报只作发布准入，新闻与政策不进入概率。CLI 只发布 v2；存量 `market_forecast_v1`（日周月年四周期）只读并按原口径结算。
+- `market_forecast_run` 保存不可变预测修订；v2 在 `market_forecast_horizon` 写一行 `next_month` 周期，`experience_adjustment_pct=0`。判断链 `initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 从原始指数日线确定性结算：周期内行情不全时等待，到期超过 10 个交易日仍缺失记 `unscorable`；方向用 ±2% 中性带并执行结算规则；结构化 `invalidation_rules` 逐日判定，推翻的周期到期照常计分；v2 另记各情景路径 MAPE 与最接近情景，口径为 `scenario_path_v1`。成绩单按口径分开统计。
+- 全部未退休经验卡都写入每次预测快照，只积累数据与前瞻结算，不参与任何概率调整（案例 `used_in_prediction=false`、`adjustment_pct=0`）。
 - 经验规则使用受限 DSL，只引用日报市场特征、指数特征或正式因子；不执行任意代码。历史发现期为 2016–2023，内部留出为 2024–2025，2026 起为前瞻验证，三个区间分开统计。
-- 新经验只能以 `observing` 创建。升级 `candidate` 至少需要20个独立事件和8个内部留出事件；升级 `validated` 至少需要50个独立事件、10个内部留出和20个当前语义版本后的前瞻事件，且命中率相对基准的90% Wilson 下限为正。最终晋升、降级、退休必须人工确认。
+- 新经验只能以 `observing` 创建；成熟度只表示证据强度，不对应预测权重。升级 `candidate` 至少需要20个独立事件和8个内部留出事件；升级 `validated` 至少需要50个独立事件、10个内部留出和20个当前语义版本后的前瞻事件，且命中率相对基准的90% Wilson 下限为正。最终晋升、降级、退休必须人工确认。
 - 个人预测与经验卡不进入策略研究 N、Deflated Sharpe 或验收清单。只有将来正式转化为因子或策略配置时，才按现有因子研发和策略研究流程重新检验。
 - `/daily-report` 的“个人预测”页签与 `/factors` 的“经验卡”页签只读；写入只允许 CLI。`quant-postgres` MCP 不是运行依赖。
 - 个人研究姿态只描述宽基与风险偏好，不生成个股名单、买卖指令、实盘仓位或收益承诺。
