@@ -1,8 +1,8 @@
 """指数 K 线技术结构叠加服务。
 
 读取指数日线，调用 ``domain/technical`` 计算截至目标日的趋势线、水平区域、摆动点与形态事件，
-与正式因子模板 trendline / price_level / pattern_event 共用同一判定口径。只读：不写库、不入队、
-不触发外部拉取。
+以及显示区间内的跳空缺口，与正式因子模板 trendline / price_level / pattern_event / price_gap
+共用同一判定口径。只读：不写库、不入队、不触发外部拉取。
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from quant_etf_api.domain.technical.gaps import detect_gaps
 from quant_etf_api.domain.technical.levels import LevelZone
 from quant_etf_api.domain.technical.overlay import OverlayParams, TechnicalOverlay, build_overlay
 from quant_etf_api.domain.technical.patterns import PATTERN_OUTPUTS, PatternEvent
@@ -22,7 +23,9 @@ from quant_etf_api.domain.technical.trendlines import TrendlineState
 from quant_etf_api.factors.base import period_lookback_days
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
 from quant_etf_api.schemas.market_data import (
+    IndexGapOverlay,
     OverlayEvent,
+    OverlayGap,
     OverlayLine,
     OverlayPivot,
     OverlayZone,
@@ -41,6 +44,10 @@ _NOTES = [
     "结构只使用截至所选日期收盘的数据；摆动点需右侧若干根 K 线确认后才出现。",
     "叠加用于研究观察与校准判定参数，不构成交易信号或投资建议。",
 ]
+
+
+# 缺口叠加向区间前多取的自然日数，覆盖长假，保证区间首日有前一根 K 线
+_GAP_PREFETCH_DAYS = 20
 
 
 class TechnicalOverlayError(ValueError):
@@ -97,6 +104,69 @@ class TechnicalOverlayService:
         t = len(dates) - 1
         result = build_overlay(series, t, params)
         return _to_schema(index_code, dates, series, result, params)
+
+    def gaps(
+        self,
+        index_code: str,
+        start_date: date,
+        end_date: date | None,
+        min_gap_pct: float,
+    ) -> IndexGapOverlay:
+        """列出显示区间内形成的严格跳空缺口及其回补日。
+
+        缺口识别与回补判定与因子模板 price_gap 一致（``domain/technical/gaps``）；回补只看截止日
+        及之前的数据，截止日前未回补的缺口 fill_date 为空。
+
+        Args:
+            index_code: 指数代码。
+            start_date: 区间起始日（含）。
+            end_date: 截止日（含）；缺省取该指数最新日线日期。
+            min_gap_pct: 缺口幅度下限（%）。
+
+        Returns:
+            缺口叠加响应。
+
+        Raises:
+            TechnicalOverlayError: 起始日晚于截止日或幅度下限为负。
+            TechnicalOverlayNotFound: 截止日之前没有可用日线。
+        """
+        if min_gap_pct < 0:
+            raise TechnicalOverlayError("缺口幅度下限不得为负")
+        end = end_date or self._bar_repo.get_latest_date(index_code)
+        if end is None:
+            raise TechnicalOverlayNotFound(f"指数 {index_code} 没有日线数据")
+        if start_date > end:
+            raise TechnicalOverlayError("起始日不得晚于截止日")
+        # 多取区间前若干自然日，使区间首日的缺口能与前一根 K 线比较
+        rows = self._bar_repo.find_by_code_date_range(
+            index_code, start_date - timedelta(days=_GAP_PREFETCH_DAYS), end
+        )
+        dates, series = _clean(rows)
+        if series is None:
+            raise TechnicalOverlayNotFound(f"指数 {index_code} 在 {end} 之前没有完整高低收日线")
+        gaps: list[OverlayGap] = []
+        for gap in detect_gaps(series, min_gap_pct):
+            i = gap.index
+            if dates[i] < start_date:
+                continue
+            up = gap.direction > 0
+            gaps.append(
+                OverlayGap(
+                    trade_date=dates[i],
+                    direction=gap.direction,
+                    lower=round(series.highs[i - 1] if up else series.highs[i], 4),
+                    upper=round(series.lows[i] if up else series.lows[i - 1], 4),
+                    size_pct=round(gap.size_pct, 4),
+                    fill_date=dates[gap.fill_index] if gap.fill_index is not None else None,
+                )
+            )
+        return IndexGapOverlay(
+            index_code=index_code,
+            start_date=start_date,
+            end_date=dates[-1],
+            min_gap_pct=min_gap_pct,
+            gaps=gaps,
+        )
 
 
 def _clean(rows: list[Any]) -> tuple[list[date], PriceSeries | None]:

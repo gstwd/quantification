@@ -21,7 +21,12 @@
     <div class="indicator-bar">
       <span class="indicator-title">指标</span>
       <IndicatorPicker :specs="factorSpecs" :specs-error="specsError" @add="addItem" />
-      <span class="text-muted">默认 MA5/10/20/60 · 成交量 · MACD · KDJ，可增删、调参与排序</span>
+      <span class="text-muted">默认 MA5/10/20/60 · 成交量 · MACD · KDJ；点击指标名称或 ◎ 开关其 K 线标注</span>
+      <span v-if="focusLoading" class="text-muted">标注计算中...</span>
+      <span v-else-if="focusError" class="inline-error">
+        {{ focusError }}
+        <button class="retry-btn" @click="retryFocus()">重试</button>
+      </span>
     </div>
     <div v-if="barsError && bars.length > 0" class="inline-error">
       本次加载失败，仍显示上一次数据
@@ -41,11 +46,14 @@
       :bars="bars"
       :items="itemViews"
       :main-extras="EMPTY_EXTRAS"
+      :focus-uids="focusUids"
+      :focus-extras="focusExtras"
       @remove="removeItem"
       @toggle="togglePlacement"
       @edit="editingUid = $event"
       @retry="retryItem"
       @move="moveItem"
+      @focus="toggleFocus"
     />
     <IndicatorParamsDialog
       v-if="editingItem"
@@ -63,7 +71,7 @@
 /**
  * 单指数 K 线面板（总览页大盘走势）。
  *
- * 复用指数详情页的多副图 K 线与指标展示项，不含技术结构叠加、估值与 URL 同步；
+ * 复用指数详情页的多副图 K 线与指标展示项（含选中指标的 K 线标注），不含估值与 URL 同步；
  * 默认展示多均线、成交量、MACD 与 KDJ，可在面板内增删指标与调参（不持久化）。
  */
 
@@ -71,6 +79,7 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { getErrorMessage } from '../../api/client'
+import { useAnnotationFocus } from '../../composables/useAnnotationFocus'
 import { fetchFactorSpecs, fetchFactorTimeSeries } from '../../api/factors'
 import { fetchIndexDailyBars } from '../../api/market_data'
 import type { DailyBar, FactorParameterValue, FactorRow, FactorSpec } from '../../types/api'
@@ -98,7 +107,7 @@ const props = withDefaults(defineProps<{
   title?: string
 }>(), { indexCode: '000001', title: '上证指数' })
 
-/** 本面板不画技术结构叠加 */
+/** 页面级主图叠加为空：结构类标注由选中的指标各自提供 */
 const EMPTY_EXTRAS = { lines: [], zones: [], events: [], series: [], legend: [] }
 
 /** 区间快捷按钮（自然日，北京时间） */
@@ -147,6 +156,10 @@ function formatPct(pct: number | null | undefined): string {
 
 /** 模板 ID → 元数据 */
 const specMap = computed(() => new Map(factorSpecs.value.map(s => [s.factor_id, s])))
+
+/** K 线标注开关：每个展示项单独开关，可同时打开多个 */
+const { focusUids, focusExtras, focusLoading, focusError, toggleFocus, focusAnnotatable, retryFocus } =
+  useAnnotationFocus({ indexCode: () => props.indexCode, bars, items: chartItems, specMap })
 
 /** 交给多副图组件的展示项视图 */
 const itemViews = computed<ChartItemView[]>(() => chartItems.value.map((item, i) => {
@@ -275,6 +288,7 @@ async function applyPreset(preset: { label: string; days: number }) {
 async function addItem(source: IndexChartItem['source'], factorId: string) {
   const item: IndexChartItem = { uid: nextItemUid(), source, factorId, placement: defaultPlacement(source, factorId), params: {} }
   chartItems.value = [...chartItems.value, item]
+  focusAnnotatable([item])
   await loadItemData(item)
 }
 

@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>盘感练习终端</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="/echarts.min.js"></script>
+<style>
+:root{
+ --bg:#0b0c0e;--panel:#14161a;--panel2:#1b1e23;--line:#2a2e35;--fg:#e4e2dc;--muted:#8b8f97;
+ --up:#f0453a;--down:#22b35e;--accent:#e8b43a;--blue:#4c8dff;--cyan:#2fc6d6;--violet:#b07cff;
+ --input:#0f1114;--warnbg:#3a2a0c;--warnfg:#f3c766;
+}
+:root[data-theme="light"]{
+ --bg:#eef0f3;--panel:#ffffff;--panel2:#f5f6f8;--line:#d9dde3;--fg:#1d1f23;--muted:#6a707a;
+ --up:#d9362b;--down:#1a9a50;--accent:#b57f00;--blue:#2f6fe0;--cyan:#0a8f9c;--violet:#7a4fd0;
+ --input:#ffffff;--warnbg:#fff3d6;--warnfg:#8a5a00;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,"Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+.num{font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}.muted{color:var(--muted)}
+#app{display:grid;grid-template-rows:44px 1fr 230px;grid-template-columns:1fr 330px;height:100vh;gap:1px;background:var(--line)}
+header{grid-column:1/3;background:var(--panel);display:flex;align-items:center;gap:18px;padding:0 12px;min-width:0;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+header .title{font-weight:700;font-size:15px}
+header .kv{display:flex;flex-direction:column;line-height:1.15}
+header .kv span{font-size:11px;color:var(--muted)}
+header .kv b{font-size:14px}
+header .grow{flex:1}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#111;font-weight:600}
+.btn.buy{background:var(--up);border-color:var(--up);color:#fff;font-weight:600}
+.btn.sell{background:var(--down);border-color:var(--down);color:#fff;font-weight:600}
+.btn.on{border-color:var(--accent);color:var(--accent)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+kbd{font-size:10px;border:1px solid var(--line);border-radius:3px;padding:0 3px;color:var(--muted);margin-left:4px}
+#chartwrap{background:var(--panel);position:relative;min-width:0;min-height:0;display:flex;flex-direction:column}
+#toolbar{display:flex;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#toolbar select{background:var(--input);border:1px solid var(--line);border-radius:4px;padding:2px 4px}
+#toolbar .sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+#chartbox{flex:1;min-height:0;position:relative}
+#chart{position:absolute;inset:0}
+#info{position:absolute;left:66px;top:4px;pointer-events:none;font-size:12px;background:color-mix(in srgb,var(--panel) 85%,transparent);padding:2px 6px;border-radius:4px;z-index:2}
+#drawhint{position:absolute;right:70px;top:24px;font-size:12px;color:var(--accent);z-index:2}
+aside{background:var(--panel);grid-row:2/4;grid-column:2;overflow-y:auto;min-height:0}
+.sec{border-bottom:1px solid var(--line);padding:10px 12px}
+.sec h3{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.grid2{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:3px 8px;font-size:12px}
+.grid2 span{color:var(--muted)}
+.grid2 b{font-weight:500;text-align:right}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;background:none;border:0;border-bottom:2px solid transparent;padding:8px 0;cursor:pointer;color:var(--muted)}
+.tabs button.on{color:var(--fg);border-bottom-color:var(--accent)}
+.tabs button.on.b{border-bottom-color:var(--up);color:var(--up)}
+.tabs button.on.s{border-bottom-color:var(--down);color:var(--down)}
+.form{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.row>label{width:58px;color:var(--muted);flex:none}
+.row input[type=number],.row input[type=text],.row select,textarea{background:var(--input);border:1px solid var(--line);border-radius:4px;padding:3px 6px;min-width:0}
+.row input[type=number]{width:90px}
+textarea{width:100%;resize:vertical;min-height:48px}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.chip{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:2px 8px;cursor:pointer;font-size:12px}
+.chip.on{border-color:var(--accent);color:var(--accent)}
+.hint{font-size:11px;color:var(--muted)}
+.err{color:var(--up);font-size:12px}
+#bottom{background:var(--panel);grid-column:1;display:flex;flex-direction:column;min-height:0;min-width:0}
+#bottom .tabs button{flex:none;padding:6px 14px}
+#pane{flex:1;overflow:auto;min-height:0}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--panel)}
+td.wrap{white-space:normal;min-width:240px}
+pre{margin:0;padding:8px 12px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
+.empty{padding:16px;color:var(--muted)}
+#navchart{width:100%;height:100%}
+.banner{background:var(--warnbg);color:var(--warnfg);padding:8px 12px;font-size:12px}
+dialog{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:0;min-width:340px;max-width:92vw}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog .hd{padding:10px 14px;border-bottom:1px solid var(--line);font-weight:600}
+dialog .bd{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+dialog .ft{padding:10px 14px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px}
+#toast{position:fixed;left:50%;top:54px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--accent);padding:8px 14px;border-radius:6px;max-width:80vw;white-space:pre-wrap;display:none;z-index:10;font-size:12px;pointer-events:none}
+.peer{display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:2px 0}
+.peer .x{cursor:pointer;color:var(--muted);margin-left:6px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
+@media (max-width:900px){
+ body{overflow:auto}
+ #app{grid-template-columns:1fr;grid-template-rows:auto 60vh auto 300px;height:auto}
+ header{grid-column:1}
+ aside{grid-row:auto;grid-column:1}
+ #bottom{grid-column:1}
+}
+</style>
+</head>
+<body>
+<div id="app">
+ <header id="hdr"></header>
+ <div id="chartwrap">
+  <div id="toolbar">
+   <select id="ov" title="主图叠加"><option value="ma">均线</option><option value="boll">布林</option><option value="none">无</option></select>
+   <label class="muted"><input type="checkbox" id="showPeers"> 叠加同期</label>
+   <label class="muted"><input type="checkbox" id="showNav"> 净值</label>
+   <span class="sep"></span>
+   <select id="sub1" title="副图一"><option>VOL</option><option selected>MACD</option><option>KDJ</option><option>RSI</option></select>
+   <select id="sub2" title="副图二"><option selected>VOL</option><option>MACD</option><option>KDJ</option><option>RSI</option></select>
+   <span class="sep"></span>
+   <button class="btn" data-draw="h" title="点击价位画水平线">水平线</button>
+   <button class="btn" data-draw="t" title="依次点击两点">趋势线</button>
+   <button class="btn" data-draw="f" title="依次点击波段起点、终点">黄金分割</button>
+   <button class="btn" id="clearDraw">清除画线</button>
+   <span class="sep"></span>
+   <button class="btn" id="levelsBtn" title="引擎 levels：支撑/阻力区间与止损候选">关键价位</button>
+   <button class="btn" id="indBtn" title="引擎 ind：完整指标快照">指标详情</button>
+  </div>
+  <div id="chartbox"><div id="chart"></div><div id="info" class="num"></div><div id="drawhint"></div></div>
+ </div>
+ <aside id="side"></aside>
+ <div id="bottom">
+  <div class="tabs" id="btabs"></div>
+  <div id="pane"></div>
+ </div>
+</div>
+<div id="toast"></div>
+<dialog id="dlg"><div class="hd" id="dlgHd"></div><div class="bd" id="dlgBd"></div><div class="ft" id="dlgFt"></div></dialog>
+<script>
+"use strict";
+// ---------------------------------------------------------------- 工具
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f2=v=>v==null?'-':(+v).toFixed(2);
+const sg=v=>v==null?'-':(v>0?'+':'')+(+v).toFixed(2)+'%';
+const cls=v=>v==null?'':v>0?'up':v<0?'down':'';
+const money=v=>v==null?'-':Math.round(v).toLocaleString();
+const pctw=w=>(w>0?'+':'')+Math.round(w*100)+'%';
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const VIEW_CN={long:'看多',short:'看空',neutral:'中性'};
+const FILL_CN={open:'次日开盘',close:'次日收盘',limit:'限价'};
+function store(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||'null');localStorage.setItem(k,JSON.stringify(v));}catch(e){return null;}}
+function toast(msg,ms){const t=$('#toast');t.textContent=msg;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',ms||4000);}
+
+let S=null;              // 最新快照
+let mtime=null;          // 状态文件修改时间
+let logs=[];             // 本页命令输出
+let btab='pos';          // 底部页签
+let otab='buy';          // 下单页签
+let draw=null;           // 画线模式 {kind, pts}
+let zoom={span:120,atEnd:true,start:null,end:null};
+let busy=false;
+
+// ---------------------------------------------------------------- 接口
+async function api(argv,opts){
+ if(busy)return null;busy=true;document.body.style.cursor='progress';
+ try{
+  const r=await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({argv})});
+  const j=await r.json();
+  logs.unshift({at:new Date().toLocaleTimeString(),cmd:argv.join(' '),ok:j.ok,out:j.output||''});
+  if(j.state){S=j.state;await refreshMtime();render();}
+  if(!j.ok){toast(j.output||'失败',6000);}
+  else if(opts&&opts.toast){toast(opts.toast(j.output),opts.ms||5000);}
+  return j;
+ }catch(e){toast('请求失败：'+e,6000);return null;}
+ finally{busy=false;document.body.style.cursor='';}
+}
+async function refreshMtime(){try{const v=await (await fetch('/api/version')).json();mtime=v.mtime;}catch(e){}}
+async function load(){
+ const r=await fetch('/api/state');S=await r.json();await refreshMtime();render();
+}
+// 助手在对话里用命令行推进时，页面跟着刷新
+setInterval(async()=>{
+ if(busy||document.hidden)return;
+ try{const v=await (await fetch('/api/version')).json();if(v.mtime!==mtime||(S&&v.session!==S.session)){mtime=v.mtime;const r=await fetch('/api/state');S=await r.json();render();}}catch(e){}
+},2000);
+
+// ---------------------------------------------------------------- 渲染
+function render(){
+ if(!S||!S.session){renderEmpty();return;}
+ renderHeader();renderSide();renderChart();renderBottom();
+}
+function renderEmpty(){
+ $('#hdr').innerHTML=`<span class="title">盘感练习终端</span><span class="muted">没有进行中的练习</span><span class="grow"></span><button class="btn primary" onclick="newDialog()">新开局</button>`;
+ $('#side').innerHTML=`<div class="empty">点击右上角「新开局」，或在对话里让 Claude 开一局。</div>`;
+ $('#pane').innerHTML='';$('#btabs').innerHTML='';
+ if(chart)chart.clear();
+}
+function renderHeader(){
+ const a=S.account,b=S.bars,n=b.ohlc.length,last=b.ohlc[n-1],chg=b.chg[n-1];
+ const dayTxt=S.day<=0?`第 ${S.day} 天（开局）`:`第 ${S.day} 天`;
+ $('#hdr').innerHTML=`<span class="title">${esc(S.name)}</span>
+ <span class="kv"><span>${dayTxt}</span><b class="num">剩余 ${S.remaining} 天</b></span>
+ <span class="kv"><span>收盘</span><b class="num ${cls(chg)}">${f2(last[3])}</b></span>
+ <span class="kv"><span>涨跌</span><b class="num ${cls(chg)}">${sg(chg)}</b></span>
+ <span class="kv"><span>量比</span><b class="num">${f2(b.vol_ratio[n-1])}</b></span>
+ <span class="kv"><span>净值</span><b class="num">${money(a.nav)}</b></span>
+ <span class="kv"><span>收益</span><b class="num ${cls(a.ret)}">${sg(a.ret)}</b></span>
+ <span class="kv"><span>同期指数</span><b class="num ${cls(a.bh)}">${sg(a.bh)}</b></span>
+ <span class="kv"><span>仓位</span><b class="num">${a.weight}%</b></span>
+ <span class="grow"></span>
+ ${S.finished?'':`<button class="btn primary" id="nextBtn" title="推进一天">下一天<kbd>→</kbd></button>
+ <button class="btn" onclick="ffDialog()">快进…</button>
+ <button class="btn" onclick="endDialog()">结束本局</button>`}
+ <button class="btn" onclick="newDialog()">新开局</button>
+ <button class="btn" id="themeBtn" title="切换明暗">◐</button>`;
+ const nb=$('#nextBtn');if(nb)nb.onclick=nextDay;
+ $('#themeBtn').onclick=()=>{const cur=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=cur;store('tp-theme',cur);render();};
+}
+
+function quoteSec(){
+ const i=S.ind,a=S.account;
+ const ma=[5,10,20,60,120].map(n=>`<span>MA${n}</span><b class="num">${f2(i.ma[n])}</b><span>偏离</span><b class="num ${cls(i.ma_dev[n])}">${sg(i.ma_dev[n])}</b>`).join('');
+ const ret=Object.entries(i.ret).map(([k,v])=>`<span>${k}日</span><b class="num ${cls(v)}">${sg(v)}</b>`).join('');
+ return `<div class="sec"><h3>指标<span class="hint">只用已放出的 K 线</span></h3><div class="grid2">${ma}
+ <span>DIF</span><b class="num">${f2(i.dif)}</b><span>DEA</span><b class="num">${f2(i.dea)}</b>
+ <span>MACD柱</span><b class="num ${cls(i.macd)}">${f2(i.macd)}</b><span>前一日</span><b class="num">${f2(i.macd_prev)}</b>
+ <span>RSI6</span><b class="num">${i.rsi6??'-'}</b><span>RSI14</span><b class="num">${i.rsi14??'-'}</b>
+ <span>K/D</span><b class="num">${i.k??'-'}/${i.d??'-'}</b><span>J</span><b class="num">${i.j??'-'}</b>
+ <span>布林%b</span><b class="num">${f2(i.pctb)}</b><span>带宽</span><b class="num">${f2(i.bandwidth)}%</b>
+ <span>ATR14</span><b class="num">${f2(i.atr14)}</b><span>ATR%</span><b class="num">${f2(i.atr_pct)}%</b>
+ <span>量比20</span><b class="num">${f2(i.vol_ratio)}</b><span>量比5</span><b class="num">${f2(i.vol_ratio5)}</b>
+ ${ret}<span>距高点</span><b class="num ${cls(i.dd_from_high)}">${sg(i.dd_from_high)}</b>
+ <span>PE分位</span><b class="num">${i.pe_pct==null?'无':i.pe_pct+'%'}</b></div></div>`;
+}
+function peersSec(){
+ const pal=peerPalette();
+ const rows=S.peers.map((p,k)=>`<div class="peer"><span><i class="dot" style="background:${pal[k%pal.length]}"></i>${esc(p.name)}</span>
+ <span class="num"><span class="${cls(p.chg)}">${sg(p.chg)}</span> <span class="muted">第0天起 </span><span class="${cls(p.since0)}">${sg(p.since0)}</span>
+ ${S.finished?'':`<span class="x" title="移出每日关注" onclick="unwatch('${p.code}')">✕</span>`}</span></div>`).join('')||'<div class="hint">无</div>';
+ const opts=Object.entries(S.names).filter(([c])=>c!==S.code&&!S.peers.some(p=>p.code===c)).map(([c,n])=>`<option value="${c}">${esc(n)}（${c}）</option>`).join('');
+ return `<div class="sec"><h3>同期指数</h3>${rows}${S.finished?'':`<div class="row" style="margin-top:6px"><select id="peerSel" style="flex:1"><option value="">添加同期指数…</option>${opts}</select><button class="btn" onclick="addPeer()">添加</button></div>
+ <div class="hint">行业或新指数的成立时间可能暴露大致年代；该时段数据不完整的指数不会显示。</div>`}</div>`;
+}
+function orderSec(){
+ if(S.finished)return `<div class="banner">本局已结束。回到对话让 Claude 揭晓时间段并复盘。</div>`;
+ const t=otab,curW=S.account.weight/100,last=S.decisions[S.decisions.length-1]||{};
+ const dv=t==='buy'?'long':t==='sell'?(S.allow_short?'short':'neutral'):(last.view||'neutral');
+ let targets;
+ if(t==='buy')targets=[[0.25,'25%'],[0.5,'50%'],[0.75,'75%'],[1,'满仓']].filter(x=>x[0]>curW+1e-6);
+ else if(t==='sell'){targets=[[0.75,'75%'],[0.5,'50%'],[0.25,'25%'],[0,'清仓']].filter(x=>x[0]<curW-1e-6);
+  if(S.allow_short)targets=targets.concat([[-0.25,'空25%'],[-0.5,'空50%'],[-1,'空满']].filter(x=>x[0]<curW-1e-6));}
+ const head=`<div class="tabs"><button class="${t==='buy'?'on b':''}" data-ot="buy">买入<kbd>F1</kbd></button><button class="${t==='sell'?'on s':''}" data-ot="sell">卖出<kbd>F2</kbd></button><button class="${t==='keep'?'on':''}" data-ot="keep">观点/止损<kbd>F3</kbd></button></div>`;
+ let body='';
+ if(t!=='keep'){
+  body+=`<div class="row"><label>目标仓位</label><div class="chips">${targets.map(([v,l])=>`<span class="chip" data-tw="${v}">${l}</span>`).join('')||'<span class="hint">已到边界</span>'}</div></div>
+  <div class="row"><label></label><input type="number" id="oTarget" step="5" min="${S.allow_short?-100:0}" max="100" placeholder="%"><span class="hint">当前 ${S.account.weight}% → 目标 %</span></div>
+  <div class="row"><label>成交</label><div class="chips">${['open','close','limit'].map(f=>`<span class="chip${f==='open'?' on':''}" data-fill="${f}">${FILL_CN[f]}</span>`).join('')}</div></div>
+  <div class="row" id="limRow" style="display:none"><label>限价</label><input type="number" id="oLimit" step="0.01"><label style="width:auto">有效</label><input type="number" id="oValid" value="1" min="1" style="width:56px"><span class="hint">天</span></div>
+  <div class="row" id="condRow" style="display:none"><label>收盘条件</label><select id="oCondType"><option value="">无</option><option value="above">收盘高于</option><option value="below">收盘低于</option></select><input type="number" id="oCond" step="0.01"></div>`;
+ }
+ body+=`<div class="row"><label>止损</label><input type="number" id="oStop" step="0.01" placeholder="${S.account.stop??'未设'}"><span class="hint" id="stopHint"></span></div>
+ <div class="row"><label>止盈</label><input type="number" id="oTp" step="0.01" placeholder="${S.account.tp??'未设'}"><span class="hint" id="tpHint"></span></div>
+ <div class="row"><label></label><label class="muted" style="width:auto"><input type="checkbox" id="oClearStop"> 取消止损</label><label class="muted" style="width:auto"><input type="checkbox" id="oClearTp"> 取消止盈</label></div>
+ <div class="row"><label>观点</label><div class="chips">${['long','short','neutral'].map(v=>`<span class="chip${v===dv?' on':''}" data-view="${v}">${VIEW_CN[v]}</span>`).join('')}</div></div>
+ <div class="row"><label>置信度</label><div class="chips">${[1,2,3,4,5].map(v=>`<span class="chip${v===(last.conf||3)?' on':''}" data-conf="${v}">${v}</span>`).join('')}</div></div>
+ <div><textarea id="oNote" placeholder="理由（必填）：看到了什么、计划怎么做、什么情况说明看错"></textarea></div>
+ <div class="err" id="oErr"></div>
+ <div class="row"><button class="btn ${t==='buy'?'buy':t==='sell'?'sell':'primary'}" style="flex:1" id="oSubmit">${t==='buy'?'买入':t==='sell'?'卖出':'记录'}<kbd>Ctrl+Enter</kbd></button></div>`;
+ return `<div class="sec" style="padding:0">${head}<div class="form">${body}</div></div>`;
+}
+function renderSide(){
+ $('#side').innerHTML=orderSec()+quoteSec()+peersSec();
+ const side=$('#side');
+ side.querySelectorAll('[data-ot]').forEach(b=>b.onclick=()=>{otab=b.dataset.ot;renderSide();});
+ side.querySelectorAll('[data-tw]').forEach(c=>c.onclick=()=>{$('#oTarget').value=Math.round(+c.dataset.tw*100);side.querySelectorAll('[data-tw]').forEach(x=>x.classList.toggle('on',x===c));});
+ side.querySelectorAll('[data-fill]').forEach(c=>c.onclick=()=>{side.querySelectorAll('[data-fill]').forEach(x=>x.classList.toggle('on',x===c));$('#limRow').style.display=c.dataset.fill==='limit'?'flex':'none';$('#condRow').style.display=c.dataset.fill==='close'?'flex':'none';});
+ side.querySelectorAll('[data-view]').forEach(c=>c.onclick=()=>side.querySelectorAll('[data-view]').forEach(x=>x.classList.toggle('on',x===c)));
+ side.querySelectorAll('[data-conf]').forEach(c=>c.onclick=()=>side.querySelectorAll('[data-conf]').forEach(x=>x.classList.toggle('on',x===c)));
+ const hint=(inp,out)=>{const el=$(inp);if(!el)return;el.oninput=()=>{const v=+el.value,c=S.bars.ohlc[S.bars.ohlc.length-1][3],atr=S.ind.atr14;
+  $(out).textContent=el.value?`距收盘 ${sg((v/c-1)*100)}${atr?'，'+(Math.abs(v-c)/atr).toFixed(1)+' ATR':''}`:'';};};
+ hint('#oStop','#stopHint');hint('#oTp','#tpHint');
+ const sb=$('#oSubmit');if(sb)sb.onclick=submitOrder;
+}
+
+// ---------------------------------------------------------------- 下单
+function sel(attr){const e=$('#side').querySelector(`[data-${attr}].on`);return e?e.dataset[attr]:null;}
+function buildOrder(){
+ const argv=['order'],sum=[];
+ const view=sel('view'),conf=sel('conf'),note=$('#oNote').value.trim();
+ if(!view)return {err:'选择观点'};
+ if(!note)return {err:'请写下理由，复盘要用'};
+ if(otab!=='keep'){
+  const tv=$('#oTarget').value;
+  if(tv==='')return {err:'选择或填写目标仓位'};
+  const tw=+tv/100;argv.push('--target',String(tw));
+  const fill=sel('fill')||'open';argv.push('--fill',fill);
+  sum.push(`仓位 ${S.account.weight}% → ${Math.round(tw*100)}%，${FILL_CN[fill]}成交`);
+  if(fill==='limit'){const l=$('#oLimit').value;if(!l)return {err:'填写限价'};argv.push('--limit',l,'--valid',$('#oValid').value||'1');sum.push(`限价 ${l}，有效 ${$('#oValid').value||1} 天`);}
+  if(fill==='close'){const ct=$('#oCondType').value,cv=$('#oCond').value;
+   if(ct){if(!cv)return {err:'填写收盘条件价'};argv.push(ct==='above'?'--if-close-above':'--if-close-below',cv);sum.push(`条件：收盘${ct==='above'?'高于':'低于'} ${cv}`);}}
+ }
+ const st=$('#oStop').value,tp=$('#oTp').value;
+ if($('#oClearStop').checked){argv.push('--stop','none');sum.push('取消止损');}else if(st){argv.push('--stop',st);sum.push(`止损 ${st}`);}
+ if($('#oClearTp').checked){argv.push('--tp','none');sum.push('取消止盈');}else if(tp){argv.push('--tp',tp);sum.push(`止盈 ${tp}`);}
+ argv.push('--view',view,'--conf',conf||'3','--note',note);
+ sum.push(`观点 ${VIEW_CN[view]} / 置信度 ${conf||3}`);
+ if(otab==='keep'&&!st&&!tp&&!$('#oClearStop').checked&&!$('#oClearTp').checked)sum.unshift('只记录观点，不改仓位和止损');
+ return {argv,sum,note};
+}
+function submitOrder(){
+ const o=buildOrder();$('#oErr').textContent=o.err||'';if(o.err)return;
+ confirmDlg(otab==='buy'?'确认买入':otab==='sell'?'确认卖出':'确认记录',
+  `<div>${o.sum.map(esc).join('<br>')}</div><div class="hint">理由：${esc(o.note)}</div>`,
+  async()=>{const j=await api(o.argv,{toast:out=>out.split('\n')[0]});if(j&&j.ok){otab='keep';renderSide();}});
+}
+function cancelPending(){
+ const last=S.decisions[S.decisions.length-1]||{view:'neutral',conf:3};
+ confirmDlg('撤单','撤销待执行订单，仓位保持不变。',()=>api(['order','--target',String(S.account.weight_exact),'--view',last.view,'--conf',String(last.conf),'--note','撤单'],{toast:()=>'已撤单'}));
+}
+
+// ---------------------------------------------------------------- 推进
+async function nextDay(){
+ if(!S||S.finished)return;
+ const j=await api(['next']);if(j&&j.ok)announce(j.output);
+}
+function announce(out){
+ const lines=out.split('\n').filter(l=>/成交|触发|条件|失效|取消|练习期已到/.test(l));
+ if(lines.length){toast(lines.join('\n'),7000);btab='msg';renderBottom();}
+}
+function ffDialog(){
+ dlg('快进',`<div class="row"><label>天数</label><input type="number" id="ffN" min="1" value="5"></div>
+ <div class="row"><label>直到</label><input type="text" id="ffU" style="flex:1" placeholder="可选，如 close<ma20 或 macd>0 and prev_macd<=0"></div>
+ <div class="hint">遇到成交、止损止盈、规则触发或条件成立会提前停下。变量：open high low close chg vol vol_ratio vol_ratio5 ma5 ma10 ma20 ma60 ma120 dif dea macd rsi6 rsi14 k d j boll_up boll_low pctb bandwidth atr14，加 prev_ 取前一日。</div>`,
+ [['取消',null],['快进',async()=>{const n=$('#ffN').value,u=$('#ffU').value.trim(),argv=['next'];if(n)argv.push('--n',n);if(u)argv.push('--until',u);closeDlg();const j=await api(argv);if(j&&j.ok)announce(j.output);}]]);
+}
+function endDialog(){confirmDlg('结束本局','按当前收盘价平仓并结束。结束后回到对话让 Claude 揭晓与复盘。',async()=>{await api(['end'],{toast:o=>o});});}
+function newDialog(){
+ const names=S&&S.names?S.names:{};
+ const opts=Object.entries(names).map(([c,n])=>`<option value="${c}">${esc(n)}（${c}）</option>`).join('');
+ dlg('新开局',`${S&&S.session&&!S.finished?'<div class="banner">当前这局还没结束，新开局后它会留在会话目录里，但不再是当前练习。</div>':''}
+ <div class="row"><label>指数</label><select id="nIdx" style="flex:1"><option value="">宽基池随机</option><option value="__all">全部指数随机</option>${opts}</select></div>
+ <div class="row"><label>行情</label><select id="nReg"><option value="any">不限</option><option value="up">单边上涨</option><option value="down">单边下跌</option><option value="range">震荡</option><option value="v">急跌反弹</option><option value="mixed">温和趋势/混合</option></select></div>
+ <div class="row"><label>练习期</label><input type="number" id="nDays" value="40" min="5"><span class="hint">交易日</span></div>
+ <div class="row"><label>历史</label><input type="number" id="nHist" value="160" min="60"><span class="hint">根 K 线</span></div>
+ <div class="row"><label></label><label class="muted" style="width:auto"><input type="checkbox" id="nShort"> 允许做空</label></div>
+ <div class="hint">指定行业或新指数时，指数成立时间本身会暴露大致年代。</div>`,
+ [['取消',null],['开局',async()=>{const argv=['new','--days',$('#nDays').value,'--hist',$('#nHist').value,'--regime',$('#nReg').value];
+  const ix=$('#nIdx').value;if(ix==='__all')argv.push('--pool','all');else if(ix)argv.push('--index',ix);if($('#nShort').checked)argv.push('--short');
+  closeDlg();zoom={span:120,atEnd:true};const j=await api(argv);if(j&&j.ok){otab='buy';btab='pos';render();toast(j.output.split('\n')[0]);}}]]);
+}
+function addPeer(){const c=$('#peerSel').value;if(c)api(['peer',c]);}
+function unwatch(code){api(['watch',S.peers.filter(p=>p.watch&&p.code!==code).map(p=>p.code).join(',')||' ']);}
+
+// ---------------------------------------------------------------- 对话框
+function dlg(title,html,buttons){
+ $('#dlgHd').textContent=title;$('#dlgBd').innerHTML=html;$('#dlgFt').innerHTML='';
+ buttons.forEach(([label,fn],k)=>{const b=document.createElement('button');b.className='btn'+(k===buttons.length-1?' primary':'');b.textContent=label;b.onclick=fn||closeDlg;$('#dlgFt').appendChild(b);});
+ $('#dlg').showModal();
+}
+function closeDlg(){$('#dlg').close();}
+function confirmDlg(title,html,fn){dlg(title,html,[['取消',null],['确认',async()=>{closeDlg();await fn();}]]);}
+
+// ---------------------------------------------------------------- 图表
+let chart=null;
+function peerPalette(){return [css('--accent'),css('--blue'),css('--violet'),css('--cyan'),'#e07b39'];}
+function drawKey(){return 'tp-draw-'+(S?S.session:'');}
+function drawings(){return store(drawKey())||[];}
+function renderChart(){
+ if(!chart){chart=echarts.init($('#chart'));bindChart();}
+ const b=S.bars,labels=b.day.map(String),n=labels.length,up=css('--up'),dn=css('--down'),mu=css('--muted'),ln=css('--line'),fg=css('--fg');
+ const ov=$('#ov').value,subs=[$('#sub1').value,$('#sub2').value];
+ const L=(name,data,color,extra)=>Object.assign({type:'line',name,data,symbol:'none',color,lineStyle:{width:1,color},emphasis:{disabled:true}},extra||{});
+ const grids=[{left:62,right:62,top:26,bottom:'38%'},{left:62,right:62,top:'64%',height:'15%'},{left:62,right:62,top:'82%',height:'13%'}];
+ const xa=grids.map((g,i)=>({type:'category',data:labels,gridIndex:i,boundaryGap:true,axisLabel:{show:i===2,color:mu},axisTick:{show:false},axisLine:{lineStyle:{color:ln}},
+  axisPointer:{label:{show:i===2,formatter:p=>'第 '+p.value+' 天'}}}));
+ const ya=grids.map((g,i)=>({scale:true,gridIndex:i,position:'right',splitNumber:i?2:5,splitLine:{lineStyle:{color:ln,type:'dashed'}},axisLabel:{color:mu,fontSize:11}}));
+ // 主图价位线：止损、止盈、均价、挂单、手画
+ const ml=[],a=S.account,po=S.pending;
+ const hl=(y,name,color,type)=>ml.push({yAxis:y,name,lineStyle:{color,type:type||'dashed',width:1},label:{color,formatter:name+' {c}',position:'insideEndTop',fontSize:11}});
+ if(a.stop)hl(a.stop,'止损',dn);
+ if(a.tp)hl(a.tp,'止盈',up);
+ if(S.position)hl(S.position.avg_cost,'均价',fg,'dotted');
+ if(po&&po.limit)hl(po.limit,'限价',css('--accent'));
+ if(po&&po.if_above!=null)hl(po.if_above,'条件>',css('--accent'));
+ if(po&&po.if_below!=null)hl(po.if_below,'条件<',css('--accent'));
+ const cy=css('--cyan');
+ for(const d of drawings()){
+  if(d.k==='h')ml.push({yAxis:d.y,name:'',lineStyle:{color:cy,type:'solid',width:1},label:{color:cy,formatter:'{c}',position:'insideEndTop',fontSize:11}});
+  else if(d.k==='t'){const [p1,p2]=d.pts,slope=(p2[1]-p1[1])/(p2[0]-p1[0]||1),x2=n-1;
+   ml.push([{coord:[labels[p1[0]],p1[1]],lineStyle:{color:cy,type:'solid',width:1},label:{show:false}},{coord:[labels[x2]??labels[p2[0]],+(p1[1]+slope*(x2-p1[0])).toFixed(2)]}]);}
+  else if(d.k==='f'){const [p1,p2]=d.pts,h=p2[1]-p1[1];
+   for(const r of [0,0.236,0.382,0.5,0.618,0.786,1]){const y=+(p2[1]-h*r).toFixed(2);
+    ml.push([{coord:[labels[Math.min(p1[0],p2[0])],y],lineStyle:{color:css('--violet'),type:r===0||r===1?'solid':'dashed',width:1},label:{show:true,position:'end',color:css('--violet'),formatter:(r*100).toFixed(1)+'% '+y,fontSize:10}},{coord:[labels[n-1],y]}]);}}
+ }
+ const marks=S.trades.map(t=>{const isUp=t.to_w>t.from_w;return {coord:[String(t.day),t.price],value:isUp?'B':'S',itemStyle:{color:isUp?up:dn},symbolRotate:isUp?0:180,label:{offset:[0,isUp?0:4]}};});
+ const start=S.hist-1;
+ const series=[{type:'candlestick',name:'K',data:b.ohlc.map(r=>[r[0],r[3],r[2],r[1]]),barMaxWidth:14,
+  itemStyle:{color:'transparent',color0:dn,borderColor:up,borderColor0:dn,borderWidth:1},
+  markPoint:{symbol:'pin',symbolSize:24,data:marks,label:{fontSize:10,color:'#fff'}},
+  markLine:{symbol:'none',silent:true,data:ml},
+  markArea:{silent:true,itemStyle:{color:'rgba(120,130,200,0.06)'},data:[[{xAxis:labels[start]},{xAxis:labels[n-1]}]]}}];
+ if(ov==='ma'){const cols={5:'#e8e8e8',10:css('--accent'),20:css('--violet'),60:css('--blue'),120:css('--cyan')};
+  if(document.documentElement.dataset.theme==='light')cols[5]='#333';
+  for(const k of [5,10,20,60,120])series.push(L('MA'+k,b['ma'+k],cols[k]));}
+ else if(ov==='boll'){series.push(L('MID',b.ma20,css('--accent')),L('UPPER',b.boll_up,css('--violet')),L('LOWER',b.boll_low,css('--violet')));}
+ if($('#showPeers').checked){const pal=peerPalette();S.peers.forEach((p,k)=>series.push(L(p.name,p.norm,pal[k%pal.length],{lineStyle:{width:1.2,color:pal[k%pal.length],type:'dashed'}})));}
+ if($('#showNav').checked){const navl=Array(S.hist-1).fill(null).concat(S.nav.map(x=>+(x.nav/1e6*b.ohlc[start][3]).toFixed(2)));series.push(L('净值(换算)',navl,fg,{lineStyle:{width:1.5,color:fg,type:'dotted'}}));}
+ subs.forEach((kind,k)=>{const gi=k+1,o={xAxisIndex:gi,yAxisIndex:gi};
+  if(kind==='VOL'){series.push(Object.assign({type:'bar',name:'VOL',barMaxWidth:14,data:b.vol.map((v,i)=>({value:v,itemStyle:{color:b.ohlc[i][3]>=b.ohlc[i][0]?up:dn}}))},o));
+   const m5=b.vol.map((v,i)=>i<4?null:+(b.vol.slice(i-4,i+1).reduce((x,y)=>x+y,0)/5).toFixed(1));series.push(L('VMA5',m5,css('--accent'),o));}
+  else if(kind==='MACD'){series.push(Object.assign({type:'bar',name:'MACD',barMaxWidth:4,data:b.macd.map(v=>v==null?null:{value:v,itemStyle:{color:v>=0?up:dn}})},o),L('DIF',b.dif,'#e8e8e8',o),L('DEA',b.dea,css('--accent'),o));
+   if(document.documentElement.dataset.theme==='light')series[series.length-2].lineStyle.color=series[series.length-2].color='#333';}
+  else if(kind==='KDJ'){series.push(L('K',b.k,css('--accent'),o),L('D',b.d,css('--blue'),o),L('J',b.j,css('--violet'),o));}
+  else if(kind==='RSI'){series.push(L('RSI6',b.rsi6,css('--accent'),Object.assign({markLine:{symbol:'none',silent:true,data:[{yAxis:70},{yAxis:30}],lineStyle:{color:mu,type:'dashed',width:1},label:{color:mu,fontSize:10}}},o)),L('RSI14',b.rsi14,css('--blue'),o));
+   Object.assign(ya[gi],{scale:false,min:0,max:100,interval:50});}
+ });
+ // 缩放：在最右端时跟随新 K 线，否则保持用户位置
+ let sv,ev;
+ if(zoom.atEnd||zoom.start==null){ev=n-1;sv=Math.max(0,n-zoom.span);}else{sv=zoom.start;ev=Math.min(n-1,zoom.end);}
+ chart.setOption({backgroundColor:'transparent',animation:false,grid:grids,xAxis:xa,yAxis:ya,series,
+  axisPointer:{link:[{xAxisIndex:'all'}],label:{backgroundColor:css('--panel2'),color:fg}},
+  tooltip:{trigger:'axis',showContent:false,axisPointer:{type:'cross',crossStyle:{color:mu},lineStyle:{color:mu}}},
+  dataZoom:[{type:'inside',xAxisIndex:[0,1,2],startValue:sv,endValue:ev,minValueSpan:20}]},{notMerge:true});
+ showInfo(n-1);
+}
+function bindChart(){
+ chart.on('dataZoom',()=>{const dz=chart.getOption().dataZoom[0],n=S.bars.day.length;
+  const s=Math.round(dz.startValue),e=Math.round(dz.endValue);zoom={span:e-s+1,atEnd:e>=n-1,start:s,end:e};});
+ chart.on('updateAxisPointer',ev=>{const ax=(ev.axesInfo||[]).find(x=>x.axisDim==='x');if(ax!=null)showInfo(ax.value);});
+ chart.getZr().on('globalout',()=>showInfo(S.bars.day.length-1));
+ chart.getZr().on('click',ev=>{
+  if(!draw)return;const pt=[ev.offsetX,ev.offsetY];
+  if(!chart.containPixel({gridIndex:0},pt))return;
+  const [xi,y]=chart.convertFromPixel({gridIndex:0},pt);const p=[Math.round(xi),+(+y).toFixed(2)];
+  draw.pts.push(p);
+  const need=draw.kind==='h'?1:2;
+  if(draw.pts.length>=need){const list=drawings();
+   list.push(draw.kind==='h'?{k:'h',y:p[1]}:{k:draw.kind,pts:draw.pts.slice(0,2).sort((u,v)=>u[0]-v[0])});
+   if(draw.kind==='f'){/* 黄金分割按点击顺序：起点 → 终点 */list[list.length-1].pts=draw.pts.slice(0,2);}
+   store(drawKey(),list);setDraw(null);renderChart();}
+  else $('#drawhint').textContent='再点击第二个点（Esc 取消）';
+ });
+ addEventListener('resize',()=>chart.resize());
+}
+function showInfo(i){
+ if(!S||!S.bars)return;const b=S.bars;i=Math.max(0,Math.min(b.day.length-1,+i));const r=b.ohlc[i];if(!r)return;
+ const prev=i>0?b.ohlc[i-1][3]:r[0],c=v=>cls(v-prev);
+ $('#info').innerHTML=`第 ${b.day[i]} 天 开 <span class="${c(r[0])}">${f2(r[0])}</span> 高 <span class="${c(r[1])}">${f2(r[1])}</span> 低 <span class="${c(r[2])}">${f2(r[2])}</span> 收 <span class="${c(r[3])}">${f2(r[3])}</span> <span class="${cls(b.chg[i])}">${sg(b.chg[i])}</span> 量 ${b.vol[i]??'-'} 量比 ${f2(b.vol_ratio[i])}`;
+}
+function setDraw(kind){
+ draw=kind?{kind,pts:[]}:null;
+ document.querySelectorAll('[data-draw]').forEach(b=>b.classList.toggle('on',b.dataset.draw===kind));
+ $('#drawhint').textContent=kind?{h:'点击主图价位画水平线',t:'点击趋势线第一个点',f:'点击波段起点'}[kind]+'（Esc 取消）':'';
+}
+document.querySelectorAll('[data-draw]').forEach(b=>b.onclick=()=>setDraw(draw&&draw.kind===b.dataset.draw?null:b.dataset.draw));
+$('#clearDraw').onclick=()=>{store(drawKey(),[]);renderChart();};
+['#ov','#sub1','#sub2','#showPeers','#showNav'].forEach(s=>$(s).onchange=()=>{store('tp-view',{ov:$('#ov').value,sub1:$('#sub1').value,sub2:$('#sub2').value,peers:$('#showPeers').checked,nav:$('#showNav').checked});if(S&&S.session)renderChart();});
+$('#levelsBtn').onclick=async()=>{const j=await api(['levels']);if(j&&j.ok){btab='msg';renderBottom();}};
+$('#indBtn').onclick=async()=>{const j=await api(['ind']);if(j&&j.ok){btab='msg';renderBottom();}};
+
+// ---------------------------------------------------------------- 底部页签
+const BTABS=[['pos','持仓'],['ord','委托'],['trd','成交'],['dec','决策记录'],['nav','资金曲线'],['rule','监控规则'],['msg','消息']];
+function renderBottom(){
+ if(!S||!S.session)return;
+ $('#btabs').innerHTML=BTABS.map(([k,l])=>`<button class="${k===btab?'on':''}" data-bt="${k}">${l}${k==='ord'&&S.pending?' (1)':''}${k==='trd'?' ('+S.trades.length+')':''}</button>`).join('');
+ $('#btabs').querySelectorAll('[data-bt]').forEach(b=>b.onclick=()=>{btab=b.dataset.bt;renderBottom();});
+ const pane=$('#pane'),a=S.account,c=S.bars.ohlc[S.bars.ohlc.length-1][3];
+ if(btab==='pos'){
+  const p=S.position;
+  pane.innerHTML=`<table><tr><th>方向</th><th>仓位</th><th>均价</th><th>现价</th><th>市值</th><th>浮动盈亏</th><th>盈亏%</th><th>止损</th><th>止损距离</th><th>止盈</th><th>开仓日</th><th>可用资金</th><th>已实现</th><th>累计成本</th></tr>
+  <tr>${p?`<td class="${p.side==='long'?'up':'down'}">${p.side==='long'?'多':'空'}</td><td class="num">${a.weight}%</td><td class="num">${f2(p.avg_cost)}</td><td class="num">${f2(c)}</td><td class="num">${money(p.market_value)}</td>
+  <td class="num ${cls(p.float_pnl)}">${money(p.float_pnl)}</td><td class="num ${cls(p.float_pct)}">${sg(p.float_pct)}</td>`:`<td>空仓</td><td class="num">0%</td><td>-</td><td class="num">${f2(c)}</td><td>-</td><td>-</td><td>-</td>`}
+  <td class="num">${a.stop??'-'}</td><td class="num">${a.stop?sg((a.stop/c-1)*100)+(a.stop_atr!=null?'（'+a.stop_atr+' ATR）':''):'-'}</td><td class="num">${a.tp??'-'}</td><td class="num">${p&&p.open_day!=null?'第 '+p.open_day+' 天':'-'}</td>
+  <td class="num">${money(a.cash)}</td><td class="num ${cls(a.realized)}">${money(a.realized)}</td><td class="num">${money(a.costs)}</td></tr></table>
+  ${p&&!a.stop?'<div class="banner" style="margin:8px">当前持仓没有止损。</div>':''}`;
+ }else if(btab==='ord'){
+  const o=S.pending;
+  pane.innerHTML=o?`<table><tr><th>下单日</th><th>目标仓位</th><th>成交方式</th><th>限价/有效</th><th>收盘条件</th><th>成交后止损</th><th>成交后止盈</th><th></th></tr>
+  <tr><td class="num">第 ${o.placed_day} 天</td><td class="num">${pctw(o.target)}</td><td>${FILL_CN[o.fill]}</td><td class="num">${o.limit?o.limit+' / '+o.valid+' 天':'-'}</td>
+  <td class="num">${o.if_above!=null?'> '+o.if_above:o.if_below!=null?'< '+o.if_below:'-'}</td><td class="num">${o.stop??'-'}</td><td class="num">${o.tp??'-'}</td>
+  <td>${S.finished?'':'<button class="btn" onclick="cancelPending()">撤单</button>'}</td></tr></table>`:'<div class="empty">没有待执行订单</div>';
+ }else if(btab==='trd'){
+  pane.innerHTML=S.trades.length?`<table><tr><th>练习日</th><th>方向</th><th>成交价</th><th>仓位变化</th><th>成本</th><th>原因</th></tr>${[...S.trades].reverse().map(t=>`<tr><td class="num">第 ${t.day} 天</td><td class="${t.to_w>t.from_w?'up':'down'}">${t.to_w>t.from_w?'买入':'卖出'}</td><td class="num">${f2(t.price)}</td><td class="num">${pctw(t.from_w)} → ${pctw(t.to_w)}</td><td class="num">${money(t.cost)}</td><td>${esc(t.reason)}</td></tr>`).join('')}</table>`:'<div class="empty">还没有成交</div>';
+ }else if(btab==='dec'){
+  pane.innerHTML=S.decisions.length?`<table><tr><th>练习日</th><th>收盘</th><th>观点</th><th>置信度</th><th>动作</th><th>止损</th><th>止盈</th><th>理由</th></tr>${[...S.decisions].reverse().map(d=>`<tr><td class="num">第 ${d.day} 天</td><td class="num">${f2(d.close)}</td><td>${VIEW_CN[d.view]||d.view}</td><td class="num">${d.conf}</td>
+  <td>${d.target==null?'维持':pctw(d.weight_before)+' → '+pctw(d.target)+' '+(FILL_CN[d.fill]||'')+(d.limit?' '+d.limit:'')}</td><td class="num">${d.stop??'-'}</td><td class="num">${d.tp??'-'}</td><td class="wrap">${esc(d.note)}</td></tr>`).join('')}</table>`:'<div class="empty">还没有决策记录</div>';
+ }else if(btab==='nav'){
+  pane.innerHTML='<div id="navchart"></div>';
+  const nc=echarts.init($('#navchart')),mu=css('--muted'),ln=css('--line'),base=S.nav[0].close;
+  nc.setOption({backgroundColor:'transparent',animation:false,grid:{left:56,right:20,top:24,bottom:24},legend:{top:0,textStyle:{color:mu}},tooltip:{trigger:'axis',valueFormatter:v=>v==null?'-':v.toFixed(2)+'%'},
+   xAxis:{type:'category',data:S.nav.map(x=>String(x.day)),axisLabel:{color:mu},axisLine:{lineStyle:{color:ln}}},
+   yAxis:{scale:true,axisLabel:{color:mu,formatter:'{value}%'},splitLine:{lineStyle:{color:ln,type:'dashed'}}},
+   series:[{type:'line',name:'账户',symbol:'none',data:S.nav.map(x=>+((x.nav/1e6-1)*100).toFixed(2)),color:css('--accent')},
+    {type:'line',name:'同期指数',symbol:'none',data:S.nav.map(x=>+((x.close/base-1)*100).toFixed(2)),color:css('--blue')},
+    {type:'bar',name:'仓位',data:S.nav.map(x=>+(x.w*100).toFixed(1)),color:'rgba(140,140,160,0.25)',yAxisIndex:0,tooltip:{valueFormatter:v=>v+'%'}}]});
+ }else if(btab==='rule'){
+  pane.innerHTML=`${S.finished?'':`<div class="row" style="padding:8px 12px"><input type="text" id="rName" placeholder="名称，如 转多" style="width:120px"><input type="text" id="rExpr" placeholder="表达式，如 macd>0 and prev_macd<=0" style="flex:1"><button class="btn" id="rAdd">添加规则</button></div>`}
+  ${S.rules.length?`<table><tr><th>状态</th><th>名称</th><th>表达式</th><th>设立</th><th>触发日</th><th></th></tr>${S.rules.map(r=>`<tr><td>${r.active?'监控中':'已停用'}</td><td>${esc(r.name)}</td><td><code>${esc(r.expr)}</code></td><td class="num">第 ${r.created_day} 天</td><td class="num">${r.triggers.join('、')||'无'}</td><td>${r.active&&!S.finished?`<button class="btn" data-off="${esc(r.name)}">停用</button>`:''}</td></tr>`).join('')}</table>`:'<div class="empty">没有监控规则。规则触发时快进会停下。</div>'}`;
+  const ra=$('#rAdd');if(ra)ra.onclick=()=>{const nm=$('#rName').value.trim(),ex=$('#rExpr').value.trim();if(nm&&ex)api(['rule','add','--name',nm,'--expr',ex]);};
+  pane.querySelectorAll('[data-off]').forEach(b=>b.onclick=()=>api(['rule','off','--name',b.dataset.off]));
+ }else if(btab==='msg'){
+  const ev=[...S.events].reverse().map(e=>`第 ${e.day} 天：${e.msg}`).join('\n');
+  pane.innerHTML=(logs.length?logs.map(l=>`<pre><span class="muted">[${l.at}] ${esc(l.cmd.length>80?l.cmd.slice(0,80)+'…':l.cmd)}</span>${l.ok?'':' <span class="up">失败</span>'}\n${esc(l.out)}</pre>`).join(''):'')+
+   `<pre><span class="muted">成交与触发事件</span>\n${esc(ev||'无')}</pre>`;
+ }
+}
+
+// ---------------------------------------------------------------- 快捷键
+addEventListener('keydown',e=>{
+ if($('#dlg').open){if(e.key==='Enter'&&!(e.target.tagName==='TEXTAREA')){const bs=$('#dlgFt').querySelectorAll('button');bs[bs.length-1].click();e.preventDefault();}return;}
+ if(e.key==='Escape'){setDraw(null);return;}
+ if(e.ctrlKey&&e.key==='Enter'){const b=$('#oSubmit');if(b){b.click();e.preventDefault();}return;}
+ if(['F1','F2','F3'].includes(e.key)){e.preventDefault();if(!S||S.finished)return;otab={F1:'buy',F2:'sell',F3:'keep'}[e.key];renderSide();const t=$('#oTarget')||$('#oStop');if(t)t.focus();return;}
+ const typing=['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName);
+ if(!typing&&e.key==='ArrowRight'){e.preventDefault();nextDay();}
+});
+
+// ---------------------------------------------------------------- 启动
+(function init(){
+ const th=store('tp-theme');if(th)document.documentElement.dataset.theme=th;
+ const v=store('tp-view');if(v){$('#ov').value=v.ov||'ma';$('#sub1').value=v.sub1||'MACD';$('#sub2').value=v.sub2||'VOL';$('#showPeers').checked=!!v.peers;$('#showNav').checked=!!v.nav;}
+ load().catch(e=>toast('加载失败：'+e,8000));
+})();
+</script>
+</body>
+</html>

@@ -225,6 +225,27 @@ class TechnicalOverlay(BaseModel):
     notes: list[str]
 
 
+class OverlayGap(BaseModel):
+    """K 线上的一个严格跳空缺口（区间为两根 K 线之间的真空带）。"""
+
+    trade_date: date
+    direction: int
+    lower: float
+    upper: float
+    size_pct: float
+    fill_date: date | None = None
+
+
+class IndexGapOverlay(BaseModel):
+    """指数在显示区间内形成的严格跳空缺口及其回补日（回补只看截止日及之前的数据）。"""
+
+    index_code: str
+    start_date: date
+    end_date: date
+    min_gap_pct: float
+    gaps: list[OverlayGap]
+
+
 # --- 指数成分对比与行业构成（只读研究视图） ---
 
 ConstituentWeightBasis = Literal["index_weight", "circ_mv", "equal"]

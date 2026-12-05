@@ -147,3 +147,42 @@ class TestTechnicalOverlayApi:
         """越界参数与非法组合返回 422。"""
         response = client.get(f"/api/market-data/indexes/000300/technical-overlay?{query}")
         assert response.status_code == 422
+
+
+class TestGapOverlay:
+    def test_gaps_listed_with_fill_dates(self, fake_bars: list[Any]) -> None:
+        """区间内的缺口与 domain 识别一致，回补日不晚于截止日。"""
+        rows = _rows(60)
+        # 第 40 根整体上移 5% 形成向上缺口，第 45 根回到原位回补
+        for row in rows[40:45]:
+            row.high_price *= 1.05
+            row.low_price *= 1.05
+            row.close_price *= 1.05
+        fake_bars[:] = rows
+        service = TechnicalOverlayService(MagicMock())
+        result = service.gaps("000300", rows[30].trade_date, None, 1.0)
+        gap = next(g for g in result.gaps if g.trade_date == rows[40].trade_date)
+        assert gap.direction == 1
+        assert gap.lower == pytest.approx(rows[39].high_price, rel=1e-6)
+        assert gap.upper == pytest.approx(rows[40].low_price, rel=1e-6)
+        assert all(g.trade_date >= rows[30].trade_date for g in result.gaps)
+        early = service.gaps("000300", rows[30].trade_date, rows[42].trade_date, 1.0)
+        assert next(g for g in early.gaps if g.trade_date == rows[40].trade_date).fill_date is None
+        assert early.end_date == rows[42].trade_date
+
+    def test_start_after_end_raises(self, fake_bars: list[Any]) -> None:
+        """起始日晚于截止日报 422 语义异常。"""
+        with pytest.raises(TechnicalOverlayError):
+            TechnicalOverlayService(MagicMock()).gaps(
+                "000300", fake_bars[-1].trade_date + timedelta(days=5), None, 0.0
+            )
+
+    def test_route_semantics(self, client: TestClient, fake_bars: list[Any]) -> None:
+        """路由 200；没有日线时 404。"""
+        start = fake_bars[300].trade_date.isoformat()
+        resp = client.get(f"/api/market-data/indexes/000300/gap-overlay?start_date={start}")
+        assert resp.status_code == 200
+        assert resp.json()["index_code"] == "000300"
+        fake_bars.clear()
+        resp = client.get(f"/api/market-data/indexes/000300/gap-overlay?start_date={start}")
+        assert resp.status_code == 404

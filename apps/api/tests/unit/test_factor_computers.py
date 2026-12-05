@@ -537,7 +537,7 @@ class TestFactorTemplateRegistry:
     def test_default_registry_has_all_templates(self) -> None:
         """默认注册表应包含全部内置模板。"""
         registry = build_default_registry()
-        assert len(registry.all()) == 50
+        assert len(registry.all()) == 51
 
     def test_default_registry_template_ids(self) -> None:
         """默认注册表的 template_id 集合应包含全部内置模板。"""
@@ -556,6 +556,7 @@ class TestFactorTemplateRegistry:
             "trend_regime",
             "round_number_distance",
             "td_sequential",
+            "price_gap",
             "atr",
             "volatility",
             "volume_ratio",
@@ -659,7 +660,7 @@ class TestFactorTemplateRegistry:
         """自定义注册表与默认注册表互不影响。"""
         registry = FactorTemplateRegistry()
         assert registry.all() == []
-        assert len(build_default_registry().all()) == 50
+        assert len(build_default_registry().all()) == 51
 
 
 # ─── LowAmplitudeMomentumComputer（低振幅条件动量）──────────────────────────────

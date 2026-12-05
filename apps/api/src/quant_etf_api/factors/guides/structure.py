@@ -1,4 +1,4 @@
-"""技术结构类因子说明书：趋势线、水平支撑阻挡、形态事件、趋势环境、整数关口。"""
+"""技术结构类因子说明书：趋势线、水平支撑阻挡、形态事件、趋势环境、整数关口、TD 序列、跳空缺口。"""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ GUIDES: dict[str, FactorGuide] = {
         },
         chart_reading=(
             "时间序列为所选 output 的单分量折线；valid / broken 为 0/1 台阶。",
-            "趋势线本身可在指数详情页 K 线的「技术结构」叠加中查看，便于核对线画得是否合理。",
+            "在指数详情页 K 线添加本指标并选中，可直接看到趋势线与摆动点，便于核对线画得是否合理。",
             "distance_pct 由正值逐步收窄到 0 附近再反弹，即一次「回踩趋势线获得支撑」。",
         ),
         scenarios=("趋势跟踪中的持有 / 离场判断，经典画线交易的程序化。",),
@@ -101,7 +101,7 @@ GUIDES: dict[str, FactorGuide] = {
             ),
         },
         chart_reading=(
-            "时间序列为所选 output 的单分量折线；水平区域本身可在指数详情页 K 线的「技术结构」叠加中查看。",
+            "时间序列为所选 output 的单分量折线；在指数详情页 K 线添加本指标并选中，可直接看到水平区域。",
             "距离类输出突然跳变通常是最近的区域被穿越、改由下一个区域接替。",
         ),
         scenarios=("区间震荡行情的上下沿判断、突破后的回踩确认。",),
@@ -145,7 +145,7 @@ GUIDES: dict[str, FactorGuide] = {
             "五类形态事件各取一次 0/1 状态，状态由 0 变 1 的当日在 K 线上标出：回=趋势线回踩站稳、"
             "突=突破回踩站稳、收=跌破收回、底=双底确认、顶=双顶确认。",
             "事件确认后状态保持 event_window 个交易日，失效即归 0；窗口、摆动跨度、容差等参数取顶部设置。",
-            "趋势线与水平区域本身可在指数详情页 K 线的「技术结构」叠加中查看。",
+            "趋势线与水平区域可在指数详情页 K 线添加 trendline / price_level 指标后选中查看。",
         ),
         scenarios=("形态交易的程序化：突破确认、底部 / 顶部形态识别。",),
         drawbacks=(
@@ -266,6 +266,89 @@ GUIDES: dict[str, FactorGuide] = {
             "状态只在固定窗口内回放，窗口之前开始的结构或计数不会被继承。",
             "同向新结构完成时直接重启计数，没有实现原版按两段结构振幅比较的 recycle 规则。",
             "事件发生频率有限，单一指数的样本较少。",
+        ),
+    ),
+    "price_gap": FactorGuide(
+        summary="严格跳空缺口及其后续状态：当日缺口、隔夜跳空、突破缺口、未回补缺口串、缺口支撑阻力、快速回补与岛形反转。",
+        formula=(
+            "严格缺口：当日最低价高于前日最高价为向上缺口，当日最高价低于前日最低价为向下缺口，"
+            "幅度须超过 min_gap_pct；向上缺口之后最低价回到前日最高价即为回补（向下镜像），部分回补只收窄"
+            "剩余区间。只统计以目标日结尾的 window 窗口内形成的缺口。按 output 输出："
+            "gap_pct 当日缺口幅度%（无缺口为 0）；overnight_pct 开盘相对前收盘%；"
+            "breakaway 近 event_window 日内形成、未回补且收盘越过前 breakout_window 日最高价（向下为最低价）"
+            "的突破缺口方向；unfilled_run 从最近缺口往前数连续同向未回补缺口的个数（带方向符号）；"
+            "support_gap_distance_pct 收盘相对最近未回补向上缺口剩余区间上沿%；"
+            "resistance_gap_distance_pct 最近未回补向下缺口剩余区间下沿相对收盘%；"
+            "quick_fill 近 event_window 日内有缺口在形成后 fill_window 日内被回补时取该缺口方向；"
+            "island_reversal 近 event_window 日内确认的岛形反转（顶部 −1，底部 +1）。"
+            "除岛形反转外，符号都表示缺口方向。"
+        ),
+        usage=(
+            "择时：breakaway = 1 作为趋势启动的入场许可，可再叠加量比（volume_ratio）确认放量。",
+            "风险提示：unfilled_run ≥ 3 表示同向缺口已连续出现三次以上，按经典理论警惕竭尽缺口；"
+            "quick_fill = 1（向上缺口被快速回补）常被解读为竭尽缺口或突破失败。",
+            "过滤：support_gap_distance_pct 接近 0 表示回落到向上缺口附近，观察缺口支撑是否有效；"
+            "island_reversal = −1 可作为顶部反转的离场条件。",
+            "overnight_pct 的 N 日均值可通过 expr 别名的 ts_mean 派生，用于研究隔夜收益与日内收益的分化。",
+        ),
+        parameters={
+            "window": ParameterGuide(
+                meaning="只统计该固定尾部窗口（交易日）内形成的缺口；更早的缺口即使未回补也不再计入。",
+                tuning=(
+                    "默认 120（约半年）。调大能保留更久远的未回补缺口作为支撑阻力，但会包含已失去意义的"
+                    "老缺口；调小只关注近期缺口。突破缺口回望须短于窗口。"
+                ),
+            ),
+            "min_gap_pct": ParameterGuide(
+                meaning="缺口幅度下限（%）：缺口区间相对前日最高 / 最低价的幅度须超过该值才计入。",
+                tuning=(
+                    "默认 0，任何严格缺口都计入。指数的小缺口多是噪声，可设 0.1~0.5 只保留明显缺口；"
+                    "设得过大样本会很少。"
+                ),
+            ),
+            "breakout_window": ParameterGuide(
+                meaning="突破缺口判定的回望：缺口当日收盘须高于此前 breakout_window 日的最高价（向下镜像）。",
+                tuning="默认 20（约一个月）。调大要求突破更长期的区间，信号更少更强；调小更容易判为突破缺口。",
+            ),
+            "fill_window": ParameterGuide(
+                meaning="快速回补判定：缺口形成后在多少个交易日内（含）回补才算快速回补。",
+                tuning="默认 5。竭尽缺口通常几天内回补；调大会把普通的中期回补也算进来。",
+            ),
+            "event_window": ParameterGuide(
+                meaning="事件类分量（breakaway、quick_fill、island_reversal）确认后保持为非 0 的交易日数。",
+                tuning="默认 5。调大让信号保持更久、便于与其他条件同时成立，但也更滞后；1 表示只在当天为非 0。",
+            ),
+            "island_max_bars": ParameterGuide(
+                meaning="岛形反转中，两个反向缺口之间被孤立的 K 线最多根数。",
+                tuning="默认 10。调大能识别更长的孤岛形态，但岛形会更不典型；调小只保留短促的经典岛形。",
+            ),
+            "output": ParameterGuide(
+                meaning=(
+                    "输出分量：gap_pct / overnight_pct / breakaway / unfilled_run / "
+                    "support_gap_distance_pct / resistance_gap_distance_pct / quick_fill / island_reversal。"
+                ),
+                tuning=(
+                    "事件规则选 breakaway、quick_fill、island_reversal（±1/0）；连续量选 gap_pct、"
+                    "overnight_pct 或两个距离分量；判断缺口串用 unfilled_run。"
+                ),
+            ),
+        },
+        chart_reading=(
+            "时间序列为所选 output 的单分量折线；事件类分量为 ±1/0 台阶，持续 event_window 日。",
+            "gap_pct 大部分时间为 0，只在缺口当天出现尖峰；正尖峰为向上缺口，负尖峰为向下缺口。",
+            "距离类分量在对应缺口被回补后跳到下一个缺口，窗口内没有未回补缺口时不出值。",
+            "在指数详情页 K 线添加本指标并选中，可看到缺口区间（画到回补日，未回补的延伸到右端）"
+            "与突破缺口、快速回补、岛形反转标记。",
+        ),
+        scenarios=(
+            "研究突破缺口、竭尽缺口与岛形反转在指数上的后续收益分布。",
+            "统计缺口回补概率与时间，检验「缺口必补」等经验说法。",
+        ),
+        drawbacks=(
+            "持续缺口与竭尽缺口在出现当天无法区分，quick_fill 只能事后确认，天然滞后 fill_window 日左右。",
+            "指数由成分股加权，严格缺口比个股少，单一指数的事件样本有限。",
+            "部分指数上游只提供收盘价，或早期开盘价质量不佳（如开盘价等于前收盘），缺口与隔夜跳空会失真或不出值。",
+            "高低收缺失的交易日整行剔除，数据断档前后可能被误判为缺口。",
         ),
     ),
 }

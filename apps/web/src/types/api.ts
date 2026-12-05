@@ -1077,12 +1077,38 @@ export interface TechnicalOverlay {
   notes: string[]
 }
 
-/** 技术结构叠加查询参数 */
+/** 技术结构叠加查询参数（缺省取后端默认值，与对应因子模板默认参数一致） */
 export interface TechnicalOverlayQuery {
   endDate?: string
   trendWindow?: number
   levelWindow?: number
   swingSpan?: number
+  trendTolerancePct?: number
+  levelTolerancePct?: number
+  breakPct?: number
+  minTouches?: number
+  eventWindow?: number
+}
+
+/** K 线上的一个严格跳空缺口（区间为两根 K 线之间的真空带） */
+export interface OverlayGap {
+  trade_date: string
+  /** 1 向上缺口，-1 向下缺口 */
+  direction: number
+  lower: number
+  upper: number
+  size_pct: number
+  /** 回补日；截止日前未回补为 null */
+  fill_date: string | null
+}
+
+/** 指数在显示区间内形成的跳空缺口 */
+export interface IndexGapOverlay {
+  index_code: string
+  start_date: string
+  end_date: string
+  min_gap_pct: number
+  gaps: OverlayGap[]
 }
 
 /** 因子模板参数类型：integer / number 为数值，choice 为枚举取值（如估值字段 pe / pb） */

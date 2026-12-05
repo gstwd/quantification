@@ -21,9 +21,14 @@ description: >
 - 运行（仓库根目录）：`apps/api/.venv/Scripts/python.exe scripts/trading_practice/practice.py <命令>`
 - 会话数据：`tmp/trading-practice/sessions/<会话ID>/`（git 忽略），当前会话记在
   `tmp/trading-practice/current.txt`。
-- 图表：每条命令都会刷新 `chart.html`。在仓库根目录运行
-  `apps/api/.venv/Scripts/python -m http.server 8765 --directory tmp/trading-practice` 后打开
-  `http://localhost:8765/sessions/<会话ID>/chart.html`；Windows 文件预览不执行脚本，必须走本地服务。
+- 交易终端：在仓库根目录运行 `apps/api/.venv/Scripts/python scripts/trading_practice/terminal.py` 启动
+  本地服务（127.0.0.1:8765），打开 `http://localhost:8765/`。
+  页面仿看盘软件布局：K 线主图（均线/布林、同期叠加、净值）、两个可切换副图（VOL/MACD/KDJ/RSI）、
+  画线（水平线、趋势线、黄金分割）、下单面板（目标仓位、次日开盘/收盘/限价、收盘条件、止损止盈、
+  观点/置信度/理由）、持仓/委托/成交/决策/资金曲线/规则页签，快捷键 `→` 下一天、F1/F2/F3 切换下单页签。
+  页面操作都转成本引擎的命令执行，口径与命令行一致；助手用命令行推进时页面 2 秒内自动刷新。
+  页面操作逐条记在会话目录 `terminal_log.jsonl`，用户在终端里操作后，助手先读它（或运行 `show`）
+  了解用户做了什么。同一服务也托管 `sessions/<会话ID>/chart.html` 与 `journal.html`，拒绝 `.bin` 文件。
 - 练习档案：`journal` 汇总全部已结束的会话，生成 `tmp/trading-practice/journal.md`（给助手读的
   结构化档案）和 `journal.html`（给用户看的完整页面，`http://localhost:8765/journal.html`）。
   每局复盘写在会话目录 `review.json`，格式见 [复盘指南](references/review.md#reviewjson-格式)。
@@ -54,6 +59,10 @@ description: >
   然后请用户给出第 1 天的计划。
 
 ### 2. 每日循环
+
+用户在交易终端里自己下单、推进时，助手不重复执行这些操作：用户回到对话时先读
+`terminal_log.jsonl` 新增的记录或运行 `show`，再按下面的要求点评计划与执行是否一致。用户在对话里
+给计划时，仍按下面的步骤翻译成命令。
 
 1. 用户要数据时：`show --n N`、`ind`、`peer <代码>`（同时加入每日关注）、`watch <代码列表>`。
    用户要支撑/阻力或止损价位时运行 `levels`（有计划入场价加 `--entry`），在它的输出上解释，

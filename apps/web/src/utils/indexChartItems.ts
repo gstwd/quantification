@@ -9,6 +9,7 @@
  */
 
 import type { FactorParameterValue, FactorSpec } from '../types/api'
+import { hasExtraAnnotation } from './chartAnnotations'
 import { getIndicatorPreset, type IndicatorComponent, type IndicatorPreset, type PresetParams } from './factorPresets'
 import type { IndicatorContext } from './indicatorSeries'
 
@@ -171,6 +172,30 @@ export function resolveItemDef(
     : factorLinePreset(item.factorId, spec?.name ?? item.factorId, colorSeed)
   if (!preset) return null
   return { title: preset.title, preset, components: preset.components(params), params }
+}
+
+/**
+ * 展示项是否有可画在 K 线上的标注：主图事件、收盘价穿越、通道突破、背离、主图高亮、
+ * 画在主图上的交叉 / 阈值标记，或需要额外请求的几何标注（趋势线、支撑阻挡、缺口）。
+ * 这类展示项的 K 线标注可单独开关，未打开的不画，避免图面混乱。
+ *
+ * @param item - 展示项
+ * @param def - 展示定义；成交量项为 null
+ * @returns 是否有 K 线标注
+ */
+export function hasCandleAnnotation(item: IndexChartItem, def: ResolvedItemDef | null): boolean {
+  if (!def) return false
+  if (hasExtraAnnotation(item.factorId)) return true
+  const preset = def.preset
+  if (preset.priceCross || preset.channel || preset.divergence || preset.mainHighlight) return true
+  if (def.components.some(c => c.kind === 'event')) return true
+  const onMain = (key: string): boolean => {
+    const component = def.components.find(c => c.key === key)
+    if (!component) return false
+    return item.placement === 'overlay' || component.pane === 'main'
+  }
+  if (preset.crossPair && onMain(preset.crossPair[0])) return true
+  return (preset.thresholdEvents ?? []).some(e => onMain(e.key))
 }
 
 /**

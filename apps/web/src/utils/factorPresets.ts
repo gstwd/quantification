@@ -1547,7 +1547,7 @@ const PATTERN_EVENT_PRESET: IndicatorPreset = {
   guide: [
     '五类形态事件各取一次 0/1 状态，状态由 0 变 1 的当日在 K 线上标出：回=趋势线回踩站稳、突=突破回踩站稳、收=跌破收回、底=双底确认、顶=双顶确认。',
     '事件确认后状态保持 event_window 个交易日，失效即归 0；窗口、摆动跨度、容差等参数取顶部设置。',
-    '趋势线与水平区域本身可在指数详情页 K 线的「技术结构」叠加中查看。',
+    '趋势线与水平区域可在指数详情页 K 线添加 trendline / price_level 指标后选中查看。',
   ],
   describe(snapshot) {
     const active: string[] = []
@@ -1574,6 +1574,100 @@ const TD_EVENTS: { output: string; label: string; short: string; color: string }
   { output: 'buy_countdown_13', label: '买入计数 13', short: '13', color: FALL_COLOR },
   { output: 'sell_countdown_13', label: '卖出计数 13', short: '13', color: RISE_COLOR },
 ]
+
+/**
+ * 跳空缺口的 K 线事件：raw 为接口取回的 ±1/0 分量（+1 方向直接作为事件），
+ * mirror 为由 raw 派生的 −1 方向事件。
+ */
+const GAP_EVENTS: {
+  output: string
+  up: { label: string; short: string; color: string }
+  down: { label: string; short: string; color: string }
+}[] = [
+  {
+    output: 'breakaway',
+    up: { label: '向上突破缺口', short: '突', color: RISE_COLOR },
+    down: { label: '向下突破缺口', short: '破', color: FALL_COLOR },
+  },
+  {
+    output: 'island_reversal',
+    up: { label: '底部岛形反转', short: '岛', color: RISE_COLOR },
+    down: { label: '顶部岛形反转', short: '岛', color: FALL_COLOR },
+  },
+  {
+    output: 'quick_fill',
+    // 向上缺口被快速回补是偏空信号（竭尽 / 突破失败），配跌色；向下缺口被快速回补配涨色
+    up: { label: '向上缺口快速回补', short: '补', color: FALL_COLOR },
+    down: { label: '向下缺口快速回补', short: '补', color: RISE_COLOR },
+  },
+]
+
+const PRICE_GAP_PRESET: IndicatorPreset = {
+  factorId: 'price_gap',
+  title: '跳空缺口',
+  components: () => [
+    { key: 'gap', label: '缺口幅度%', params: { output: 'gap_pct' }, kind: 'bar', color: RISE_COLOR },
+    ...GAP_EVENTS.flatMap((e): IndicatorComponent[] => [
+      {
+        key: e.output,
+        label: e.up.label,
+        params: { output: e.output },
+        kind: 'event' as const,
+        pane: 'main' as const,
+        color: e.up.color,
+        eventShort: e.up.short,
+      },
+      {
+        key: `${e.output}_down`,
+        label: e.down.label,
+        params: {},
+        kind: 'event' as const,
+        pane: 'main' as const,
+        color: e.down.color,
+        eventShort: e.down.short,
+        compute: (ctx: DerivedContext) =>
+          (ctx.values[e.output] ?? []).map(v => (v === null ? null : v === -1 ? 1 : 0)),
+      },
+    ]),
+  ],
+  referenceLines: [{ value: 0, label: '0' }],
+  bands: [],
+  guide: [
+    '柱为当日严格缺口幅度（当日最低价高于前日最高价为向上缺口，镜像为向下缺口），无缺口为 0。',
+    '选中本指标显示 K 线标注：缺口区间画到回补日，未回补的画到右端并标「未补」；突=向上突破缺口、破=向下突破缺口、岛=岛形反转、补=缺口在 fill_window 日内被快速回补。',
+    '窗口、幅度下限、突破回望、回补与事件保持天数取参数设置；未补缺口串、隔夜跳空与缺口支撑 / 阻力距离不在图中绘制，可在策略规则中以 output 选用。',
+  ],
+  describe(snapshot) {
+    const gap = snapshot.values.gap ?? []
+    const end = lastValidIndex(gap)
+    if (end < 0) return []
+    const lines: string[] = []
+    const g = gap[end] as number
+    lines.push(g === 0 ? '最新交易日没有缺口' : `最新交易日${g > 0 ? '向上' : '向下'}缺口 ${Math.abs(g).toFixed(2)}%`)
+    const count = gap.filter(v => v !== null && v !== 0).length
+    lines.push(`查询区间内共 ${count} 个缺口`)
+    let lastGap = -1
+    for (let i = gap.length - 1; i >= 0; i -= 1) {
+      if (gap[i] !== null && gap[i] !== 0) {
+        lastGap = i
+        break
+      }
+    }
+    if (lastGap >= 0 && lastGap !== end) {
+      lines.push(`区间内最近一次缺口：${whenText(snapshot.dates, snapshot.dates[lastGap])}`)
+    }
+    const recent: string[] = []
+    for (const e of GAP_EVENTS) {
+      for (const [key, label] of [[e.output, e.up.label], [`${e.output}_down`, e.down.label]] as const) {
+        const triggers = eventTriggers(snapshot.values[key] ?? [])
+        const last = triggers[triggers.length - 1]
+        if (last !== undefined) recent.push(`${label}：${whenText(snapshot.dates, snapshot.dates[last])}`)
+      }
+    }
+    if (recent.length > 0) lines.push(`区间内最近触发 —— ${recent.join('；')}`)
+    return lines
+  },
+}
 
 const TD_SEQUENTIAL_PRESET: IndicatorPreset = {
   factorId: 'td_sequential',
@@ -1973,6 +2067,7 @@ const PRESETS: Record<string, IndicatorPreset> = Object.fromEntries(
     makeVolatilityPreset('high_low', '区间宽度', '%', '区间宽度 =（近 N 日最高收盘 − 最低收盘）/ 最低收盘 × 100（%）。'),
     PATTERN_EVENT_PRESET,
     TD_SEQUENTIAL_PRESET,
+    PRICE_GAP_PRESET,
     MONTHLY_MA_PRESET,
     ...ZERO_BAR_PRESETS,
     ROUND_NUMBER_PRESET,
@@ -1982,11 +2077,11 @@ const PRESETS: Record<string, IndicatorPreset> = Object.fromEntries(
   ].map(preset => [preset.factorId, preset]),
 )
 
-/** 技术结构类模板：几何形态已在指数详情页 K 线的「技术结构」叠加中展示 */
-const STRUCTURE_OVERLAY_TEMPLATES = new Set(['trendline', 'price_level', 'pattern_event'])
+/** 有 K 线几何标注的模板：在指数详情页 K 线上选中后显示趋势线、支撑阻挡、形态事件或缺口 */
+const STRUCTURE_OVERLAY_TEMPLATES = new Set(['trendline', 'price_level', 'pattern_event', 'price_gap'])
 
 /**
- * 判断模板是否应提供指数详情页技术结构叠加的跳转。
+ * 判断模板是否应提供跳转到指数详情页 K 线查看标注的链接。
  *
  * @param factorId - 因子模板 ID
  * @returns 是否提供跳转

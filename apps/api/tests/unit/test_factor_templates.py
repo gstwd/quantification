@@ -218,10 +218,10 @@ class TestFactorTemplateRegistry:
     """模板注册表与引用解析。"""
 
     def test_default_registry_shape(self) -> None:
-        """默认注册表包含 50 个模板，其中包含 MACD、KDJ 与技术结构模板。"""
+        """默认注册表包含 51 个模板，其中包含 MACD、KDJ 与技术结构模板。"""
         registry = build_default_registry()
-        assert len(registry.all()) == 50
-        assert sum(1 for template in registry.all() if template.tunable) == 42
+        assert len(registry.all()) == 51
+        assert sum(1 for template in registry.all() if template.tunable) == 43
         assert set(registry.ids()) >= {"sma", "return", "return_std", "rsi", "atr"}
 
     def test_no_legal_params_exceed_backtest_warmup(self) -> None:

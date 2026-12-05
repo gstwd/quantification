@@ -70,6 +70,8 @@ export interface ComponentSeriesOptions {
   opacity?: number
   /** 是否在首个副图分量上附带预设的固定参考线与区间带，默认 true */
   withReference?: boolean
+  /** 是否在该分量系列上画事件标记（交叉、阈值穿越、背离、极值），缺省都画 */
+  marksFor?: (component: IndicatorComponent) => boolean
 }
 
 /**
@@ -446,7 +448,7 @@ export function buildComponentSeries(
         symbolSize: 14,
         animation: false,
         label: { color: '#0f172a', fontSize: 9, fontWeight: 'bold' },
-        data: markPointsFor(ctx, component.key),
+        data: options.marksFor && !options.marksFor(component) ? [] : markPointsFor(ctx, component.key),
       },
     }
     if (options.idPrefix) base.id = `${options.idPrefix}:${component.key}`

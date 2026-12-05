@@ -135,6 +135,7 @@ OHLC_DEPENDENT_TEMPLATE_IDS: frozenset[str] = frozenset(
         "monthly_return",
         "monthly_up_streak",
         "pattern_event",
+        "price_gap",
         "price_level",
         "price_position_ir",
         "rsrs",
@@ -733,7 +734,7 @@ def _series_templates() -> list[FactorTemplate]:
 
 
 def _technical_structure_templates() -> list[FactorTemplate]:
-    """构建技术结构模板：趋势线、水平支撑阻挡、形态事件、趋势环境与整数关口。
+    """构建技术结构模板：趋势线、水平支撑阻挡、形态事件、趋势环境、整数关口、TD 序列与跳空缺口。
 
     几何判定在 ``domain/technical``，与指数 K 线叠加接口共用；各模板以 ``output``
     选择数值分量。窗口上限 400 个交易日，保证任意合法参数的回望不超过回测预加载。
@@ -743,6 +744,7 @@ def _technical_structure_templates() -> list[FactorTemplate]:
     """
     from quant_etf_api.domain.technical.regime import regime_required_bars
     from quant_etf_api.domain.technical.td_sequential import td_required_bars
+    from quant_etf_api.factors.builtins.gaps import PriceGapComputer
     from quant_etf_api.factors.builtins.technical_structure import (
         PatternEventComputer,
         PriceLevelComputer,
@@ -816,6 +818,27 @@ def _technical_structure_templates() -> list[FactorTemplate]:
             "卖出结构完成 / 完美化（±1）/ 买入计数 13 / 卖出计数 13 / "
             "距 TDST 支撑% / 距 TDST 阻力%",
             TDSequentialComputer.outputs,
+        ),
+    }
+    gap_schema = {
+        "window": _window(120, 20),
+        "min_gap_pct": ParameterSpec(
+            "number", 0.0, 5.0, 0.0, "缺口幅度下限（%），0 为任意严格缺口"
+        ),
+        "breakout_window": ParameterSpec(
+            "integer", 5, 250, 20, "突破缺口判定的前高 / 前低回望（交易日），须短于窗口"
+        ),
+        "fill_window": ParameterSpec("integer", 1, 60, 5, "快速回补：缺口形成后几日内回补"),
+        "event_window": ParameterSpec(
+            "integer", 1, 60, 5, "突破缺口 / 快速回补 / 岛形反转确认后保持的交易日数"
+        ),
+        "island_max_bars": ParameterSpec("integer", 1, 30, 10, "岛形反转孤岛最多 K 线根数"),
+        "output": _choice(
+            "gap_pct",
+            "输出：当日缺口幅度% / 隔夜跳空% / 突破缺口（±1）/ 未回补同向缺口串（带符号个数）/ "
+            "距最近向上缺口支撑% / 距最近向下缺口阻力% / 快速回补（±1，缺口方向）/ "
+            "岛形反转（顶部 −1，底部 +1）",
+            PriceGapComputer.outputs,
         ),
     }
     return [
@@ -910,6 +933,23 @@ def _technical_structure_templates() -> list[FactorTemplate]:
                 "DeMark TD 序列原版口径：结构计数（连续 9 根收盘对比 4 根前收盘，含翻转与完美化）、"
                 "TDST 支撑阻力、计数 13（收盘对比 2 根前高低价，含第 8 根限定与取消规则）；"
                 "状态在固定窗口内回放。"
+            ),
+            category="technical",
+            usage=_LEVEL_USAGE,
+        ),
+        build_template(
+            "price_gap",
+            lambda p: PriceGapComputer(**p),
+            parameter_schema=gap_schema,
+            compute_lookback_days=lambda p: period_lookback_days(int(p["window"])),
+            instance_label=lambda p: (
+                f"跳空缺口（{p['window']}/{p['min_gap_pct']:g}%）{p['output']}"
+            ),
+            name="跳空缺口",
+            description=(
+                "严格跳空缺口（当日最低价高于前日最高价，或镜像）：当日缺口幅度、隔夜跳空、"
+                "突破缺口、未回补同向缺口串、缺口支撑 / 阻力距离、快速回补与岛形反转状态；"
+                "只统计固定窗口内形成的缺口。"
             ),
             category="technical",
             usage=_LEVEL_USAGE,

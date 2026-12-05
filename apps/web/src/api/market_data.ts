@@ -5,6 +5,7 @@ import type {
   DailyBar,
   DateRange,
   IndexCreatePayload,
+  IndexGapOverlay,
   IndexSummary,
   IndexValuation,
   IndustryExposureResponse,
@@ -89,8 +90,37 @@ export async function fetchIndexTechnicalOverlay(
         trend_window: query.trendWindow,
         level_window: query.levelWindow,
         swing_span: query.swingSpan,
+        trend_tolerance_pct: query.trendTolerancePct,
+        level_tolerance_pct: query.levelTolerancePct,
+        break_pct: query.breakPct,
+        min_touches: query.minTouches,
+        event_window: query.eventWindow,
       },
     },
+  )
+  return data
+}
+
+/**
+ * 获取指数 K 线跳空缺口叠加：区间内形成的严格缺口与回补日。
+ *
+ * 口径与因子模板 price_gap 一致；后端只用截止日及之前的行情现算，不写库。
+ *
+ * @param indexCode - 指数代码
+ * @param startDate - 区间起始日
+ * @param endDate - 截止日
+ * @param minGapPct - 缺口幅度下限（%）
+ * @returns 缺口叠加
+ */
+export async function fetchIndexGapOverlay(
+  indexCode: string,
+  startDate: string,
+  endDate: string,
+  minGapPct: number,
+): Promise<IndexGapOverlay> {
+  const { data } = await apiClient.get<IndexGapOverlay>(
+    `/market-data/indexes/${indexCode}/gap-overlay`,
+    { params: { start_date: startDate, end_date: endDate, min_gap_pct: minGapPct } },
   )
   return data
 }

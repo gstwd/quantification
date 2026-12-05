@@ -183,9 +183,9 @@
           </template>
         </details>
         <p v-if="showStructureLink && structureIndexCode" class="structure-link">
-          趋势线、水平支撑 / 阻挡与摆动点的几何形态，可在
-          <RouterLink :to="`/indexes/${structureIndexCode}`">{{ structureIndexCode }} 指数详情页</RouterLink>
-          的 K 线「技术结构」叠加中查看。
+          本指标在 K 线上的几何标注（趋势线、支撑 / 阻挡区域、缺口等），可在
+          <RouterLink :to="structureLink">{{ structureIndexCode }} 指数详情页</RouterLink>
+          的 K 线上查看（已添加并选中本指标）。
         </p>
         <div v-if="indicatorPreset" class="view-switch" role="tablist" aria-label="切换时间序列展示方式">
           <button
@@ -457,10 +457,15 @@ const seriesChart = useChart(chartEl)
 
 /** 专属展示预设（MACD、KDJ 等）；未登记的因子为 null，只展示通用折线 */
 const indicatorPreset = computed(() => getIndicatorPreset(props.factorId))
-/** 技术结构类模板：提供指数详情页「技术结构」叠加的跳转 */
+/** 有 K 线几何标注的模板：提供跳转到指数详情页 K 线查看标注 */
 const showStructureLink = computed(() => hasStructureOverlay(props.factorId))
-/** 技术结构跳转目标指数：优先当前时间序列指数，其次横截面第一名 */
+/** 跳转目标指数：优先当前时间序列指数，其次横截面第一名 */
 const structureIndexCode = computed(() => seriesIndex.value.trim() || crossRows.value[0]?.index_code || '')
+/** 跳转链接：K 线添加本指标并直接选中显示标注 */
+const structureLink = computed(() => ({
+  path: `/indexes/${structureIndexCode.value}`,
+  query: { ind: `volume,${props.factorId}`, af: props.factorId },
+}))
 /** 时间序列展示方式：专属图或单分量折线 */
 const seriesView = ref<'indicator' | 'line'>('indicator')
 /** 专属图分量：按最近一次查询时的参数解析，与 indicatorSeries 一一对应 */

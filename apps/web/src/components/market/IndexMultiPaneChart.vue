@@ -2,8 +2,18 @@
   <div class="multi-pane">
     <div v-if="overlayItems.length > 0" class="overlay-chips">
       <span class="chips-title">主图叠加</span>
-      <span v-for="view in overlayItems" :key="view.item.uid" class="item-chip">
-        <span class="item-title" :title="explainText(view)">{{ view.title }}</span>
+      <span
+        v-for="view in overlayItems"
+        :key="view.item.uid"
+        class="item-chip"
+        :class="{ focused: isFocused(view) }"
+      >
+        <span
+          class="item-title"
+          :class="{ clickable: annotatable(view) }"
+          :title="titleHint(view)"
+          @click="onTitleClick(view)"
+        >{{ view.title }}</span>
         <span v-for="entry in valueEntries(view)" :key="entry.label" class="item-value" :style="{ color: entry.color }">
           {{ entry.label }} {{ entry.text }}
         </span>
@@ -12,6 +22,13 @@
           {{ view.error }}
           <button class="icon-btn" title="重试" @click="emit('retry', view.item.uid)">↻</button>
         </span>
+        <button
+          v-if="annotatable(view)"
+          class="icon-btn focus-btn"
+          :class="{ active: isFocused(view) }"
+          :title="isFocused(view) ? '隐藏 K 线标注' : '在 K 线上显示本指标的标注'"
+          @click="emit('focus', view.item.uid)"
+        >◎</button>
         <button v-if="view.hasParams" class="icon-btn" title="参数" @click="emit('edit', view.item.uid)">⚙</button>
         <button v-if="view.canToggle" class="icon-btn" title="移到独立副图" @click="emit('toggle', view.item.uid)">⇣</button>
         <button class="icon-btn danger" title="删除" @click="emit('remove', view.item.uid)">×</button>
@@ -23,9 +40,16 @@
         v-for="(view, i) in paneItems"
         :key="view.item.uid"
         class="pane-header"
+        :class="{ focused: isFocused(view) }"
         :style="{ top: `${layout.panes[i].top - 24}px` }"
       >
-        <span class="item-title" :title="explainText(view)">{{ view.title }}</span>
+        <span
+          class="item-title"
+          :class="{ clickable: annotatable(view) }"
+          :title="titleHint(view)"
+          @click="onTitleClick(view)"
+        >{{ view.title }}</span>
+        <span v-if="isFocused(view)" class="focus-tag">K 线标注中</span>
         <span v-for="entry in valueEntries(view)" :key="entry.label" class="item-value" :style="{ color: entry.color }">
           {{ entry.label }} {{ entry.text }}
         </span>
@@ -42,6 +66,13 @@
             title="下移"
             @click="emit('move', view.item.uid, 1)"
           >↓</button>
+          <button
+            v-if="annotatable(view)"
+            class="icon-btn focus-btn"
+            :class="{ active: isFocused(view) }"
+            :title="isFocused(view) ? '隐藏 K 线标注' : '在 K 线上显示本指标的标注'"
+            @click="emit('focus', view.item.uid)"
+          >◎</button>
           <button v-if="view.hasParams" class="icon-btn" title="参数" @click="emit('edit', view.item.uid)">⚙</button>
           <button
             v-if="view.canToggle"
@@ -60,9 +91,11 @@
 /**
  * 指数 K 线多副图。
  *
- * 一个 ECharts 实例内画 K 线主图与 N 个垂直排列的副图：主图叠加技术结构（由页面传入）、
+ * 一个 ECharts 实例内画 K 线主图与 N 个垂直排列的副图：主图叠加页面传入的片段、
  * 预设的主图分量（均线、通道）以及选择「叠加」的副图分量（各自独立右侧纵轴）；选择「副图」
- * 的展示项各占一个 grid。所有 x 轴共用交易日并通过 axisPointer.link 联动，悬浮时竖直时间线
+ * 的展示项各占一个 grid。K 线上的指标标注（事件标记、穿越、背离、高亮区间，以及页面按需
+ * 请求的趋势线 / 支撑阻挡 / 缺口等几何标注）只画打开了标注的展示项，每项可单独开关，
+ * 避免所有指标的标注同时堆在 K 线上；点击指标名称或 ◎ 切换。所有 x 轴共用交易日并通过 axisPointer.link 联动，悬浮时竖直时间线
  * 与 tooltip 在全部副图同步，缩放条同时作用于所有 x 轴。副图表头显示悬浮日（未悬浮时为最新日）
  * 的取值，并提供参数、叠加 / 副图切换、排序与删除操作。
  */
@@ -72,8 +105,9 @@ import type { ECharts } from 'echarts'
 
 import type { DailyBar } from '../../types/api'
 import { useChart } from '../../composables/useChart'
+import type { MainOverlayParts } from '../../utils/chartAnnotations'
 import { FALL_COLOR, RISE_COLOR, type IndicatorComponent } from '../../utils/factorPresets'
-import { paneLayout, type ChartItemView } from '../../utils/indexChartItems'
+import { hasCandleAnnotation, paneLayout, type ChartItemView } from '../../utils/indexChartItems'
 import {
   barTooltipLines,
   buildCandleDivergenceLines,
@@ -89,15 +123,6 @@ import {
   latestIndexOf,
 } from '../../utils/indicatorSeries'
 
-/** 页面传入的技术结构叠加片段 */
-interface MainOverlayParts {
-  lines: unknown[]
-  zones: unknown[]
-  events: unknown[]
-  series: unknown[]
-  legend: string[]
-}
-
 /** 表头中的一项取值 */
 interface ValueEntry {
   label: string
@@ -110,8 +135,12 @@ const props = defineProps<{
   bars: DailyBar[]
   /** 展示项 */
   items: ChartItemView[]
-  /** 技术结构叠加 */
+  /** 页面传入的主图叠加片段（与选中展示项无关，始终绘制） */
   mainExtras: MainOverlayParts
+  /** 打开 K 线标注的展示项键 */
+  focusUids?: string[]
+  /** 打开标注的展示项按需请求的几何标注（趋势线、支撑阻挡、缺口等） */
+  focusExtras?: MainOverlayParts | null
 }>()
 
 const emit = defineEmits<{
@@ -120,6 +149,7 @@ const emit = defineEmits<{
   edit: [uid: string]
   retry: [uid: string]
   move: [uid: string, delta: number]
+  focus: [uid: string]
 }>()
 
 const chartEl = ref<HTMLElement | null>(null)
@@ -189,6 +219,48 @@ function explainText(view: ChartItemView): string {
   const lines = [...view.def.preset.guide]
   if (view.ctx && latestIndexOf(view.ctx) >= 0) lines.push(...describeIndicator(view.ctx))
   return lines.join('\n')
+}
+
+/**
+ * 展示项的 K 线标注是否已打开。
+ *
+ * @param view - 展示项
+ * @returns 是否打开
+ */
+function isFocused(view: ChartItemView): boolean {
+  return props.focusUids?.includes(view.item.uid) ?? false
+}
+
+/**
+ * 展示项是否可选中显示 K 线标注。
+ *
+ * @param view - 展示项
+ * @returns 是否可选中
+ */
+function annotatable(view: ChartItemView): boolean {
+  return hasCandleAnnotation(view.item, view.def)
+}
+
+/**
+ * 标题悬浮提示：可选中的展示项在说明文本前加操作提示。
+ *
+ * @param view - 展示项
+ * @returns 文本
+ */
+function titleHint(view: ChartItemView): string {
+  const text = explainText(view)
+  if (!annotatable(view)) return text
+  const action = isFocused(view) ? '点击隐藏 K 线标注' : '点击在 K 线上显示本指标的标注'
+  return `${action}\n\n${text}`
+}
+
+/**
+ * 点击标题：可选中的展示项切换 K 线标注。
+ *
+ * @param view - 展示项
+ */
+function onTitleClick(view: ChartItemView): void {
+  if (annotatable(view)) emit('focus', view.item.uid)
 }
 
 /**
@@ -316,7 +388,11 @@ async function render(): Promise<void> {
     })
   })
 
-  const candlePoints: Record<string, unknown>[] = [...(props.mainExtras.events as Record<string, unknown>[])]
+  const extras = props.focusExtras ?? null
+  const candlePoints: Record<string, unknown>[] = [
+    ...(props.mainExtras.events as Record<string, unknown>[]),
+    ...((extras?.events ?? []) as Record<string, unknown>[]),
+  ]
   const highlights: unknown[] = []
   const divergenceLines: unknown[] = []
   for (const view of props.items) {
@@ -340,6 +416,7 @@ async function render(): Promise<void> {
     }
     if (!ctx) continue
     const isPane = view.item.placement === 'pane'
+    const focused = isFocused(view)
     const subAxis = isPane
       ? paneAxis.get(view.item.uid) ?? { x: 0, y: 0 }
       : { x: 0, y: overlayAxis.get(view.item.uid) ?? 0 }
@@ -347,8 +424,15 @@ async function render(): Promise<void> {
     series.push(...buildComponentSeries(
       ctx,
       c => ((c.pane ?? 'sub') === 'main' ? { x: 0, y: 0 } : subAxis),
-      { idPrefix: view.item.uid, opacity: isPane ? 1 : 0.8, withReference: isPane },
+      {
+        idPrefix: view.item.uid,
+        opacity: isPane ? 1 : 0.8,
+        withReference: isPane,
+        // 画在 K 线主图上的分量只有选中时才带事件标记；副图分量的标记在自己的副图里，照常显示
+        marksFor: c => focused || (isPane && (c.pane ?? 'sub') === 'sub'),
+      },
     ))
+    if (!focused) continue
     highlights.push(...buildMainHighlightData(ctx))
     divergenceLines.push(...buildCandleDivergenceLines(ctx))
     candlePoints.push(...buildCandleEventPoints(ctx).map(p => ({
@@ -376,7 +460,7 @@ async function render(): Promise<void> {
       formatter: tooltipFormatter,
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    legend: { data: ['K线', ...props.mainExtras.legend], textStyle: { color: '#94a3b8' }, top: 4 },
+    legend: { data: ['K线', ...props.mainExtras.legend, ...(extras?.legend ?? [])], textStyle: { color: '#94a3b8' }, top: 4 },
     grid,
     xAxis,
     yAxis,
@@ -403,18 +487,31 @@ async function render(): Promise<void> {
         yAxisIndex: 0,
         data: props.bars.map(b => [b.open_price, b.close_price, b.low_price, b.high_price]),
         itemStyle: { color: RISE_COLOR, color0: FALL_COLOR, borderColor: RISE_COLOR, borderColor0: FALL_COLOR },
-        markLine: { symbol: 'none', silent: true, animation: false, data: [...props.mainExtras.lines, ...divergenceLines] },
-        markArea: { silent: true, data: [...highlights, ...props.mainExtras.zones] },
+        markLine: {
+          symbol: 'none',
+          silent: true,
+          animation: false,
+          data: [...props.mainExtras.lines, ...(extras?.lines ?? []), ...divergenceLines],
+        },
+        markArea: { silent: true, data: [...highlights, ...props.mainExtras.zones, ...(extras?.zones ?? [])] },
         markPoint: { symbol: 'pin', symbolSize: 36, animation: false, data: candlePoints },
       },
       ...(props.mainExtras.series as Record<string, unknown>[]),
+      ...((extras?.series ?? []) as Record<string, unknown>[]),
       ...series,
     ],
   })
   if (instance) bindHover(instance)
 }
 
-watch([() => props.bars, () => props.items, () => props.mainExtras, chartEl], () => {
+watch([
+  () => props.bars,
+  () => props.items,
+  () => props.mainExtras,
+  () => props.focusUids,
+  () => props.focusExtras,
+  chartEl,
+], () => {
   void render()
 }, { flush: 'post', immediate: true })
 </script>
@@ -456,6 +553,18 @@ watch([() => props.bars, () => props.items, () => props.mainExtras, chartEl], ()
 .pane-header button, .pane-header .item-title { pointer-events: auto; }
 .pane-actions { margin-left: auto; display: inline-flex; gap: 2px; }
 .item-title { font-weight: 600; color: var(--text); cursor: help; }
+.item-title.clickable { cursor: pointer; }
+.item-title.clickable:hover { text-decoration: underline dotted; }
+.focused .item-title { color: #60a5fa; }
+.item-chip.focused { border-color: rgba(96, 165, 250, 0.6); }
+.focus-tag {
+  color: #60a5fa;
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.focus-btn.active { color: #60a5fa; border-color: rgba(96, 165, 250, 0.5); }
 .item-value { font-family: var(--font-mono, ui-monospace, monospace); }
 .item-status { color: var(--text-muted); }
 .item-error { color: #f87171; display: inline-flex; align-items: center; gap: 4px; }

@@ -17,6 +17,7 @@ from quant_etf_api.schemas.market_data import (
     ConstituentCompareResponse,
     DailyBar,
     DateRangeResponse,
+    IndexGapOverlay,
     IndexSummary,
     IndustryExposureResponse,
     IndexValuation,
@@ -221,6 +222,23 @@ def index_technical_overlay(
     )
     try:
         return TechnicalOverlayService(db).overlay(index_code, end_date, params)
+    except TechnicalOverlayNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TechnicalOverlayError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/market-data/indexes/{index_code}/gap-overlay", response_model=IndexGapOverlay)
+def index_gap_overlay(
+    index_code: str,
+    start_date: date = Query(description="区间起始日（含）"),
+    end_date: date | None = Query(default=None, description="截止日（缺省为最新日线）"),
+    min_gap_pct: float = Query(default=0.0, ge=0.0, le=5.0, description="缺口幅度下限%"),
+    db: Session = Depends(get_db),
+) -> IndexGapOverlay:
+    """指数 K 线跳空缺口叠加：区间内形成的严格缺口与回补日（只读现算）。"""
+    try:
+        return TechnicalOverlayService(db).gaps(index_code, start_date, end_date, min_gap_pct)
     except TechnicalOverlayNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except TechnicalOverlayError as exc:
