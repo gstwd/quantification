@@ -106,6 +106,38 @@ class TechnicalOverlayService:
         result = build_overlay(series, t, params)
         return _to_schema(index_code, dates, series, result, params)
 
+    @staticmethod
+    def overlay_series(
+        label: str, dates: list[date], series: PriceSeries, params: OverlayParams
+    ) -> TechnicalOverlaySchema:
+        """对调用方给出的序列（例如风格对比值）计算截至末日的技术结构叠加。
+
+        Args:
+            label: 序列标识，写入响应的 ``index_code``。
+            dates: 与序列等长的升序交易日。
+            series: 已清洗的价格序列。
+            params: 叠加参数。
+
+        Returns:
+            叠加响应；窗口数据不足的部分为空。
+
+        Raises:
+            TechnicalOverlayError: 参数组合非法或日期与序列不等长。
+            TechnicalOverlayNotFound: 序列为空。
+        """
+        if len(dates) != len(series):
+            raise TechnicalOverlayError("日期与价格序列长度必须一致")
+        if not dates:
+            raise TechnicalOverlayNotFound(f"{label} 没有可用序列")
+        try:
+            params.trendline("up")
+            params.levels()
+            params.patterns()
+        except ValueError as exc:
+            raise TechnicalOverlayError(str(exc)) from exc
+        result = build_overlay(series, len(dates) - 1, params)
+        return _to_schema(label, dates, series, result, params)
+
     def gaps(
         self,
         index_code: str,

@@ -69,13 +69,42 @@
       <p v-if="thinSample" class="scorecard-note">
         每个周期计分样本不足 {{ minSample }} 次，统计只作参考。
       </p>
+
+      <div v-if="styleRows.length" class="style-scores">
+        <span class="calibration-title">
+          风格对判断（口径 style_pair_v1，20 日比值中性带 {{ styleBandText }}）：两轴一致 / 背离分组看一致时是否更准
+        </span>
+        <div class="scorecard-table" role="table">
+          <div class="scorecard-row style head" role="row">
+            <span role="columnheader">风格对</span>
+            <span role="columnheader">已结算 / 计分</span>
+            <span role="columnheader">判断命中</span>
+            <span role="columnheader">Brier</span>
+            <span role="columnheader">三分类 Brier</span>
+            <span role="columnheader">Brier 基率</span>
+            <span role="columnheader">两轴一致命中</span>
+            <span role="columnheader">两轴背离命中</span>
+          </div>
+          <div v-for="row in styleRows" :key="row.pair_key" class="scorecard-row style" role="row">
+            <span role="cell"><strong>{{ row.label }}</strong></span>
+            <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
+            <span role="cell">{{ pct(row.hit_rate_pct) }}</span>
+            <span role="cell">{{ num(row.mean_brier) }}</span>
+            <span role="cell">{{ num(row.mean_multiclass_brier) }}</span>
+            <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
+            <span role="cell">{{ pct(row.aligned_hit_rate_pct) }} <small>{{ row.aligned_scored }} 次</small></span>
+            <span role="cell">{{ pct(row.diverged_hit_rate_pct) }} <small>{{ row.diverged_scored }} 次</small></span>
+          </div>
+        </div>
+      </div>
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
 /**
- * 个人预测成绩单：按周期与结算口径展示命中率、Brier、经验增益与校准。
+ * 个人预测成绩单：按周期与结算口径展示命中率、Brier、经验增益与校准；
+ * 另按风格对展示风格判断成绩，并分两轴一致 / 背离统计命中率。
  *
  * 只读 `/api/market-forecasts/scorecard`；演示模式下不请求。
  */
@@ -117,6 +146,16 @@ const calibrationRows = computed(() => {
     }
   }
   return result
+})
+
+const styleRows = computed(() => data.value?.style_rows ?? [])
+
+const styleBandText = computed(() => {
+  const band = data.value?.style_neutral_band_pct ?? {}
+  const labels: Record<string, string> = { size: '规模轴', risk: '风险轴' }
+  return Object.entries(band)
+    .map(([key, value]) => `${labels[key] ?? key} ±${value}%`)
+    .join('、')
 })
 
 const thinSample = computed(
@@ -265,5 +304,17 @@ onMounted(async () => {
 
 .scorecard-note {
   margin-top: 10px;
+}
+
+.style-scores {
+  margin-top: 18px;
+}
+
+.scorecard-row.style {
+  grid-template-columns: 96px repeat(7, minmax(64px, 1fr));
+}
+
+.scorecard-row.style small {
+  color: var(--report-muted);
 }
 </style>

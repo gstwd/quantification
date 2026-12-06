@@ -138,6 +138,15 @@
           </table>
           <p v-else class="muted-line">本版没有概率调整。</p>
         </section>
+
+        <StyleAxesPanel
+          v-if="styleViews.length"
+          :views="styleViews"
+          :as-of="forecast.as_of_trade_date"
+          :end-date="targetEndDate"
+          :scores="outcome?.style_scores ?? null"
+          :demo="demo"
+        />
       </div>
 
       <aside class="rail">
@@ -213,14 +222,15 @@
 <script setup lang="ts">
 /**
  * 情景路径预测视图（market_forecast_v2）：围绕未来 20 个交易日的模拟路径图，
- * 展示形态（按级别列出反转 / 持续 / 待突破结构）、情景锚点、技术指标、概率调整、关键价位与结算；
- * 经验卡只作数据快照。
+ * 展示形态（按级别列出反转 / 持续 / 待突破结构）、情景锚点、技术指标、概率调整、规模轴与风险轴
+ * 风格对照、关键价位与结算；经验卡只作数据快照。
  */
 import { computed, ref, watch } from 'vue'
 
 import ForecastScorecard from './ForecastScorecard.vue'
 import ScenarioPathChart from './ScenarioPathChart.vue'
 import ScenarioProbabilityTrend from './ScenarioProbabilityTrend.vue'
+import StyleAxesPanel from './StyleAxesPanel.vue'
 import { getErrorMessage } from '../../api/client'
 import { fetchIndexDailyBars } from '../../api/market_data'
 import { fetchForecastPathHistory } from '../../api/marketForecasts'
@@ -278,6 +288,8 @@ const sortedPatterns = computed<ChartPattern[]>(() => {
   return [...props.forecast.patterns].sort((a, b) => order[a.timeframe] - order[b.timeframe])
 })
 const outcome = computed(() => props.outcomes[0] ?? null)
+/** 风格对判断；存量预测没有该字段 */
+const styleViews = computed(() => props.forecast.style_views ?? [])
 const invalidation = computed(() => props.invalidations[0] ?? null)
 const triggeredCount = computed(() => props.forecast.experience_snapshots.filter(item => item.triggered).length)
 /** 概率趋势：历史版本加当前版本（当前版本可能尚未出现在历史接口结果里） */

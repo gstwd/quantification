@@ -539,6 +539,40 @@ export const demoPathBars: DailyBar[] = (() => {
   })) as DailyBar[]
 })()
 
+/**
+ * 演示风格对四条腿日线：合成的 120 个交易日走势，不代表真实行情。
+ * 规模轴比值缓慢走高、风险轴比值先抬后平，用于展示两轴一致的形态。
+ */
+export const demoStyleBars: Record<string, DailyBar[]> = (() => {
+  const count = 120
+  const dates: string[] = []
+  const cursor = new Date(`${DEMO_REPORT_DATE}T00:00:00Z`)
+  while (dates.length < count) {
+    const weekday = cursor.getUTCDay()
+    if (weekday !== 0 && weekday !== 6) dates.unshift(cursor.toISOString().slice(0, 10))
+    cursor.setUTCDate(cursor.getUTCDate() - 1)
+  }
+  const series = (base: number, drift: number, wave: number, phase: number): DailyBar[] =>
+    dates.map((trade_date, index) => {
+      const close = Number((base * (1 + drift * index + wave * Math.sin(index / 7 + phase))).toFixed(2))
+      return {
+        trade_date,
+        open_price: close,
+        high_price: close,
+        low_price: close,
+        close_price: close,
+        change_pct: 0,
+        volume: 0,
+      } as DailyBar
+    })
+  return {
+    '000016': series(2900, 0.0004, 0.012, 0),
+    '000852': series(6500, -0.0006, 0.02, 1),
+    H30269: series(10800, 0.0003, 0.01, 2),
+    '399673': series(3000, -0.0008, 0.03, 0.5),
+  }
+})()
+
 /** 演示的上一版情景路径（11 月 26 日），用于历史路径叠加与概率趋势。 */
 export const demoPathHistory: ForecastPathHistoryItem[] = [
   {
@@ -692,4 +726,113 @@ export const demoPathForecast: ScenarioPathForecast = {
   chain_id: 'mfc_demo_path',
   previous_horizon_id: 'mfh_demo_1126',
   warnings: [],
+  style_views: [
+    {
+      pair_key: 'size',
+      numerator_code: '000016',
+      denominator_code: '000852',
+      last_ratio: demoStyleRatio('000016', '000852'),
+      probabilities: { numerator: 45, neutral: 33, denominator: 22 },
+      call: 'numerator',
+      call_probability_pct: 45,
+      reference_base_rate_pct: 36,
+      base_rate_deviation_note: null,
+      technical_analysis: '比值站上 MA20 且 MA20 拐头向上，上证50 相对中证1000 维持上升通道。',
+      confirmation: '比值回踩 MA20 不破',
+      invalidation: '比值收盘跌破 MA60',
+      key_levels: [],
+      change_reason: null,
+      ratio_patterns: [],
+      legs: [
+        {
+          index_code: '000016',
+          role: 'numerator',
+          trend: 'up',
+          patterns: [],
+          summary: '日线沿 MA20 上行，回踩缩量，周线 MA10 拐头向上。',
+        },
+        {
+          index_code: '000852',
+          role: 'denominator',
+          trend: 'down',
+          patterns: [],
+          summary: '跌破 MA60 后反抽无量，MA20 下穿 MA60，仍是下降结构。',
+        },
+      ],
+    },
+    {
+      pair_key: 'risk',
+      numerator_code: 'H30269',
+      denominator_code: '399673',
+      last_ratio: demoStyleRatio('H30269', '399673'),
+      probabilities: { numerator: 42, neutral: 34, denominator: 24 },
+      call: 'numerator',
+      call_probability_pct: 42,
+      reference_base_rate_pct: 36,
+      base_rate_deviation_note: null,
+      technical_analysis: '比值高位横盘整理，未跌破箱体下沿，防御一侧仍占上风但斜率放缓。',
+      confirmation: '比值重新放大并创 60 日新高',
+      invalidation: '比值跌破箱体下沿',
+      key_levels: [],
+      change_reason: null,
+      ratio_patterns: [
+        {
+          key: 'ratio_double_top',
+          name: '比值双顶',
+          category: 'reversal',
+          timeframe: 'intermediate',
+          prior_trend: 'up',
+          bias: 'bearish',
+          status: 'forming',
+          start_date: '2026-10-20',
+          structure: '左顶 / 右顶略低 / 颈线为两顶间低点',
+          trigger_level: 4.46,
+          target_price: 3.9,
+          volume_check: '比值无量能，参考创业板50 反弹日是否放量',
+          failure_implication: '比值重新创高则双顶失败，防御一侧趋势延续',
+        },
+      ],
+      legs: [
+        {
+          index_code: 'H30269',
+          role: 'numerator',
+          trend: 'sideways',
+          patterns: [],
+          summary: '高位箱体震荡，MA20 走平，TD 买入结构计数偏高。',
+        },
+        {
+          index_code: '399673',
+          role: 'denominator',
+          trend: 'down',
+          patterns: [
+            {
+              key: 'v_rebound',
+              name: '放量反包',
+              category: 'reversal',
+              timeframe: 'short',
+              prior_trend: 'down',
+              bias: 'bullish',
+              status: 'forming',
+              start_date: '2026-11-21',
+              structure: '急跌低点后长阳反包，待站上 MA60 确认',
+              trigger_level: 2480,
+              target_price: 2600,
+              volume_check: '反包日放量，需持续量能配合',
+              failure_implication: '重新跌破反包低点，下降趋势延续',
+            },
+          ],
+          summary: '周线下降趋势中出现放量反包，若站上 MA60 将与比值双顶相互印证。',
+        },
+      ],
+    },
+  ],
+}
+
+/** 演示风格对在基准日的比值。 */
+function demoStyleRatio(numerator: string, denominator: string): number {
+  const numBars = demoStyleBars[numerator]
+  const denBars = demoStyleBars[denominator]
+  const num = numBars[numBars.length - 1]?.close_price ?? 1
+  const den = denBars[denBars.length - 1]?.close_price ?? 1
+  return Number((num / den).toFixed(4))
 }

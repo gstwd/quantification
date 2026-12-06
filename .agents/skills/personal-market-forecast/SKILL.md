@@ -60,7 +60,9 @@ description: >
    趋势线、支撑阻力区、摆动高低点、形态事件、跳空缺口与 TD 序列，`errors` 非空时说明哪部分缺失）、
    `features["000001"]`（RSI、MACD、KDJ、
    量比、波动率等）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
-   经验评估与 warnings。
+   经验评估与 warnings，以及 `style_pairs`（规模轴 上证50/中证1000、风险轴 红利低波/创业板50 的比值
+   `recent_ratio_bars`、比值技术结构 `ratio_structure`、阶段变化、250 日高低点距离、`base_rates`、上一版该轴判断
+   `prior_view`，以及四条腿各自的 `legs[]`：与上证同口径的 120 根日线、60 根周线和 `technical_structure`）。
 6. 技术分析，顺序固定：
    - 按[形态手册](references/pattern-playbook.md)的顺序识别形态：先定前置趋势，再定中期结构，
      再定短期结构，最后写清两级关系。每个形态标明反转 / 持续 / 待突破、短期 / 中期 / 大级别、
@@ -73,6 +75,14 @@ description: >
    （日期与 `path_dates` 一一对应），并写文本锚点 `expected_path`。
 8. 调整概率：每个变化都写入 `probability_changes`，`from_pct` 等于上一版，理由只写技术事实
    （例如“放量跌破 3530，右肩失败”）。没有上一版时 `revision_action=initiated`。
+8a. 风格对判断：对 `style_pairs` 的两轴逐一判断未来 20 个交易日比值方向，写入 `style_views`（两轴必填）。
+   先按[形态手册](references/pattern-playbook.md)分析比值本身（`recent_ratio_bars` + `ratio_structure`），
+   有成形结构写入 `ratio_patterns`（价位按比值写）；再对四条腿逐一做与上证相同顺序的形态分析，写入 `legs`
+   （每轴两条腿必填：趋势、`patterns`、摘要；没有成形结构时 `patterns` 为空）。比值先于腿转向，
+   腿部形态用于确认切换并说明由哪一侧驱动（例如「防御补跌」还是「成长强攻」）。三分类概率 `numerator / neutral / denominator`
+   合计 100%，`call` 取概率最高一类；`last_ratio`、`reference_base_rate_pct`（该轴 `base_rates.rates_pct[call]`）
+   原样照抄；偏离基率超过 15pp 写 `base_rate_deviation_note`；相对 `prior_view` 概率有变化写 `change_reason`。
+   两轴同侧为一致、异侧为背离，背离时在 `technical_analysis` 说明主线可能落在哪个「角落」（大盘成长 / 小盘价值）。
 9. 按[预测内容契约](references/forecast-contract.md)写完整 JSON，然后校验并发布：
 
    ```bash
@@ -80,8 +90,8 @@ description: >
    python -m quant_etf_api.cli personal-forecast publish --file <预测JSON>
    ```
 
-10. 在对话里用图展示本版路径（实际收盘 + 各情景虚线 + 关键价位），简述相对上一版的调整，
-    并给出页面入口 `/daily-report?date=<L>&view=forecast`。
+10. 在对话里用图展示本版路径（实际收盘 + 各情景虚线 + 关键价位），简述相对上一版的调整和两轴风格判断
+    （各轴判断与概率、两轴是否一致、比值与四条腿的关键形态），并给出页面入口 `/daily-report?date=<L>&view=forecast`。
 
 ## 判断链
 
@@ -98,5 +108,10 @@ description: >
   标明依据的形态。
 - 反转形态没有前置趋势不成立，持续形态逆向突破往往变成反转；形态失败本身就是替代情景。
 - 历史基率只作锚：方向概率偏离 `reference_base_rate_pct` 超过 15pp 时写 `base_rate_deviation_note`。
+- 风格判断是相对强弱，不是两条腿各自的涨跌：大盘下跌时防御一侧往往因为跌得少而占优。
+  复盘时看成绩单 `style_rows` 中两轴一致与背离的命中率差异。
+- 风格切换最早的信号在比值本身：2016 年以来一条腿跌破自身 MA60、另一条腿仍在 MA60 上方时，比值
+  全部已先穿越自身 MA60（中位提前 5–32 个交易日）。比值跌破 MA60 而 MA60 仍在上行时常是趋势中的回踩，
+  之后 20 日回到原主导侧的比例（32–47%）高于完成切换的比例（18–28%），不要把单一均线信号当作切换确认。
 - 复盘时区分方向错误、关键价位错误、时点错误和路径形态错误；形态错误再区分类别判断错误
   （把中继当反转）和级别判断错误（把短期波动当中期结构）。

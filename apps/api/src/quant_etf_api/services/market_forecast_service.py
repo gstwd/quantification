@@ -26,18 +26,28 @@ from quant_etf_api.domain.research.market_forecast import (
     PATH_FORECAST_HORIZON,
     PATH_RESOLUTION_CALIBER,
     RESOLUTION_CALIBER,
+    STYLE_OUTCOMES,
+    STYLE_PAIRS,
     BaseRateDimension,
     ExperienceAdjustment,
     ForecastOutcomeMetrics,
     ResolutionRule,
     ScoredOutcome,
+    ScoredStyle,
+    StylePair,
     clamp_probability,
     compute_base_rates,
     evaluate_resolution_rules,
+    ratio_price_series,
     resolve_forecast_outcome,
     return_metrics,
     score_scenario_paths,
+    score_style_view,
+    style_axes_alignment,
+    style_base_rates,
+    style_ratio_change_pct,
     summarize_scorecard,
+    summarize_style_scorecard,
     validate_experience_adjustments,
 )
 from quant_etf_api.domain.technical.overlay import OverlayParams
@@ -57,6 +67,7 @@ from quant_etf_api.infra.db.repositories.market_research import (
 )
 from quant_etf_api.infra.time import utcnow_aware
 from quant_etf_api.schemas.market_research import (
+    ChartPattern,
     ExperienceEvaluation,
     ExperienceFeatureRef,
     ExperienceRuleV1,
@@ -81,6 +92,7 @@ from quant_etf_api.schemas.market_research import (
     PatternTimeframe,
     ScenarioPathForecastContent,
     StructuredRule,
+    StyleScorecardRow,
     pattern_timeframe_for_bars,
 )
 from quant_etf_api.services.market_experience_service import MarketExperienceService
@@ -274,6 +286,8 @@ class MarketForecastService:
         technical_structure = self._technical_structure(
             _PATH_PRIMARY_INDEX, as_of_trade_date, date.fromisoformat(recent_bars[0]["trade_date"])
         )
+        prior_path = self._prior_path_forecast(as_of_trade_date)
+        style_pairs = self._style_pairs(as_of_trade_date, prior_path)
         feature_payload = {
             "features": features,
             "target_end_dates": {key: value.isoformat() for key, value in future_dates.items()},
@@ -282,6 +296,11 @@ class MarketForecastService:
             "recent_bars": recent_bars,
             "recent_weekly_bars": recent_weekly_bars,
             "technical_structure": technical_structure,
+            # 上一版判断不属于行情事实，和 prior_path_forecast 一样不进快照哈希
+            "style_pairs": [
+                {key: value for key, value in item.items() if key != "prior_view"}
+                for item in style_pairs
+            ],
         }
         return MarketForecastContext(
             as_of_trade_date=report.report_date,
@@ -308,8 +327,170 @@ class MarketForecastService:
             recent_bars=recent_bars,
             recent_weekly_bars=recent_weekly_bars,
             technical_structure=technical_structure,
-            prior_path_forecast=self._prior_path_forecast(as_of_trade_date),
+            prior_path_forecast=prior_path,
+            style_pairs=style_pairs,
         )
+
+    def _close_map(self, index_code: str, start: date, end: date) -> dict[date, float]:
+        """读取指数区间内的收盘价，按交易日索引。"""
+        return {
+            item.trade_date: float(item.close_price)
+            for item in self._bars.find_by_code_date_range(index_code, start, end)
+            if item.close_price is not None and float(item.close_price) > 0
+        }
+
+    def _style_pairs(
+        self, as_of_trade_date: date, prior_path: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
+        """固定风格对截至基准日的比值事实，供判断 ``style_views``。
+
+        比值 = 分子收盘 / 分母收盘，只取两条腿都有行情的交易日。每对给出最近 120 根比值与
+        MA5/10/20/60、两条腿收盘、5/20/60/120 日比值变化、距 250 日比值高低点、2016 年起的
+        20 日三分类无条件频率，以及上一版该轴判断。
+
+        Raises:
+            MarketForecastError: 任一条腿缺少基准日行情时抛出。
+        """
+        prior_views = {
+            str(item.get("pair_key")): item
+            for item in (prior_path or {}).get("style_views") or []
+        }
+        result: list[dict[str, Any]] = []
+        for pair in STYLE_PAIRS.values():
+            numerator = self._close_map(pair.numerator_code, _BASE_RATE_START, as_of_trade_date)
+            denominator = self._close_map(
+                pair.denominator_code, _BASE_RATE_START, as_of_trade_date
+            )
+            for code, closes in (
+                (pair.numerator_code, numerator),
+                (pair.denominator_code, denominator),
+            ):
+                if as_of_trade_date not in closes:
+                    raise MarketForecastError(
+                        f"{pair.label}缺少 {code} 在 {as_of_trade_date} 的日线"
+                    )
+            dates = sorted(set(numerator) & set(denominator))
+            nums = [numerator[day] for day in dates]
+            dens = [denominator[day] for day in dates]
+            facts = self._style_pair_facts(pair, dates, nums, dens, prior_views.get(pair.key))
+            facts["ratio_structure"] = self._ratio_structure(pair, dates, nums, dens)
+            facts["legs"] = [
+                self._style_leg_facts(code, role, as_of_trade_date)
+                for code, role in (
+                    (pair.numerator_code, "numerator"),
+                    (pair.denominator_code, "denominator"),
+                )
+            ]
+            result.append(facts)
+        return result
+
+    def _ratio_structure(
+        self, pair: StylePair, dates: list[date], nums: list[float], dens: list[float]
+    ) -> dict[str, Any]:
+        """比值本身的技术结构（只有收盘的序列：高 = 低 = 收），口径与指数叠加一致。
+
+        计算失败时 ``overlay`` 为空并在 ``errors`` 中说明，不中断 context 生成。
+        """
+        result: dict[str, Any] = {"overlay": None, "errors": []}
+        try:
+            overlay = self._overlay.overlay_series(
+                f"{pair.numerator_code}/{pair.denominator_code}",
+                dates,
+                ratio_price_series([num / den for num, den in zip(nums, dens, strict=True)]),
+                OverlayParams(),
+            )
+            result["overlay"] = overlay.model_dump(mode="json", exclude={"notes", "params"})
+        except (TechnicalOverlayError, TechnicalOverlayNotFound, ValueError) as exc:
+            result["errors"].append(f"比值技术结构：{exc}")
+        return result
+
+    def _style_leg_facts(
+        self, index_code: str, role: str, as_of_trade_date: date
+    ) -> dict[str, Any]:
+        """风格对一条腿的形态事实：与上证相同口径的日线、周线与技术结构。"""
+        bars = self._primary_bars(index_code, as_of_trade_date)
+        recent = self._recent_bars(bars)
+        if not recent or recent[-1]["trade_date"] != as_of_trade_date.isoformat():
+            raise MarketForecastError(f"{index_code} 缺少 {as_of_trade_date} 的日线")
+        return {
+            "index_code": index_code,
+            "role": role,
+            "last_close": recent[-1]["close"],
+            "recent_bars": recent,
+            "recent_weekly_bars": aggregate_weekly(bars, _RECENT_WEEK_COUNT),
+            "technical_structure": self._technical_structure(
+                index_code, as_of_trade_date, date.fromisoformat(recent[0]["trade_date"])
+            ),
+        }
+
+    @staticmethod
+    def _style_pair_facts(
+        pair: StylePair,
+        dates: list[date],
+        nums: list[float],
+        dens: list[float],
+        prior_view: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """把一组风格对的对齐收盘整理为 context 事实。"""
+        ratios = [num / den for num, den in zip(nums, dens)]
+
+        def change(days: int) -> float | None:
+            if len(ratios) <= days:
+                return None
+            return round((ratios[-1] / ratios[-1 - days] - 1.0) * 100.0, 2)
+
+        def moving(index: int, period: int) -> float | None:
+            if index + 1 < period:
+                return None
+            return round(sum(ratios[index - period + 1 : index + 1]) / period, 4)
+
+        window = ratios[-250:]
+        start = max(0, len(ratios) - _RECENT_BAR_COUNT)
+        base = style_base_rates(nums, dens, pair_key=pair.key)
+        return {
+            "pair_key": pair.key,
+            "label": pair.label,
+            "numerator_code": pair.numerator_code,
+            "numerator_name": pair.numerator_name,
+            "denominator_code": pair.denominator_code,
+            "denominator_name": pair.denominator_name,
+            "neutral_band_pct": pair.neutral_band_pct,
+            "last_ratio": round(ratios[-1], 4),
+            "changes_pct": {f"{days}d": change(days) for days in (5, 20, 60, 120)},
+            "distance_to_250d_high_pct": round((ratios[-1] / max(window) - 1.0) * 100.0, 2),
+            "distance_to_250d_low_pct": round((ratios[-1] / min(window) - 1.0) * 100.0, 2),
+            "base_rates": (
+                None
+                if base is None
+                else {
+                    **base,
+                    "sample_start": dates[0].isoformat(),
+                    "sample_end": dates[-1 - PATH_FORECAST_DAYS].isoformat(),
+                }
+            ),
+            "recent_ratio_bars": [
+                {
+                    "trade_date": dates[index].isoformat(),
+                    "ratio": round(ratios[index], 4),
+                    "numerator_close": round(nums[index], 2),
+                    "denominator_close": round(dens[index], 2),
+                    **{f"ma{period}": moving(index, period) for period in (5, 10, 20, 60)},
+                }
+                for index in range(start, len(ratios))
+            ],
+            "prior_view": (
+                None
+                if prior_view is None
+                else {
+                    "probabilities": prior_view.get("probabilities"),
+                    "call": prior_view.get("call"),
+                    "last_ratio": prior_view.get("last_ratio"),
+                    "key_levels": prior_view.get("key_levels") or [],
+                    "confirmation": prior_view.get("confirmation"),
+                    "invalidation": prior_view.get("invalidation"),
+                }
+            ),
+        }
 
     def _technical_structure(
         self, index_code: str, as_of_trade_date: date, gap_start: date
@@ -432,6 +613,7 @@ class MarketForecastService:
                 }
                 for item in content.get("scenarios") or []
             ],
+            "style_views": content.get("style_views") or [],
         }
 
     def validate_content(
@@ -513,7 +695,81 @@ class MarketForecastService:
             raise MarketForecastError("开启新判断链时必须使用新的 chain_id")
         self._check_probability_changes(content, prior)
         self._check_patterns(content, context.recent_bars)
+        self._check_style_views(content, context)
         return context
+
+    @staticmethod
+    def _check_style_views(
+        content: ScenarioPathForecastContent, context: MarketForecastContext
+    ) -> None:
+        """新发布的预测必须判断全部固定风格对，且比值、基率与概率变化如实对照 context。"""
+        required = set(STYLE_PAIRS)
+        provided = {item.pair_key for item in content.style_views}
+        if provided != required:
+            missing = "、".join(sorted(required - provided)) or "无"
+            raise MarketForecastError(
+                f"style_views 必须同时判断 {'、'.join(STYLE_PAIRS)}，缺少：{missing}"
+            )
+        facts = {str(item.get("pair_key")): item for item in context.style_pairs}
+        for view in content.style_views:
+            fact = facts.get(view.pair_key)
+            if fact is None:
+                raise MarketForecastError(f"context 缺少风格对 {view.pair_key}")
+            label = str(fact.get("label") or view.pair_key)
+            expected_ratio = float(fact["last_ratio"])
+            if abs(view.last_ratio - expected_ratio) > 0.0001:
+                raise MarketForecastError(f"{label} last_ratio 必须等于基准日比值 {expected_ratio}")
+            base = fact.get("base_rates")
+            if base is None:
+                if view.reference_base_rate_pct is not None:
+                    raise MarketForecastError(f"{label} 没有历史基率，reference_base_rate_pct 应为空")
+            else:
+                expected = float(base["rates_pct"][view.call])
+                if (
+                    view.reference_base_rate_pct is None
+                    or abs(view.reference_base_rate_pct - expected) > 0.01
+                ):
+                    raise MarketForecastError(
+                        f"{label} 的 reference_base_rate_pct 必须等于 context 中同类别频率 {expected}"
+                    )
+                deviation = abs(view.call_probability_pct - expected)
+                if (
+                    deviation > BASE_RATE_DEVIATION_LIMIT_PCT
+                    and not (view.base_rate_deviation_note or "").strip()
+                ):
+                    raise MarketForecastError(
+                        f"{label} 判断概率偏离历史基率 {deviation:.1f}pp，"
+                        f"超过 {BASE_RATE_DEVIATION_LIMIT_PCT:.0f}pp，"
+                        "必须填写 base_rate_deviation_note"
+                    )
+            prior = (fact.get("prior_view") or {}).get("probabilities")
+            if prior:
+                current = view.probabilities.as_dict()
+                changed = any(
+                    abs(float(prior.get(key) or 0) - current[key]) > 0.01
+                    for key in STYLE_OUTCOMES
+                )
+                if changed and not (view.change_reason or "").strip():
+                    raise MarketForecastError(
+                        f"{label} 概率相对上一版有变化，必须填写 change_reason"
+                    )
+            ratio_bars = [
+                {"trade_date": item["trade_date"]} for item in fact.get("recent_ratio_bars") or []
+            ]
+            MarketForecastService._check_pattern_timeframes(
+                view.ratio_patterns, ratio_bars, f"{label}比值形态"
+            )
+            leg_facts = {str(item.get("index_code")): item for item in fact.get("legs") or []}
+            provided_legs = {leg.index_code for leg in view.legs}
+            if provided_legs != set(leg_facts) or not leg_facts:
+                expected_legs = "、".join(sorted(leg_facts)) or "两条腿"
+                raise MarketForecastError(f"{label} 必须分析两条腿 {expected_legs} 的形态（legs）")
+            for leg in view.legs:
+                MarketForecastService._check_pattern_timeframes(
+                    leg.patterns,
+                    leg_facts[leg.index_code].get("recent_bars") or [],
+                    f"{label} {leg.index_code} 形态",
+                )
 
     @staticmethod
     def _check_patterns(
@@ -530,7 +786,23 @@ class MarketForecastService:
                 raise MarketForecastError("识别到形态时必须在 patterns 中结构化写出形态")
             if content.pattern_state.primary_pattern_key is None:
                 raise MarketForecastError("识别到形态时必须用 primary_pattern_key 指定主导形态")
-        if not content.patterns or not recent_bars:
+        MarketForecastService._check_pattern_timeframes(content.patterns, recent_bars, "形态")
+
+    @staticmethod
+    def _check_pattern_timeframes(
+        patterns: list[ChartPattern], recent_bars: list[dict[str, Any]], owner: str
+    ) -> None:
+        """形态级别必须与形成期 K 线根数一致（上证、风格对比值与各条腿共用）。
+
+        形成期起点落在 ``recent_bars`` 窗口内时按实际根数判定级别；起点早于窗口时只知道根数
+        超过窗口长度，级别不得低于该下限对应的级别。
+
+        Args:
+            patterns: 待校验的形态。
+            recent_bars: 该序列最近的日线（含 ``trade_date``）。
+            owner: 报错中的形态归属，例如“形态”“规模轴 000852 形态”。
+        """
+        if not patterns or not recent_bars:
             return
         order: dict[PatternTimeframe, int] = {"short": 0, "intermediate": 1, "major": 2}
         labels: dict[PatternTimeframe, str] = {
@@ -539,20 +811,22 @@ class MarketForecastService:
             "major": "大级别",
         }
         bar_dates = [str(item["trade_date"]) for item in recent_bars]
-        for pattern in content.patterns:
+        for pattern in patterns:
             start = pattern.start_date.isoformat()
+            if start > bar_dates[-1]:
+                raise MarketForecastError(f"{owner} {pattern.key} 起点晚于基准日")
             if start >= bar_dates[0]:
                 bars = sum(1 for item in bar_dates if item >= start)
                 expected = pattern_timeframe_for_bars(bars)
                 if pattern.timeframe != expected:
                     raise MarketForecastError(
-                        f"形态 {pattern.key} 形成期 {bars} 根 K 线，级别应为{labels[expected]}"
+                        f"{owner} {pattern.key} 形成期 {bars} 根 K 线，级别应为{labels[expected]}"
                     )
                 continue
             floor = pattern_timeframe_for_bars(len(bar_dates) + 1)
             if order[pattern.timeframe] < order[floor]:
                 raise MarketForecastError(
-                    f"形态 {pattern.key} 起点早于近 {len(bar_dates)} 根 K 线，"
+                    f"{owner} {pattern.key} 起点早于近 {len(bar_dates)} 根 K 线，"
                     f"级别不能低于{labels[floor]}"
                 )
 
@@ -984,20 +1258,33 @@ class MarketForecastService:
             ]
             closes = self._closes_on(primary, expected)
             missing = [day for day, value in zip(expected, closes) if value is None]
-            if missing and not self._grace_expired(horizon.target_end_date, as_of_trade_date):
+            style_closes = self._style_closes(content, expected)
+            style_missing = {
+                day
+                for series in style_closes.values()
+                for day, value in zip(expected, series)
+                if value is None
+            }
+            all_missing = sorted(set(missing) | style_missing)
+            if all_missing and not self._grace_expired(
+                horizon.target_end_date, as_of_trade_date
+            ):
                 waiting.append(
                     ForecastWaitingItem(
                         horizon_id=horizon.horizon_id,
                         horizon_key=horizon.horizon_key,
                         target_end_date=horizon.target_end_date,
-                        missing_dates=missing,
+                        missing_dates=all_missing,
                     )
                 )
                 continue
             outcome, metrics = self._score_horizon(horizon, content, expected, closes, missing)
             resolved_at = utcnow_aware()
             metrics_json = self._outcome_metrics_json(
-                outcome, metrics, path_scores=self._path_scores(content, closes, missing)
+                outcome,
+                metrics,
+                path_scores=self._path_scores(content, closes, missing),
+                style_scores=self._style_scores(content, style_closes),
             )
             self._repo.add_outcome(
                 MarketForecastOutcomeModel(
@@ -1091,7 +1378,21 @@ class MarketForecastService:
         self._db.flush()
 
     def scorecard(self, horizon_key: str | None = None) -> ForecastScorecardResponse:
-        """按周期 × 结算口径汇总已发布预测的成绩。"""
+        """按周期 × 结算口径汇总已发布预测的成绩，另按风格对汇总风格判断成绩。"""
+        scored = self._repo.list_scored_outcomes(horizon_key)
+        style_rows = [
+            ScoredStyle(
+                pair_key=str(item.get("pair_key")),
+                call_hit=item.get("call_hit"),
+                call_probability_pct=float(item.get("call_probability_pct") or 0),
+                brier_score=item.get("brier_score"),
+                multiclass_brier_score=item.get("multiclass_brier_score"),
+                climatology_brier_score=item.get("climatology_brier_score"),
+                alignment=item.get("alignment"),
+            )
+            for outcome, _horizon in scored
+            for item in (outcome.metrics_json or {}).get("style_scores") or []
+        ]
         rows = [
             ScoredOutcome(
                 horizon_key=horizon.horizon_key,
@@ -1112,12 +1413,19 @@ class MarketForecastService:
                     "climatology_brier_score"
                 ),
             )
-            for outcome, horizon in self._repo.list_scored_outcomes(horizon_key)
+            for outcome, horizon in scored
         ]
         return ForecastScorecardResponse(
             rows=[ForecastScorecardRow.model_validate(item) for item in summarize_scorecard(rows)],
             neutral_band_pct=dict(NEUTRAL_BAND_PCT),
             current_caliber=PATH_RESOLUTION_CALIBER,
+            style_rows=[
+                StyleScorecardRow.model_validate(item)
+                for item in summarize_style_scorecard(style_rows)
+            ],
+            style_neutral_band_pct={
+                key: pair.neutral_band_pct for key, pair in STYLE_PAIRS.items()
+            },
         )
 
     def _closes_on(self, index_code: str, dates: list[date]) -> list[float | None]:
@@ -1230,20 +1538,70 @@ class MarketForecastService:
             ],
         )
 
+    def _style_closes(
+        self, content: dict[str, Any], expected: list[date]
+    ) -> dict[str, list[float | None]]:
+        """读取预测中风格对各条腿在周期内的逐日收盘；没有风格判断时为空。"""
+        codes: list[str] = []
+        for view in content.get("style_views") or []:
+            pair = STYLE_PAIRS.get(str(view.get("pair_key")))
+            if pair is None:
+                continue
+            codes.extend([pair.numerator_code, pair.denominator_code])
+        return {code: self._closes_on(code, expected) for code in dict.fromkeys(codes)}
+
+    @staticmethod
+    def _style_scores(
+        content: dict[str, Any], style_closes: dict[str, list[float | None]]
+    ) -> list[dict[str, Any]] | None:
+        """按 ``style_pair_v1`` 结算各风格对判断，并标注两轴是否一致。
+
+        任一条腿在周期内有缺失日时该轴不可计分（``call_hit`` 为空）。
+        """
+        views = content.get("style_views") or []
+        if not views:
+            return None
+        alignment = style_axes_alignment(
+            {str(item.get("pair_key")): str(item.get("call")) for item in views}
+        )
+        result: list[dict[str, Any]] = []
+        for view in views:
+            pair = STYLE_PAIRS.get(str(view.get("pair_key")))
+            if pair is None:
+                continue
+            nums = style_closes.get(pair.numerator_code) or []
+            dens = style_closes.get(pair.denominator_code) or []
+            complete = bool(nums) and all(item is not None for item in [*nums, *dens])
+            scored = score_style_view(
+                pair_key=pair.key,
+                probabilities=view.get("probabilities") or {},
+                call=str(view.get("call")),
+                call_probability_pct=float(view.get("call_probability_pct") or 0),
+                reference_probability_pct=view.get("reference_base_rate_pct"),
+                change_pct=style_ratio_change_pct(nums, dens) if complete else None,
+            )
+            result.append({**scored, "alignment": alignment})
+        return result
+
     @staticmethod
     def _outcome_metrics_json(
         outcome: ForecastOutcomeMetrics,
         metrics: dict[str, float | None],
         *,
         path_scores: dict[str, Any] | None = None,
+        style_scores: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """组装写入 ``metrics_json`` 的结算扩展字段；带路径误差时口径为 ``scenario_path_v1``。"""
+        """组装写入 ``metrics_json`` 的结算扩展字段。
+
+        带路径误差时口径为 ``scenario_path_v1``；风格对结算另带自己的口径 ``style_pair_v1``。
+        """
         return {
             **metrics,
             "resolution_caliber": (
                 PATH_RESOLUTION_CALIBER if path_scores is not None else RESOLUTION_CALIBER
             ),
             "path_scores": path_scores,
+            "style_scores": style_scores,
             "realized_direction": outcome.realized_direction,
             "rules_hit": outcome.rules_hit,
             "rule_results": [
@@ -1276,6 +1634,7 @@ class MarketForecastService:
             multiclass_brier_score=extra.get("multiclass_brier_score"),
             climatology_brier_score=extra.get("climatology_brier_score"),
             path_scores=extra.get("path_scores"),
+            style_scores=extra.get("style_scores"),
         )
 
     def list_forecasts(self, limit: int = 30) -> MarketForecastListResponse:

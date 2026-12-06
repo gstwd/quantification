@@ -13,6 +13,7 @@ from quant_etf_api.domain.research.market_experience import (
     compare,
     wilson_interval,
 )
+from quant_etf_api.domain.technical.series import PriceSeries
 
 ForecastHorizon = Literal["next_day", "next_week", "next_month", "next_year"]
 ForecastDirection = Literal["bullish", "neutral", "bearish"]
@@ -393,14 +394,27 @@ def scenario_distribution(
     return {key: value / total for key, value in totals.items()}
 
 
-def multiclass_brier(distribution: Mapping[str, float] | None, realized: str) -> float | None:
-    """三分类 Brier 分数（0 最好，2 最差）。"""
+def multiclass_brier(
+    distribution: Mapping[str, float] | None,
+    realized: str,
+    keys: Sequence[str] = ("bullish", "neutral", "bearish"),
+) -> float | None:
+    """三分类 Brier 分数（0 最好，2 最差）。
+
+    Args:
+        distribution: 各类别概率（0~1）。
+        realized: 实际类别。
+        keys: 类别键，缺省为方向三分类。
+
+    Returns:
+        Brier 分数；没有分布时返回 None。
+    """
     if distribution is None:
         return None
     return round(
         sum(
             (distribution.get(key, 0.0) - (1.0 if key == realized else 0.0)) ** 2
-            for key in ("bullish", "neutral", "bearish")
+            for key in keys
         ),
         6,
     )
@@ -799,6 +813,287 @@ def compute_base_rates(
         ),
         conditional=conditional,
     )
+
+
+StyleOutcome = Literal["numerator", "neutral", "denominator"]
+STYLE_OUTCOMES: tuple[StyleOutcome, ...] = ("numerator", "neutral", "denominator")
+"""风格对三分类：分子占优 / 中性 / 分母占优。"""
+
+STYLE_RESOLUTION_CALIBER = "style_pair_v1"
+"""风格对判断的结算口径：20 日比值变化按各轴中性带三分类，记命中、Brier 与基率 Brier。"""
+
+
+@dataclass(frozen=True)
+class StylePair:
+    """一组固定风格对：比值 = 分子指数 / 分母指数，分子统一放大盘或防御一侧。"""
+
+    key: str
+    label: str
+    numerator_code: str
+    numerator_name: str
+    denominator_code: str
+    denominator_name: str
+    neutral_band_pct: float
+    """20 日比值变化落在 ±带宽内视为中性。"""
+
+
+STYLE_PAIRS: dict[str, StylePair] = {
+    "size": StylePair(
+        key="size",
+        label="规模轴",
+        numerator_code="000016",
+        numerator_name="上证50",
+        denominator_code="000852",
+        denominator_name="中证1000",
+        neutral_band_pct=2.5,
+    ),
+    "risk": StylePair(
+        key="risk",
+        label="风险轴",
+        numerator_code="H30269",
+        numerator_name="红利低波",
+        denominator_code="399673",
+        denominator_name="创业板50",
+        neutral_band_pct=3.5,
+    ),
+}
+"""个人预测必须逐一判断的风格对。
+
+中性带按 2016 年以来 20 日比值变化分布标定，使中性样本约占三分之一：规模轴 ±2.5% 时
+中性 33%、分子占优 36%、分母占优 31%；风险轴波动更大，±3.5% 时中性 32%、36%、32%。
+分子都在大盘 / 防御一侧，两轴判断相同即为两轴一致。
+"""
+
+
+def ratio_price_series(ratios: Sequence[float]) -> PriceSeries:
+    """把风格对比值构造为只有收盘的价格序列（高 = 低 = 收），供摆动点与技术结构叠加使用。
+
+    Raises:
+        ValueError: 比值存在非正或非有限数。
+    """
+    values = [float(item) for item in ratios]
+    return PriceSeries(highs=list(values), lows=list(values), closes=list(values))
+
+
+def style_ratio_change_pct(
+    numerator_closes: Sequence[float | None], denominator_closes: Sequence[float | None]
+) -> float | None:
+    """风格对比值在区间首尾之间的变化（%）。
+
+    Args:
+        numerator_closes: 分子指数逐日收盘，首个为基准日。
+        denominator_closes: 分母指数逐日收盘，与分子对齐。
+
+    Returns:
+        ``(比值末 / 比值初 − 1) × 100``；任一收盘缺失或非正时返回 None。
+    """
+    if len(numerator_closes) < 2 or len(numerator_closes) != len(denominator_closes):
+        return None
+    if any(item is None or item <= 0 for item in numerator_closes) or any(
+        item is None or item <= 0 for item in denominator_closes
+    ):
+        return None
+    start = float(numerator_closes[0]) / float(denominator_closes[0])  # type: ignore[arg-type]
+    end = float(numerator_closes[-1]) / float(denominator_closes[-1])  # type: ignore[arg-type]
+    return round((end / start - 1.0) * 100.0, 4)
+
+
+def realized_style_outcome(change_pct: float, pair_key: str) -> StyleOutcome:
+    """按风格对中性带把比值变化映射为三分类结果。
+
+    Args:
+        change_pct: 20 日比值变化（%）。
+        pair_key: 风格对键。
+
+    Returns:
+        numerator / neutral / denominator。
+
+    Raises:
+        ValueError: 风格对键未知时抛出。
+    """
+    pair = STYLE_PAIRS.get(pair_key)
+    if pair is None:
+        raise ValueError(f"未知风格对：{pair_key}")
+    if change_pct > pair.neutral_band_pct:
+        return "numerator"
+    if change_pct < -pair.neutral_band_pct:
+        return "denominator"
+    return "neutral"
+
+
+def style_base_rates(
+    numerator_closes: Sequence[float],
+    denominator_closes: Sequence[float],
+    *,
+    pair_key: str,
+    horizon_days: int = PATH_FORECAST_DAYS,
+) -> dict[str, object] | None:
+    """风格对 20 日比值三分类的历史无条件频率。
+
+    只使用结果窗口在序列内走完的样本，序列截止到基准日即无前视；窗口重叠，有效样本数按
+    样本数 / 周期天数折算。
+
+    Args:
+        numerator_closes: 分子指数升序收盘（已与分母按交易日对齐）。
+        denominator_closes: 分母指数升序收盘。
+        pair_key: 风格对键。
+        horizon_days: 结果窗口交易日数。
+
+    Returns:
+        ``{"samples", "effective_samples", "rates_pct"}``；样本不足时返回 None。
+    """
+    usable = min(len(numerator_closes), len(denominator_closes)) - horizon_days
+    if usable <= 0:
+        return None
+    outcomes: list[StyleOutcome] = []
+    for index in range(usable):
+        change = style_ratio_change_pct(
+            [numerator_closes[index], numerator_closes[index + horizon_days]],
+            [denominator_closes[index], denominator_closes[index + horizon_days]],
+        )
+        if change is not None:
+            outcomes.append(realized_style_outcome(change, pair_key))
+    if not outcomes:
+        return None
+    total = len(outcomes)
+    return {
+        "samples": total,
+        "effective_samples": round(total / horizon_days, 1),
+        "rates_pct": {
+            key: round(sum(1 for item in outcomes if item == key) / total * 100.0, 2)
+            for key in STYLE_OUTCOMES
+        },
+    }
+
+
+def score_style_view(
+    *,
+    pair_key: str,
+    probabilities: Mapping[str, float],
+    call: str,
+    call_probability_pct: float,
+    reference_probability_pct: float | None,
+    change_pct: float | None,
+) -> dict[str, object]:
+    """按 ``style_pair_v1`` 口径结算一个风格对判断。
+
+    Args:
+        pair_key: 风格对键。
+        probabilities: 三分类概率百分比。
+        call: 判断类别（概率最高者）。
+        call_probability_pct: 判断类别的概率。
+        reference_probability_pct: 同类别历史无条件频率，缺失时不计基率 Brier。
+        change_pct: 实际 20 日比值变化；缺失时记为不可计分。
+
+    Returns:
+        写入 ``metrics_json["style_scores"]`` 的单条结算结果。
+    """
+    result: dict[str, object] = {
+        "pair_key": pair_key,
+        "resolution_caliber": STYLE_RESOLUTION_CALIBER,
+        "call": call,
+        "call_probability_pct": call_probability_pct,
+        "change_pct": change_pct,
+        "realized": None,
+        "call_hit": None,
+        "brier_score": None,
+        "multiclass_brier_score": None,
+        "climatology_brier_score": None,
+    }
+    if change_pct is None:
+        return result
+    realized = realized_style_outcome(change_pct, pair_key)
+    hit = realized == call
+    total = sum(float(probabilities.get(key, 0.0)) for key in STYLE_OUTCOMES)
+    distribution: dict[str, float] | None = (
+        {key: float(probabilities.get(key, 0.0)) / total for key in STYLE_OUTCOMES}
+        if total > 0
+        else None
+    )
+    result.update(
+        realized=realized,
+        call_hit=hit,
+        brier_score=_binary_brier(call_probability_pct, hit),
+        multiclass_brier_score=multiclass_brier(distribution, realized, STYLE_OUTCOMES),
+        climatology_brier_score=_binary_brier(reference_probability_pct, hit),
+    )
+    return result
+
+
+def style_axes_alignment(calls: Mapping[str, str]) -> Literal["aligned", "diverged"] | None:
+    """判断两轴风格判断是否一致。
+
+    两轴都给出非中性判断且同侧为一致，异侧为背离；任一轴中性或缺失时返回 None。
+
+    Args:
+        calls: 风格对键 → 判断类别。
+
+    Returns:
+        aligned / diverged / None。
+    """
+    values = [calls.get(key) for key in STYLE_PAIRS]
+    if any(item not in {"numerator", "denominator"} for item in values):
+        return None
+    return "aligned" if len(set(values)) == 1 else "diverged"
+
+
+@dataclass(frozen=True)
+class ScoredStyle:
+    """风格成绩单统计用的单条已结算风格判断。"""
+
+    pair_key: str
+    call_hit: bool | None
+    call_probability_pct: float
+    brier_score: float | None
+    multiclass_brier_score: float | None
+    climatology_brier_score: float | None
+    alignment: str | None
+
+
+def _hit_rate(items: Sequence[ScoredStyle]) -> float | None:
+    """命中率（%）；没有样本时为 None。"""
+    if not items:
+        return None
+    return round(sum(1 for item in items if item.call_hit) / len(items) * 100, 2)
+
+
+def summarize_style_scorecard(rows: Iterable[ScoredStyle]) -> list[dict[str, object]]:
+    """按风格对汇总风格判断成绩，并按两轴一致 / 背离分组统计命中率。
+
+    Args:
+        rows: 已结算风格判断。
+
+    Returns:
+        每个风格对一项的统计字典，按 ``STYLE_PAIRS`` 顺序排列；没有样本的风格对不输出。
+    """
+    groups: dict[str, list[ScoredStyle]] = {}
+    for row in rows:
+        groups.setdefault(row.pair_key, []).append(row)
+    result: list[dict[str, object]] = []
+    for key, pair in STYLE_PAIRS.items():
+        items = groups.get(key)
+        if not items:
+            continue
+        scored = [item for item in items if item.call_hit is not None]
+        aligned = [item for item in scored if item.alignment == "aligned"]
+        diverged = [item for item in scored if item.alignment == "diverged"]
+        result.append(
+            {
+                "pair_key": key,
+                "label": pair.label,
+                "resolved": len(items),
+                "scored": len(scored),
+                "hit_rate_pct": _hit_rate(scored),
+                "mean_brier": _mean(item.brier_score for item in scored),
+                "mean_multiclass_brier": _mean(item.multiclass_brier_score for item in scored),
+                "mean_climatology_brier": _mean(item.climatology_brier_score for item in scored),
+                "aligned_scored": len(aligned),
+                "aligned_hit_rate_pct": _hit_rate(aligned),
+                "diverged_scored": len(diverged),
+                "diverged_hit_rate_pct": _hit_rate(diverged),
+            }
+        )
+    return result
 
 
 def next_revision_action(

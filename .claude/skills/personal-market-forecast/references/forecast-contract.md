@@ -39,6 +39,7 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `experience_snapshots` | 全部未退休经验卡的数据快照，见下 |
 | `revision_action / revision_title / revision_reason / chain_id / previous_horizon_id` | 判断链，见下 |
 | `warnings` | 原样来自 context |
+| `style_views` | 两组固定风格对的判断，两轴必填，见下 |
 
 ## 形态 `patterns[]`
 
@@ -95,6 +96,50 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 - 概率合计 100%；方向只能是 `bullish / neutral / bearish`。
 - `pattern_keys` 可空，引用的形态必须存在于 `patterns`。
 
+## 风格对 `style_views[]`
+
+```json
+{
+  "pair_key": "size",
+  "numerator_code": "000016",
+  "denominator_code": "000852",
+  "last_ratio": 0.4512,
+  "probabilities": {"numerator": 45, "neutral": 33, "denominator": 22},
+  "call": "numerator",
+  "call_probability_pct": 45,
+  "reference_base_rate_pct": 35.9,
+  "base_rate_deviation_note": null,
+  "technical_analysis": "比值站上 MA20 且 MA20 拐头向上",
+  "confirmation": "比值回踩 MA20 不破",
+  "invalidation": "比值收盘跌破 MA60",
+  "key_levels": [{"ratio": 0.44, "label": "MA60", "kind": "support"}],
+  "change_reason": null,
+  "ratio_patterns": [],
+  "legs": [
+    {"index_code": "000016", "role": "numerator", "trend": "up", "patterns": [],
+     "summary": "沿 MA20 上行，回踩缩量"},
+    {"index_code": "000852", "role": "denominator", "trend": "down", "patterns": [],
+     "summary": "跌破 MA60 后反抽无量"}
+  ]
+}
+```
+
+- 两轴固定：`size` 规模轴 000016 上证50 / 000852 中证1000，`risk` 风险轴 H30269 红利低波 / 399673 创业板50；
+  代码必须与 context `style_pairs` 一致，每轴只写一次，发布时两轴都要有。
+- 比值 = 分子收盘 / 分母收盘；`numerator` 表示分子（大盘 / 防御）占优，`denominator` 表示分母（小盘 / 成长）占优。
+- `probabilities` 合计 100%；`call` 必须是概率最高的一类，`call_probability_pct` 等于该类概率。
+- `last_ratio` 等于 context 该轴 `last_ratio`；`reference_base_rate_pct` 等于该轴 `base_rates.rates_pct[call]`，
+  该轴没有基率时为 null；判断概率偏离基率超过 15pp 时 `base_rate_deviation_note` 必填。
+- context 该轴 `prior_view` 有概率且本版任一类概率变化时，`change_reason` 必填，只写技术事实。
+- `key_levels` 可空，`kind` 取 `resistance / support`，`ratio` 是比值数值。
+- `ratio_patterns` 可空，元素结构与上证 `patterns[]` 相同，确认价与目标按比值写；级别按 context 该轴
+  `recent_ratio_bars` 的根数校验。
+- `legs` 每轴必须恰好两条：分子腿 `role=numerator`、分母腿 `role=denominator`，代码与 `STYLE_PAIRS` 一致；
+  `trend` 取 `up / down / sideways`；`patterns` 结构与上证 `patterns[]` 相同（含全部逻辑校验），级别按 context
+  该腿 `legs[].recent_bars` 的根数校验，可空；`summary` 写量价、均线与关键结构。存量预测没有
+  `ratio_patterns` / `legs` 时按空读取。
+- 所有形态的 `start_date` 不得晚于基准日。
+
 ## 概率调整 `probability_changes[]`
 
 `{scenario_key, from_pct, to_pct, reason}`：
@@ -126,4 +171,7 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 - `invalidation_rules` 在到期前成立记 invalidated，但方向、规则与分数照常计算。
 - 分数：方向概率 Brier、情景三分类 Brier、历史基率 Brier；另记口径 `scenario_path_v1` 的路径误差：
   各情景 MAPE、最接近情景及其概率、概率加权 MAPE。
+- 风格对口径 `style_pair_v1`：20 日比值变化 `(比值末 / 比值初 − 1) × 100` 落在中性带（规模轴 ±2.5%、风险轴 ±3.5%）
+  内为 neutral，否则按符号记 numerator / denominator；记判断命中、判断概率 Brier、三分类 Brier 与基率 Brier，并标注
+  两轴一致 / 背离（任一轴中性时不归类）。四条腿任一缺行情时整条预测等待，宽限期过后缺失的轴不计分。
 - 存量 `market_forecast_v1` 预测按原口径解释，成绩单按口径分开统计。

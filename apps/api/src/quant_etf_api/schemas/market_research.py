@@ -15,9 +15,12 @@ from quant_etf_api.domain.research.market_experience import (
 from quant_etf_api.domain.research.market_forecast import (
     PATH_FIRST_POINT_MAX_GAP_PCT,
     PATH_FORECAST_DAYS,
+    STYLE_OUTCOMES,
+    STYLE_PAIRS,
     ForecastDirection,
     ForecastHorizon,
     RevisionAction,
+    StyleOutcome,
 )
 from quant_etf_api.schemas.types import UtcDatetime
 
@@ -564,6 +567,108 @@ class ProbabilityChange(_StrictModel):
     reason: str
 
 
+class StyleProbabilities(_StrictModel):
+    """风格对三分类概率（百分比，合计 100）。"""
+
+    numerator: float = Field(ge=0, le=100)
+    """分子（大盘 / 防御一侧）占优。"""
+    neutral: float = Field(ge=0, le=100)
+    denominator: float = Field(ge=0, le=100)
+    """分母（小盘 / 成长一侧）占优。"""
+
+    def as_dict(self) -> dict[str, float]:
+        """按类别键返回概率。"""
+        return {key: float(getattr(self, key)) for key in STYLE_OUTCOMES}
+
+
+class StyleKeyLevel(_StrictModel):
+    """风格对比值（分子收盘 / 分母收盘）上的关键位。"""
+
+    ratio: float = Field(gt=0)
+    label: str
+    kind: Literal["resistance", "support"]
+
+
+class StyleLegView(_StrictModel):
+    """风格对中一条腿（指数本身）的纯技术形态判断，口径与上证 ``patterns`` 相同。"""
+
+    index_code: str
+    role: Literal["numerator", "denominator"]
+    trend: PatternTrend
+    """该腿日线所处趋势。"""
+    patterns: list[ChartPattern] = Field(default_factory=list)
+    """该腿识别到的结构化形态，级别按该腿 K 线根数校验；没有成形结构时为空。"""
+    summary: str
+    """量价、均线与关键结构的摘要。"""
+
+
+class StyleView(_StrictModel):
+    """一组固定风格对未来 20 个交易日相对强弱的纯技术判断。"""
+
+    pair_key: Literal["size", "risk"]
+    numerator_code: str
+    denominator_code: str
+    last_ratio: float = Field(gt=0)
+    """基准日比值（分子收盘 / 分母收盘），等于 context 中该风格对的 ``last_ratio``。"""
+    probabilities: StyleProbabilities
+    call: StyleOutcome
+    """判断类别，必须是概率最高的一类。"""
+    call_probability_pct: float = Field(ge=0, le=100)
+    reference_base_rate_pct: float | None = Field(default=None, ge=0, le=100)
+    """context 中该风格对同类别的历史无条件频率，原样照抄。"""
+    base_rate_deviation_note: str | None = None
+    technical_analysis: str
+    """比值趋势、均线与两条腿各自结构的纯技术分析。"""
+    confirmation: str
+    invalidation: str
+    key_levels: list[StyleKeyLevel] = Field(default_factory=list)
+    change_reason: str | None = None
+    """相对上一版该轴概率有变化时的技术理由。"""
+    ratio_patterns: list[ChartPattern] = Field(default_factory=list)
+    """比值本身的结构化形态（比值先于两条腿转向，是最早的切换信号）；价位按比值写。"""
+    legs: list[StyleLegView] = Field(default_factory=list)
+    """两条腿各自的形态判断；存量预测没有这部分时为空，新发布由服务层要求两条腿齐全。"""
+
+    @model_validator(mode="after")
+    def _validate_view(self) -> "StyleView":
+        pair = STYLE_PAIRS[self.pair_key]
+        if (self.numerator_code, self.denominator_code) != (
+            pair.numerator_code,
+            pair.denominator_code,
+        ):
+            raise ValueError(
+                f"风格对 {self.pair_key} 必须是 {pair.numerator_code}/{pair.denominator_code}"
+            )
+        values = self.probabilities.as_dict()
+        if abs(sum(values.values()) - 100.0) > 0.01:
+            raise ValueError(f"风格对 {self.pair_key} 的概率必须合计100%")
+        top = max(values.values())
+        if abs(values[self.call] - top) > 0.01:
+            raise ValueError(f"风格对 {self.pair_key} 的判断必须是概率最高的一类")
+        if abs(self.call_probability_pct - values[self.call]) > 0.01:
+            raise ValueError(f"风格对 {self.pair_key} 的判断概率必须等于该类概率")
+        expected_legs = {
+            pair.numerator_code: "numerator",
+            pair.denominator_code: "denominator",
+        }
+        leg_codes = [leg.index_code for leg in self.legs]
+        if len(leg_codes) != len(set(leg_codes)):
+            raise ValueError(f"风格对 {self.pair_key} 的腿不能重复")
+        for leg in self.legs:
+            if expected_legs.get(leg.index_code) != leg.role:
+                raise ValueError(
+                    f"风格对 {self.pair_key} 的腿 {leg.index_code} 必须是 "
+                    f"{pair.numerator_code}（numerator）或 {pair.denominator_code}（denominator）"
+                )
+            keys = [item.key for item in leg.patterns]
+            if len(keys) != len(set(keys)):
+                raise ValueError(f"风格对 {self.pair_key} 腿 {leg.index_code} 的形态键不能重复")
+        ratio_keys = [item.key for item in self.ratio_patterns]
+        if len(ratio_keys) != len(set(ratio_keys)):
+            raise ValueError(f"风格对 {self.pair_key} 的比值形态键不能重复")
+        return self
+
+
 class PathExperienceSnapshot(_StrictModel):
     """经验卡在本次预测中的触发快照，只积累数据，不参与概率调整。"""
 
@@ -620,6 +725,8 @@ class ScenarioPathForecastContent(_StrictModel):
     chain_id: str
     previous_horizon_id: str | None = None
     warnings: list[str]
+    style_views: list[StyleView] = Field(default_factory=list)
+    """规模轴与风险轴判断；发布时两轴必填，存量预测为空列表。"""
 
     @property
     def target_end_date(self) -> date:
@@ -687,6 +794,9 @@ class ScenarioPathForecastContent(_StrictModel):
                 raise ValueError(f"情景 {change.scenario_key} 的调整后概率与情景不一致")
         if self.revision_action == "initiated" and self.previous_horizon_id is not None:
             raise ValueError("新判断链不能绑定上一判断")
+        style_keys = [item.pair_key for item in self.style_views]
+        if len(style_keys) != len(set(style_keys)):
+            raise ValueError("同一风格对只能判断一次")
         return self
 
 
@@ -736,6 +846,8 @@ class ForecastOutcomeView(_StrictModel):
     climatology_brier_score: float | None = None
     path_scores: dict[str, Any] | None = None
     """情景路径误差（``scenario_path_v1``）：各情景 MAPE、最接近情景及其概率。"""
+    style_scores: list[dict[str, Any]] | None = None
+    """风格对结算（``style_pair_v1``）：比值变化、实际类别、命中与 Brier；没有风格判断时为空。"""
 
 
 class ForecastWaitingItem(_StrictModel):
@@ -783,12 +895,33 @@ class ForecastScorecardRow(_StrictModel):
     calibration: list[ForecastCalibrationBucket]
 
 
+class StyleScorecardRow(_StrictModel):
+    """单个风格对的判断成绩，另按两轴一致 / 背离分组统计命中率。"""
+
+    pair_key: str
+    label: str
+    resolved: int
+    scored: int
+    hit_rate_pct: float | None
+    mean_brier: float | None
+    mean_multiclass_brier: float | None
+    mean_climatology_brier: float | None
+    aligned_scored: int
+    aligned_hit_rate_pct: float | None
+    diverged_scored: int
+    diverged_hit_rate_pct: float | None
+
+
 class ForecastScorecardResponse(_StrictModel):
     """个人预测成绩单。"""
 
     rows: list[ForecastScorecardRow]
     neutral_band_pct: dict[ForecastHorizon, float]
     current_caliber: str
+    style_rows: list[StyleScorecardRow] = Field(default_factory=list)
+    """风格对判断成绩（口径 ``style_pair_v1``）。"""
+    style_neutral_band_pct: dict[str, float] = Field(default_factory=dict)
+    """各风格对 20 日比值变化的中性带。"""
 
 
 class MarketForecastSummary(_StrictModel):
@@ -945,3 +1078,6 @@ class MarketForecastContext(_StrictModel):
     """主指数确定性技术结构：趋势线、支撑阻力区、摆动点、形态事件、跳空缺口与 TD 序列。"""
     prior_path_forecast: dict[str, Any] | None = None
     """上一版情景路径预测（周期 ID、判断链、情景概率与路径）；没有时为空。"""
+    style_pairs: list[dict[str, Any]] = Field(default_factory=list)
+    """固定风格对的比值序列与技术结构、两条腿的日线 / 周线 / 技术结构、阶段变化、历史基率与
+    上一版判断，供写 ``style_views``。"""

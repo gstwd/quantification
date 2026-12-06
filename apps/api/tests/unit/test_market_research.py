@@ -35,8 +35,15 @@ from quant_etf_api.domain.research.market_forecast import (
     realized_direction,
     resolve_forecast_outcome,
     return_metrics,
+    ScoredStyle,
+    realized_style_outcome,
     score_scenario_paths,
+    score_style_view,
+    style_axes_alignment,
+    style_base_rates,
+    style_ratio_change_pct,
     summarize_scorecard,
+    summarize_style_scorecard,
     validate_experience_adjustments,
     validate_horizon_scenarios,
 )
@@ -1051,9 +1058,73 @@ def _path_content_payload(**updates: object) -> dict:
         "chain_id": "mfc_path",
         "previous_horizon_id": None,
         "warnings": [],
+        "style_views": [_style_view("size"), _style_view("risk")],
     }
     payload.update(updates)
     return payload
+
+
+_STYLE_CODES = {"size": ("000016", "000852", 0.45), "risk": ("H30269", "399673", 3.6)}
+
+
+def _style_view(pair_key: str, **updates: object) -> dict:
+    numerator, denominator, ratio = _STYLE_CODES[pair_key]
+    payload: dict = {
+        "pair_key": pair_key,
+        "numerator_code": numerator,
+        "denominator_code": denominator,
+        "last_ratio": ratio,
+        "probabilities": {"numerator": 45, "neutral": 30, "denominator": 25},
+        "call": "numerator",
+        "call_probability_pct": 45,
+        "reference_base_rate_pct": 36.0,
+        "base_rate_deviation_note": None,
+        "technical_analysis": "比值站上 MA20",
+        "confirmation": "比值守住 MA20",
+        "invalidation": "比值跌破 MA60",
+        "key_levels": [],
+        "change_reason": None,
+        "ratio_patterns": [],
+        "legs": [
+            _style_leg(numerator, "numerator"),
+            _style_leg(denominator, "denominator"),
+        ],
+    }
+    payload.update(updates)
+    return payload
+
+
+def _style_leg(index_code: str, role: str, **updates: object) -> dict:
+    payload: dict = {
+        "index_code": index_code,
+        "role": role,
+        "trend": "up",
+        "patterns": [],
+        "summary": "站上 MA60",
+    }
+    payload.update(updates)
+    return payload
+
+
+def _style_fact(pair_key: str, **updates: object) -> dict:
+    fact: dict = {
+        "pair_key": pair_key,
+        "label": {"size": "规模轴", "risk": "风险轴"}[pair_key],
+        "last_ratio": _STYLE_CODES[pair_key][2],
+        "base_rates": {
+            "samples": 2600,
+            "effective_samples": 130.0,
+            "rates_pct": {"numerator": 36.0, "neutral": 33.0, "denominator": 31.0},
+        },
+        "prior_view": None,
+        "recent_ratio_bars": _bars(60),
+        "legs": [
+            {"index_code": code, "role": role, "recent_bars": _bars(60)}
+            for code, role in zip(_STYLE_CODES[pair_key][:2], ("numerator", "denominator"))
+        ],
+    }
+    fact.update(updates)
+    return fact
 
 
 def _path_context(**updates: object) -> MarketForecastContext:
@@ -1081,6 +1152,7 @@ def _path_context(**updates: object) -> MarketForecastContext:
         "path_dates": _path_dates(),
         "recent_bars": [{"trade_date": "2026-12-04", "close": 3618.69}],
         "prior_path_forecast": None,
+        "style_pairs": [_style_fact("size"), _style_fact("risk")],
     }
     fields.update(updates)
     return MarketForecastContext(**fields)
@@ -1465,3 +1537,473 @@ class TestScenarioPathService:
     def test_path_history_route_registered(self) -> None:
         paths = app.openapi()["paths"]
         assert set(paths["/api/market-forecasts/{as_of_trade_date}/path-history"]) == {"get"}
+
+
+class TestStyleViewSchema:
+    """风格对判断（style_views）的内容契约。"""
+
+    def test_legacy_v2_without_style_views_still_parses(self) -> None:
+        payload = _path_content_payload()
+        payload.pop("style_views")
+        assert ScenarioPathForecastContent.model_validate(payload).style_views == []
+
+    @pytest.mark.parametrize(
+        ("updates", "message"),
+        [
+            ({"probabilities": {"numerator": 50, "neutral": 30, "denominator": 25}}, "合计100%"),
+            ({"call": "neutral", "call_probability_pct": 30}, "概率最高"),
+            ({"call_probability_pct": 40}, "等于该类概率"),
+            ({"numerator_code": "000300"}, "000016/000852"),
+        ],
+    )
+    def test_view_rules(self, updates: dict, message: str) -> None:
+        payload = _path_content_payload(
+            style_views=[_style_view("size", **updates), _style_view("risk")]
+        )
+        with pytest.raises(ValidationError, match=message):
+            ScenarioPathForecastContent.model_validate(payload)
+
+    def test_pair_cannot_repeat(self) -> None:
+        payload = _path_content_payload(style_views=[_style_view("size"), _style_view("size")])
+        with pytest.raises(ValidationError, match="只能判断一次"):
+            ScenarioPathForecastContent.model_validate(payload)
+
+    def test_view_without_legs_still_parses(self) -> None:
+        view = _style_view("size")
+        view.pop("legs")
+        view.pop("ratio_patterns")
+        payload = _path_content_payload(style_views=[view, _style_view("risk")])
+        parsed = ScenarioPathForecastContent.model_validate(payload)
+        assert parsed.style_views[0].legs == []
+        assert parsed.style_views[0].ratio_patterns == []
+
+    @pytest.mark.parametrize(
+        ("legs", "message"),
+        [
+            ([_style_leg("000300", "numerator"), _style_leg("000852", "denominator")], "必须是"),
+            ([_style_leg("000852", "numerator"), _style_leg("000016", "denominator")], "必须是"),
+            ([_style_leg("000016", "numerator"), _style_leg("000016", "numerator")], "不能重复"),
+            (
+                [
+                    _style_leg(
+                        "000016", "numerator", patterns=[_pattern_payload(), _pattern_payload()]
+                    ),
+                    _style_leg("000852", "denominator"),
+                ],
+                "形态键不能重复",
+            ),
+        ],
+    )
+    def test_leg_rules(self, legs: list[dict], message: str) -> None:
+        payload = _path_content_payload(
+            style_views=[_style_view("size", legs=legs), _style_view("risk")]
+        )
+        with pytest.raises(ValidationError, match=message):
+            ScenarioPathForecastContent.model_validate(payload)
+
+    def test_leg_pattern_uses_chart_pattern_logic(self) -> None:
+        leg = _style_leg("000016", "numerator", patterns=[_pattern_payload(bias="bearish")])
+        payload = _path_content_payload(
+            style_views=[
+                _style_view("size", legs=[leg, _style_leg("000852", "denominator")]),
+                _style_view("risk"),
+            ]
+        )
+        with pytest.raises(ValidationError, match="反转形态的方向"):
+            ScenarioPathForecastContent.model_validate(payload)
+
+
+class TestStyleScoring:
+    """风格对比值、三分类判定、基率与成绩单。"""
+
+    def test_ratio_change_and_missing_data(self) -> None:
+        assert style_ratio_change_pct([100.0, 110.0], [200.0, 200.0]) == pytest.approx(10.0)
+        assert style_ratio_change_pct([100.0, 100.0], [100.0, 125.0]) == pytest.approx(-20.0)
+        assert style_ratio_change_pct([100.0, None], [100.0, 100.0]) is None
+        assert style_ratio_change_pct([100.0], [100.0]) is None
+
+    @pytest.mark.parametrize(
+        ("pair_key", "change", "expected"),
+        [
+            ("size", 2.6, "numerator"),
+            ("size", 2.5, "neutral"),
+            ("size", -2.6, "denominator"),
+            ("risk", 3.0, "neutral"),
+            ("risk", -3.6, "denominator"),
+        ],
+    )
+    def test_neutral_band_per_pair(self, pair_key: str, change: float, expected: str) -> None:
+        assert realized_style_outcome(change, pair_key) == expected
+
+    def test_base_rates_use_completed_windows(self) -> None:
+        numerator = [100.0] * 21 + [110.0]
+        denominator = [100.0] * 22
+        rates = style_base_rates(numerator, denominator, pair_key="size", horizon_days=20)
+        assert rates is not None
+        assert rates["samples"] == 2
+        assert rates["rates_pct"] == {"numerator": 50.0, "neutral": 50.0, "denominator": 0.0}
+        assert style_base_rates([100.0] * 5, [100.0] * 5, pair_key="size") is None
+
+    def test_score_hit_brier_and_unscorable(self) -> None:
+        scored = score_style_view(
+            pair_key="size",
+            probabilities={"numerator": 60, "neutral": 30, "denominator": 10},
+            call="numerator",
+            call_probability_pct=60,
+            reference_probability_pct=36.0,
+            change_pct=4.0,
+        )
+        assert scored["realized"] == "numerator"
+        assert scored["call_hit"] is True
+        assert scored["brier_score"] == pytest.approx(0.16)
+        assert scored["multiclass_brier_score"] == pytest.approx(0.16 + 0.09 + 0.01)
+        assert scored["climatology_brier_score"] == pytest.approx(0.4096)
+        assert scored["resolution_caliber"] == "style_pair_v1"
+        missing = score_style_view(
+            pair_key="size",
+            probabilities={"numerator": 60, "neutral": 30, "denominator": 10},
+            call="numerator",
+            call_probability_pct=60,
+            reference_probability_pct=None,
+            change_pct=None,
+        )
+        assert missing["call_hit"] is None and missing["realized"] is None
+
+    def test_alignment(self) -> None:
+        assert style_axes_alignment({"size": "numerator", "risk": "numerator"}) == "aligned"
+        assert style_axes_alignment({"size": "numerator", "risk": "denominator"}) == "diverged"
+        assert style_axes_alignment({"size": "neutral", "risk": "numerator"}) is None
+        assert style_axes_alignment({"size": "numerator"}) is None
+
+    def test_scorecard_groups_alignment(self) -> None:
+        def row(pair: str, hit: bool | None, alignment: str | None) -> ScoredStyle:
+            return ScoredStyle(
+                pair_key=pair,
+                call_hit=hit,
+                call_probability_pct=50.0,
+                brier_score=None if hit is None else (0.25 if hit else 0.25),
+                multiclass_brier_score=None,
+                climatology_brier_score=None,
+                alignment=alignment,
+            )
+
+        result = summarize_style_scorecard(
+            [
+                row("risk", True, "aligned"),
+                row("size", True, "aligned"),
+                row("size", False, "diverged"),
+                row("size", True, None),
+                row("size", None, "aligned"),
+            ]
+        )
+        assert [item["pair_key"] for item in result] == ["size", "risk"]
+        size = result[0]
+        assert size["resolved"] == 4 and size["scored"] == 3
+        assert size["hit_rate_pct"] == pytest.approx(66.67)
+        assert size["aligned_scored"] == 1 and size["aligned_hit_rate_pct"] == 100.0
+        assert size["diverged_scored"] == 1 and size["diverged_hit_rate_pct"] == 0.0
+
+
+class TestStyleViewService:
+    """风格对的 context 事实、发布校验、结算与成绩单。"""
+
+    def _service(self, context: MarketForecastContext) -> MarketForecastService:
+        service = MarketForecastService(MagicMock())
+        service.context = MagicMock(return_value=context)  # type: ignore[method-assign]
+        return service
+
+    def _validate(self, payload: dict, context: MarketForecastContext | None = None) -> None:
+        self._service(context or _path_context()).validate_content(
+            ScenarioPathForecastContent.model_validate(payload)
+        )
+
+    def test_both_axes_required(self) -> None:
+        with pytest.raises(ValueError, match="缺少：risk"):
+            self._validate(_path_content_payload(style_views=[_style_view("size")]))
+
+    def test_last_ratio_and_reference_must_match_context(self) -> None:
+        with pytest.raises(ValueError, match="last_ratio"):
+            self._validate(
+                _path_content_payload(
+                    style_views=[_style_view("size", last_ratio=0.46), _style_view("risk")]
+                )
+            )
+        with pytest.raises(ValueError, match="同类别频率 36.0"):
+            self._validate(
+                _path_content_payload(
+                    style_views=[
+                        _style_view("size", reference_base_rate_pct=33.0),
+                        _style_view("risk"),
+                    ]
+                )
+            )
+        no_rates = _path_context(
+            style_pairs=[_style_fact("size", base_rates=None), _style_fact("risk")]
+        )
+        with pytest.raises(ValueError, match="应为空"):
+            self._validate(_path_content_payload(), no_rates)
+
+    def test_large_deviation_requires_note(self) -> None:
+        bold = {
+            "probabilities": {"numerator": 70, "neutral": 20, "denominator": 10},
+            "call_probability_pct": 70,
+        }
+        with pytest.raises(ValueError, match="base_rate_deviation_note"):
+            self._validate(
+                _path_content_payload(style_views=[_style_view("size", **bold), _style_view("risk")])
+            )
+        noted = _style_view("size", **bold, base_rate_deviation_note="比值放量突破年内高点")
+        self._validate(_path_content_payload(style_views=[noted, _style_view("risk")]))
+
+    def test_change_reason_required_when_probabilities_move(self) -> None:
+        prior = {
+            "probabilities": {"numerator": 40, "neutral": 30, "denominator": 30},
+            "call": "numerator",
+        }
+        context = _path_context(
+            style_pairs=[_style_fact("size", prior_view=prior), _style_fact("risk")]
+        )
+        with pytest.raises(ValueError, match="change_reason"):
+            self._validate(_path_content_payload(), context)
+        reasoned = _style_view("size", change_reason="比值站稳 MA20")
+        self._validate(_path_content_payload(style_views=[reasoned, _style_view("risk")]), context)
+
+    def test_pair_facts_from_aligned_closes(self) -> None:
+        from datetime import timedelta
+
+        from quant_etf_api.domain.research.market_forecast import STYLE_PAIRS
+
+        dates = [date(2026, 1, 1) + timedelta(days=index) for index in range(300)]
+        nums = [100.0 + index * 0.1 for index in range(300)]
+        dens = [100.0] * 300
+        prior = {"probabilities": {"numerator": 50}, "call": "numerator", "extra": "x"}
+        facts = MarketForecastService._style_pair_facts(
+            STYLE_PAIRS["size"], dates, nums, dens, prior
+        )
+        assert facts["last_ratio"] == round(nums[-1] / 100.0, 4)
+        assert facts["changes_pct"]["20d"] == pytest.approx(
+            round((nums[-1] / nums[-21] - 1) * 100, 2)
+        )
+        assert facts["distance_to_250d_high_pct"] == 0.0
+        assert len(facts["recent_ratio_bars"]) == 120
+        assert facts["recent_ratio_bars"][-1]["ma60"] is not None
+        assert facts["base_rates"]["samples"] == 280
+        assert facts["base_rates"]["sample_end"] == dates[-21].isoformat()
+        assert "extra" not in facts["prior_view"]
+
+    def test_both_legs_required(self) -> None:
+        with pytest.raises(ValueError, match="必须分析两条腿 000016、000852"):
+            self._validate(
+                _path_content_payload(
+                    style_views=[
+                        _style_view("size", legs=[_style_leg("000016", "numerator")]),
+                        _style_view("risk"),
+                    ]
+                )
+            )
+
+    def test_leg_and_ratio_pattern_timeframes_follow_their_bars(self) -> None:
+        good = _style_leg("000852", "denominator", patterns=[_pattern_payload()])
+        self._validate(
+            _path_content_payload(
+                style_views=[
+                    _style_view("size", legs=[_style_leg("000016", "numerator"), good]),
+                    _style_view("risk"),
+                ]
+            )
+        )
+        bad = _style_leg("000852", "denominator", patterns=[_pattern_payload(timeframe="short")])
+        with pytest.raises(ValueError, match="规模轴 000852 形态 hs_bottom .*级别应为中期"):
+            self._validate(
+                _path_content_payload(
+                    style_views=[
+                        _style_view("size", legs=[_style_leg("000016", "numerator"), bad]),
+                        _style_view("risk"),
+                    ]
+                )
+            )
+        ratio_bad = _pattern_payload(timeframe="major", trigger_level=0.46, target_price=0.5)
+        with pytest.raises(ValueError, match="风险轴比值形态 hs_bottom"):
+            self._validate(
+                _path_content_payload(
+                    style_views=[
+                        _style_view("size"),
+                        _style_view("risk", ratio_patterns=[ratio_bad]),
+                    ]
+                )
+            )
+
+    def test_pattern_cannot_start_after_as_of(self) -> None:
+        late = _style_leg(
+            "000016", "numerator", patterns=[_pattern_payload(start_date="2026-12-07")]
+        )
+        with pytest.raises(ValueError, match="起点晚于基准日"):
+            self._validate(
+                _path_content_payload(
+                    style_views=[
+                        _style_view("size", legs=[late, _style_leg("000852", "denominator")]),
+                        _style_view("risk"),
+                    ]
+                )
+            )
+
+    def test_context_adds_leg_and_ratio_structure(self) -> None:
+        from datetime import timedelta
+
+        from quant_etf_api.domain.research.market_forecast import STYLE_PAIRS
+
+        service = MarketForecastService(MagicMock())
+        days = [date(2025, 9, 1) + timedelta(days=index) for index in range(460)]
+        days = [day for day in days if day.weekday() < 5 and day <= date(2026, 12, 4)]
+        as_of = days[-1]
+
+        def bars(code: str, start: date, end: date) -> list[MagicMock]:
+            rows = []
+            for index, day in enumerate(days):
+                if not start <= day <= end:
+                    continue
+                row = MagicMock()
+                row.trade_date = day
+                price = 100.0 + (index % 17) * (2.0 if code == "000016" else 1.0)
+                row.open_price = row.high_price = row.low_price = row.close_price = price
+                row.high_price = price + 1
+                row.low_price = price - 1
+                row.turnover = 1e10
+                rows.append(row)
+            return rows
+
+        service._bars = MagicMock()
+        service._bars.find_by_code_date_range.side_effect = bars
+        service._technical_structure = MagicMock(  # type: ignore[method-assign]
+            return_value={"overlay": None, "gaps": [], "td_sequential": None, "errors": []}
+        )
+        facts = service._style_pairs(as_of, None)
+        size = facts[0]
+        assert [leg["index_code"] for leg in size["legs"]] == [
+            STYLE_PAIRS["size"].numerator_code,
+            STYLE_PAIRS["size"].denominator_code,
+        ]
+        assert [leg["role"] for leg in size["legs"]] == ["numerator", "denominator"]
+        assert size["legs"][0]["recent_bars"][-1]["trade_date"] == as_of.isoformat()
+        assert size["legs"][0]["recent_weekly_bars"]
+        overlay = size["ratio_structure"]["overlay"]
+        assert size["ratio_structure"]["errors"] == []
+        assert overlay["index_code"] == "000016/000852"
+        assert overlay["as_of"] == as_of.isoformat()
+
+    def test_context_requires_style_leg_on_as_of(self) -> None:
+        service = MarketForecastService(MagicMock())
+        service._bars = MagicMock()
+        service._bars.find_by_code_date_range.return_value = []
+        with pytest.raises(ValueError, match="规模轴缺少 000016"):
+            service._style_pairs(date(2026, 12, 4), None)
+
+    def _resolve_service(self, closes_by_code: dict[str, dict[date, float]]) -> MarketForecastService:
+        service = MarketForecastService(MagicMock())
+        service._db = MagicMock()
+        service._repo = MagicMock()
+        service._daily_repo = MagicMock()
+        service._bars = MagicMock()
+        service._resolve_experience_cases = MagicMock()  # type: ignore[method-assign]
+        horizon = MagicMock()
+        horizon.horizon_id = "h1"
+        horizon.horizon_key = "next_week"
+        horizon.target_start_date = date(2026, 11, 23)
+        horizon.target_end_date = date(2026, 11, 30)
+        horizon.direction = "bullish"
+        horizon.direction_probability_pct = 60.0
+        horizon.base_probability_pct = 60.0
+        horizon.status = "pending"
+        horizon.content_json = {
+            "primary_index_code": "000001",
+            "resolution_rules": [{"metric": "end_return_pct", "operator": "gt", "threshold": 0}],
+            "scenarios": [{"direction": "bullish", "probability_pct": 100}],
+            "style_views": [_style_view("size"), _style_view("risk", call="denominator",
+                probabilities={"numerator": 25, "neutral": 30, "denominator": 45},
+                reference_base_rate_pct=31.0)],
+        }
+        service._repo.list_due_horizons.return_value = [horizon]
+        week = [date(2026, 11, d) for d in (24, 25, 26, 27, 30)]
+
+        def future(start: date, count: int) -> list[date]:
+            return week[:count] if start == horizon.target_start_date else [date(2026, 12, 1)]
+
+        service._daily_repo.future_trading_dates.side_effect = future
+
+        def bars(code: str, _start: date, _end: date) -> list[MagicMock]:
+            rows = []
+            for day, close in closes_by_code.get(code, {}).items():
+                row = MagicMock()
+                row.trade_date = day
+                row.close_price = close
+                rows.append(row)
+            return rows
+
+        service._bars.find_by_code_date_range.side_effect = bars
+        return service
+
+    @staticmethod
+    def _flat(value: float, end_value: float | None = None) -> dict[date, float]:
+        days = [date(2026, 11, d) for d in (23, 24, 25, 26, 27, 30)]
+        closes = {day: value for day in days}
+        if end_value is not None:
+            closes[days[-1]] = end_value
+        return closes
+
+    def test_resolve_waits_for_style_leg_and_scores_both_axes(self) -> None:
+        closes = {
+            "000001": self._flat(3600.0, 3700.0),
+            "000016": self._flat(3000.0, 3150.0),
+            "000852": self._flat(6000.0),
+            "H30269": self._flat(10000.0),
+            "399673": self._flat(2500.0),
+        }
+        partial = dict(closes)
+        partial["399673"] = {
+            day: value for day, value in closes["399673"].items() if day != date(2026, 11, 30)
+        }
+        waiting = self._resolve_service(partial).resolve(date(2026, 12, 1))
+        assert waiting.resolved == []
+        assert waiting.waiting[0].missing_dates == [date(2026, 11, 30)]
+
+        service = self._resolve_service(closes)
+        result = service.resolve(date(2026, 12, 1))
+        scores = result.resolved[0].style_scores
+        assert scores is not None
+        size, risk = scores
+        assert size["realized"] == "numerator" and size["call_hit"] is True
+        assert size["change_pct"] == pytest.approx(5.0)
+        assert risk["realized"] == "neutral" and risk["call_hit"] is False
+        assert size["alignment"] == risk["alignment"] == "diverged"
+        written = service._repo.add_outcome.call_args.args[0]
+        assert written.metrics_json["style_scores"][0]["resolution_caliber"] == "style_pair_v1"
+
+    def test_scorecard_collects_style_rows(self) -> None:
+        outcome = MagicMock()
+        outcome.result_status = "hit"
+        outcome.direction_hit = True
+        outcome.brier_score = 0.16
+        outcome.metrics_json = {
+            "resolution_caliber": "scenario_path_v1",
+            "style_scores": [
+                {
+                    "pair_key": "size",
+                    "call_hit": True,
+                    "call_probability_pct": 45,
+                    "brier_score": 0.3025,
+                    "multiclass_brier_score": 0.5,
+                    "climatology_brier_score": 0.4096,
+                    "alignment": "aligned",
+                }
+            ],
+        }
+        horizon = MagicMock()
+        horizon.horizon_key = "next_month"
+        horizon.direction_probability_pct = 60.0
+        service = MarketForecastService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.list_scored_outcomes.return_value = [(outcome, horizon)]
+        card = service.scorecard()
+        assert [row.pair_key for row in card.style_rows] == ["size"]
+        assert card.style_rows[0].aligned_hit_rate_pct == 100.0
+        assert card.style_neutral_band_pct == {"size": 2.5, "risk": 3.5}

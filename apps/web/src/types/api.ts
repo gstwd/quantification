@@ -2590,6 +2590,31 @@ export interface PersonalForecastOutcome {
   climatology_brier_score: number | null
   /** 情景路径误差（scenario_path_v1）；四周期存量为空。 */
   path_scores: ForecastPathScores | null
+  /** 风格对结算（style_pair_v1）；没有风格判断时为空。 */
+  style_scores?: StyleScore[] | null
+}
+
+/** 风格对三分类：分子（大盘 / 防御）占优 / 中性 / 分母（小盘 / 成长）占优。 */
+export type StyleOutcome = 'numerator' | 'neutral' | 'denominator'
+
+/** 风格对键：规模轴 / 风险轴。 */
+export type StylePairKey = 'size' | 'risk'
+
+/** 单个风格对判断的到期结算。 */
+export interface StyleScore {
+  pair_key: StylePairKey
+  resolution_caliber: string
+  call: StyleOutcome
+  call_probability_pct: number
+  /** 20 日比值变化（%）；行情缺失时为空 */
+  change_pct: number | null
+  realized: StyleOutcome | null
+  call_hit: boolean | null
+  brier_score: number | null
+  multiclass_brier_score: number | null
+  climatology_brier_score: number | null
+  /** 两轴一致 / 背离；任一轴中性时为空 */
+  alignment: 'aligned' | 'diverged' | null
 }
 
 /** 情景路径预测到期后的路径误差。 */
@@ -2639,11 +2664,31 @@ export interface ForecastScorecardRow {
   calibration: ForecastCalibrationBucket[]
 }
 
+/** 单个风格对的判断成绩，另按两轴一致 / 背离分组统计命中率。 */
+export interface StyleScorecardRow {
+  pair_key: StylePairKey
+  label: string
+  resolved: number
+  scored: number
+  hit_rate_pct: number | null
+  mean_brier: number | null
+  mean_multiclass_brier: number | null
+  mean_climatology_brier: number | null
+  aligned_scored: number
+  aligned_hit_rate_pct: number | null
+  diverged_scored: number
+  diverged_hit_rate_pct: number | null
+}
+
 /** 个人预测成绩单。 */
 export interface ForecastScorecardResponse {
   rows: ForecastScorecardRow[]
   neutral_band_pct: Record<ForecastHorizonKey, number>
   current_caliber: string
+  /** 风格对判断成绩（style_pair_v1） */
+  style_rows?: StyleScorecardRow[]
+  /** 各风格对 20 日比值变化的中性带（%） */
+  style_neutral_band_pct?: Record<string, number>
 }
 
 /** 情景路径上的一个交易日点位。 */
@@ -2731,6 +2776,53 @@ export interface PathExperienceSnapshot {
   note: string
 }
 
+/** 风格对比值（分子收盘 / 分母收盘）上的关键位。 */
+export interface StyleKeyLevel {
+  ratio: number
+  label: string
+  kind: 'resistance' | 'support'
+}
+
+/** 风格对比值序列上的一个交易日点位（前端由两条腿日线计算）。 */
+export interface StyleRatioPoint {
+  trade_date: string
+  ratio: number
+}
+
+/** 一组固定风格对未来 20 个交易日相对强弱的纯技术判断。 */
+export interface StyleView {
+  pair_key: StylePairKey
+  numerator_code: string
+  denominator_code: string
+  /** 基准日比值（分子收盘 / 分母收盘） */
+  last_ratio: number
+  probabilities: Record<StyleOutcome, number>
+  call: StyleOutcome
+  call_probability_pct: number
+  reference_base_rate_pct: number | null
+  base_rate_deviation_note: string | null
+  technical_analysis: string
+  confirmation: string
+  invalidation: string
+  key_levels: StyleKeyLevel[]
+  change_reason: string | null
+  /** 比值本身的结构化形态（价位按比值写）；存量预测可能缺失 */
+  ratio_patterns?: ChartPattern[]
+  /** 两条腿各自的形态判断；存量预测可能缺失 */
+  legs?: StyleLegView[]
+}
+
+/** 风格对中一条腿（指数本身）的纯技术形态判断。 */
+export interface StyleLegView {
+  index_code: string
+  role: 'numerator' | 'denominator'
+  /** 该腿日线所处趋势 */
+  trend: 'up' | 'down' | 'sideways'
+  patterns: ChartPattern[]
+  /** 量价、均线与关键结构摘要 */
+  summary: string
+}
+
 /** 未来一个月情景路径预测（纯技术，market_forecast_v2）。 */
 export interface ScenarioPathForecast {
   schema_version: 'market_forecast_v2'
@@ -2771,6 +2863,8 @@ export interface ScenarioPathForecast {
   chain_id: string
   previous_horizon_id: string | null
   warnings: string[]
+  /** 规模轴与风险轴判断；存量预测没有该字段或为空列表 */
+  style_views?: StyleView[]
 }
 
 /** 历史情景路径预测中的单个情景。 */
