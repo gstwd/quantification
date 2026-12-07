@@ -82,6 +82,13 @@ class ForecastResolutionRule(_StrictModel):
     operator: ComparisonOperator
     threshold: float
     benchmark_index_code: str | None = None
+    """相对收益规则的基准指数；``relative_return_pct`` 必填，否则结算时永远无法判定。"""
+
+    @model_validator(mode="after")
+    def _validate_benchmark(self) -> "ForecastResolutionRule":
+        if self.metric == "relative_return_pct" and not (self.benchmark_index_code or "").strip():
+            raise ValueError("relative_return_pct 结算规则必须写明 benchmark_index_code")
+        return self
 
 
 class ScenarioPathPoint(_StrictModel):
@@ -423,6 +430,13 @@ class ScenarioPathForecastContent(_StrictModel):
                 current[change.scenario_key] - change.to_pct
             ) > 0.01:
                 raise ValueError(f"情景 {change.scenario_key} 的调整后概率与情景不一致")
+        # StructuredRule 与日报观察项共用，缺省指数为沪深300；推翻条件必须判定主指数本身
+        for rule in self.invalidation_rules:
+            if rule.index_code != self.primary_index_code:
+                raise ValueError(
+                    f"推翻条件的 index_code 必须是主指数 {self.primary_index_code}，"
+                    f"实际为 {rule.index_code}"
+                )
         if self.revision_action == "initiated" and self.previous_horizon_id is not None:
             raise ValueError("新判断链不能绑定上一判断")
         style_keys = [item.pair_key for item in self.style_views]
@@ -511,6 +525,12 @@ class ForecastScorecardRow(_StrictModel):
     mean_multiclass_brier: float | None
     mean_climatology_brier: float | None
     calibration: list[ForecastCalibrationBucket]
+    independent_scored: int
+    """结果窗口互不重叠的独立子样本条数（有效样本数）。"""
+    independent_hit_rate_pct: float | None
+    independent_mean_brier: float | None
+    independent_mean_multiclass_brier: float | None
+    independent_mean_climatology_brier: float | None
 
 
 class StyleScorecardRow(_StrictModel):
@@ -528,6 +548,11 @@ class StyleScorecardRow(_StrictModel):
     aligned_hit_rate_pct: float | None
     diverged_scored: int
     diverged_hit_rate_pct: float | None
+    independent_scored: int
+    """结果窗口互不重叠的独立子样本条数（有效样本数）。"""
+    independent_hit_rate_pct: float | None
+    independent_mean_brier: float | None
+    independent_mean_climatology_brier: float | None
 
 
 class ForecastScorecardResponse(_StrictModel):

@@ -33,7 +33,10 @@ from quant_etf_api.infra.db.models.core import IndexValuationModel
 from quant_etf_api.infra.time import today_cn
 from quant_etf_api.schemas.backtest import BacktestCreateRequest
 from quant_etf_api.schemas.daily_report import DailyReportContent
-from quant_etf_api.schemas.market_research import ScenarioPathForecastContent
+from quant_etf_api.schemas.market_research import (
+    MarketForecastContext,
+    ScenarioPathForecastContent,
+)
 from quant_etf_api.schemas.strategy import StrategyConfigCreate, StrategyConfigUpdate
 from quant_etf_api.services.backtest_reconcile_service import BacktestReconcileService
 from quant_etf_api.services.backtest_service import BacktestService, IndexDetailPrunedError
@@ -928,6 +931,11 @@ def _build_personal_forecast_group(subparsers: argparse._SubParsersAction) -> No
 
     p = sub.add_parser("validate", help="校验情景路径预测（market_forecast_v2）与当前上下文")
     p.add_argument("--file", required=True)
+    p.add_argument(
+        "--context",
+        help="context 命令写出的上下文文件：按文件快速校验、不重新生成上下文（几秒而非数分钟），"
+        "适合反复修改预测；publish 总是重新生成上下文再校验",
+    )
 
     p = sub.add_parser("publish", help="发布情景路径预测（market_forecast_v2）修订")
     p.add_argument("--file", required=True)
@@ -2781,7 +2789,11 @@ def _run_personal_forecast(args: argparse.Namespace) -> None:
             return
         if args.subcommand == "validate":
             content = ScenarioPathForecastContent.model_validate(_read_json_file(args.file))
-            context = service.validate_content(content)
+            context_file = None
+            if args.context:
+                context_file = MarketForecastContext.model_validate(_read_json_file(args.context))
+                service.check_context_file(context_file)
+            context = service.validate_content(content, context_file)
             _emit(
                 {
                     "valid": True,

@@ -21,6 +21,7 @@ from quant_etf_api.domain.research.market_forecast import (
     ScoredOutcome,
     compute_base_rates,
     evaluate_resolution_rules,
+    independent_subsample,
     next_revision_action,
     realized_direction,
     resolve_forecast_outcome,
@@ -183,10 +184,13 @@ class TestForecastRules:
 
     def test_scorecard_groups_by_caliber(self) -> None:
         """成绩单按口径分组统计命中率与校准，不含周期与基础 Brier。"""
+        window = (date(2026, 11, 2), date(2026, 11, 30))
         rows = [
-            ScoredOutcome("scenario_path_v1", "hit", True, "all", 70, 0.09, None, None),
-            ScoredOutcome("scenario_path_v1", "miss", False, "none", 70, 0.49, None, None),
-            ScoredOutcome("scenario_path_v1", "unscorable", None, None, 70, None, None, None),
+            ScoredOutcome("scenario_path_v1", "hit", True, "all", 70, 0.09, None, None, *window),
+            ScoredOutcome("scenario_path_v1", "miss", False, "none", 70, 0.49, None, None, *window),
+            ScoredOutcome(
+                "scenario_path_v1", "unscorable", None, None, 70, None, None, None, *window
+            ),
         ]
         result = summarize_scorecard(rows)
         assert [item["caliber"] for item in result] == ["scenario_path_v1"]
@@ -207,6 +211,38 @@ class TestForecastRules:
                 "hit_rate_pct": 50.0,
             }
         ]
+        # 两条计分预测窗口相同，只算一个独立样本；不可计分的不参与选取
+        assert v2["independent_scored"] == 1
+        assert v2["independent_hit_rate_pct"] == 100.0
+        assert v2["independent_mean_brier"] == 0.09
+
+    def test_independent_subsample_skips_overlapping_windows(self) -> None:
+        """按基准日贪心选取：基准日不早于上一条截止日才入选，恰好相接也算独立。"""
+
+        def row(start: date, end: date, hit: bool) -> ScoredOutcome:
+            status = "hit" if hit else "miss"
+            return ScoredOutcome(
+                "scenario_path_v1", status, hit, None, 60, None, None, None, start, end
+            )
+
+        rows = [
+            row(date(2026, 12, 7), date(2027, 1, 5), False),
+            row(date(2026, 12, 4), date(2027, 1, 4), True),
+            row(date(2026, 12, 8), date(2027, 1, 6), False),
+            row(date(2027, 1, 4), date(2027, 2, 1), True),
+            row(date(2027, 1, 20), date(2027, 2, 18), False),
+            row(date(2027, 2, 2), date(2027, 3, 3), True),
+        ]
+        picked = independent_subsample(rows)
+        assert [item.target_start_date for item in picked] == [
+            date(2026, 12, 4),
+            date(2027, 1, 4),
+            date(2027, 2, 2),
+        ]
+        summary = summarize_scorecard(rows)[0]
+        assert summary["scored"] == 6 and summary["direction_hit_rate_pct"] == 50.0
+        assert summary["independent_scored"] == 3
+        assert summary["independent_hit_rate_pct"] == 100.0
 
 
 class TestForecastResolveService:
@@ -621,7 +657,18 @@ def _path_content_payload(**updates: object) -> dict:
             }
         ],
         "invalidations": ["放量突破 3700 或跌破 3530"],
-        "invalidation_rules": [],
+        "invalidation_rules": [
+            {
+                "index_code": "000001",
+                "conditions": [
+                    {
+                        "feature": {"source": "index", "key": "close", "params": {}},
+                        "operator": "lt",
+                        "threshold": 3455,
+                    }
+                ],
+            }
+        ],
         "resolution_rules": [{"metric": "end_return_pct", "operator": "gte", "threshold": -2}],
         "probability_changes": [],
         "revision_action": "initiated",
@@ -841,6 +888,37 @@ class TestScenarioPathSchema:
                 _path_content_payload(schema_version="market_forecast_v1")
             )
 
+    def test_invalidation_rule_must_target_primary_index(self) -> None:
+        """推翻条件漏写 index_code 时会落到 StructuredRule 缺省的沪深300，必须拒绝。"""
+        condition = {
+            "feature": {"source": "index", "key": "return_1d", "params": {}},
+            "operator": "lt",
+            "threshold": -3,
+        }
+        payload = _path_content_payload(invalidation_rules=[{"conditions": [condition]}])
+        with pytest.raises(ValidationError, match="主指数 000001"):
+            ScenarioPathForecastContent.model_validate(payload)
+        payload = _path_content_payload(
+            invalidation_rules=[{"index_code": "000001", "conditions": [condition]}]
+        )
+        content = ScenarioPathForecastContent.model_validate(payload)
+        assert content.invalidation_rules[0].index_code == "000001"
+
+    def test_relative_rule_requires_benchmark(self) -> None:
+        """没有基准的相对收益规则结算时永远无法判定，发布前拒绝。"""
+        rule = {"metric": "relative_return_pct", "operator": "gt", "threshold": 0}
+        for benchmark in (None, " "):
+            payload = _path_content_payload(
+                resolution_rules=[{**rule, "benchmark_index_code": benchmark}]
+            )
+            with pytest.raises(ValidationError, match="benchmark_index_code"):
+                ScenarioPathForecastContent.model_validate(payload)
+        payload = _path_content_payload(
+            resolution_rules=[{**rule, "benchmark_index_code": "000300"}]
+        )
+        content = ScenarioPathForecastContent.model_validate(payload)
+        assert content.resolution_rules[0].benchmark_index_code == "000300"
+
 
 class TestScenarioPathScoring:
     """情景路径误差。"""
@@ -1004,6 +1082,23 @@ class TestScenarioPathService:
         )
         with pytest.raises(ValueError, match="last_close"):
             self._service(_path_context()).validate_content(content)
+
+    def test_publish_requires_structured_invalidation(self) -> None:
+        """发布时至少一条结构化推翻条件；schema 本身仍接受空列表，存量内容可读。"""
+        content = ScenarioPathForecastContent.model_validate(
+            _path_content_payload(invalidation_rules=[])
+        )
+        with pytest.raises(ValueError, match="结构化推翻条件"):
+            self._service(_path_context()).validate_content(content)
+        unknown = _path_content_payload()
+        unknown["invalidation_rules"][0]["conditions"][0]["feature"]["key"] = "no_such"
+        with pytest.raises(ValueError, match="推翻条件无法判定"):
+            self._service(_path_context()).validate_content(
+                ScenarioPathForecastContent.model_validate(unknown)
+            )
+        self._service(_path_context()).validate_content(
+            ScenarioPathForecastContent.model_validate(_path_content_payload())
+        )
 
     def test_continuation_requires_prior_binding_and_changes(self) -> None:
         context = _path_context(
@@ -1241,6 +1336,8 @@ class TestStyleScoring:
                 multiclass_brier_score=None,
                 climatology_brier_score=None,
                 alignment=alignment,
+                target_start_date=date(2026, 11, 2),
+                target_end_date=date(2026, 11, 30),
             )
 
         result = summarize_style_scorecard(
@@ -1258,6 +1355,8 @@ class TestStyleScoring:
         assert size["hit_rate_pct"] == pytest.approx(66.67)
         assert size["aligned_scored"] == 1 and size["aligned_hit_rate_pct"] == 100.0
         assert size["diverged_scored"] == 1 and size["diverged_hit_rate_pct"] == 0.0
+        # 同一窗口的判断互相重叠，独立样本只保留最早一条
+        assert size["independent_scored"] == 1 and size["independent_hit_rate_pct"] == 100.0
 
 
 class TestStyleViewService:
@@ -1550,3 +1649,127 @@ class TestStyleViewService:
         assert [row.pair_key for row in card.style_rows] == ["size"]
         assert card.style_rows[0].aligned_hit_rate_pct == 100.0
         assert card.style_neutral_band_pct == {"size": 2.5, "risk": 3.5}
+
+
+class TestForecastContextFile:
+    """context 只含纯技术特征；validate 可复用 context 文件，publish 仍重新生成。"""
+
+    _AS_OF = date(2026, 12, 4)
+
+    def _context_service(self) -> MarketForecastService:
+        from quant_etf_api.domain.technical.weekly import DailyBarInput
+        from quant_etf_api.services.market_feature_service import MarketFeatureService
+
+        service = MarketForecastService(MagicMock())
+        report = MagicMock()
+        report.report_date = self._AS_OF
+        report.report_id = "report-1"
+        report.revision_no = 1
+        report.fact_snapshot_hash = "fact-1"
+        report.readiness_status = "ready"
+        report.content_json = {"warnings": []}
+        service._daily_repo = MagicMock()
+        service._daily_repo.latest_published.return_value = report
+        service._daily_repo.future_trading_dates.return_value = _path_dates()
+        service._features = MagicMock()
+        service._features.feature_snapshot_hash.side_effect = (
+            MarketFeatureService.feature_snapshot_hash
+        )
+        # 快照行带出全部全市场与指数特征，context 必须裁掉非技术项
+        service._features.current_snapshot.return_value = {
+            "000001": {
+                "market.advance_ratio_pct": 55.0,
+                "market.sentiment_score": 61.0,
+                "market.main_net_inflow_billion": -120.0,
+                "market.option_pcr": 0.9,
+                "market.if_basis": -12.0,
+                "index.close": 3618.69,
+                "index.return_20d": 1.2,
+                "index.valuation_percentile": 70.0,
+                'factor.rsi.{"period":14}': 52.0,
+            }
+        }
+        days = [self._AS_OF - timedelta(days=offset) for offset in range(200, -1, -1)]
+        service._primary_bars = MagicMock(  # type: ignore[method-assign]
+            return_value=[
+                DailyBarInput(
+                    trade_date=day,
+                    open=3600.0,
+                    high=3620.0,
+                    low=3590.0,
+                    close=3600.0 + index % 7,
+                    turnover=4e11,
+                )
+                for index, day in enumerate(day for day in days if day.weekday() < 5)
+            ]
+        )
+        service._base_rates = MagicMock(return_value=[])  # type: ignore[method-assign]
+        service._technical_structure = MagicMock(  # type: ignore[method-assign]
+            return_value={"overlay": None, "gaps": [], "td_sequential": None, "errors": []}
+        )
+        service._prior_path_forecast = MagicMock(return_value=None)  # type: ignore[method-assign]
+        service._style_pairs = MagicMock(  # type: ignore[method-assign]
+            return_value=[{"pair_key": "size", "last_ratio": 0.4, "prior_view": None}]
+        )
+        return service
+
+    def test_features_are_technical_only(self) -> None:
+        context = self._context_service().context(self._AS_OF)
+        assert set(context.features["000001"]) == {
+            "market.advance_ratio_pct",
+            "index.return_20d",
+            'factor.rsi.{"period":14}',
+        }
+        catalog = {f"{item.source}.{item.key}" for item in context.feature_catalog}
+        assert "index.valuation_percentile" not in catalog
+        assert "market.sentiment_score" not in catalog
+
+    def test_context_file_roundtrip_and_tamper(self) -> None:
+        service = self._context_service()
+        context = service.context(self._AS_OF)
+        reloaded = MarketForecastContext.model_validate(context.model_dump(mode="json"))
+        service.check_context_file(reloaded)
+        reloaded.recent_bars[-1]["close"] = 3700.0
+        with pytest.raises(ValueError, match="哈希不一致"):
+            service.check_context_file(reloaded)
+
+    def test_validate_with_context_file_skips_rebuild(self) -> None:
+        service = MarketForecastService(MagicMock())
+        service.context = MagicMock(side_effect=AssertionError)  # type: ignore[method-assign]
+        content = ScenarioPathForecastContent.model_validate(_path_content_payload())
+        assert service.validate_content(content, _path_context()).daily_report_id == "report-1"
+        with pytest.raises(ValueError, match="基准日"):
+            service.validate_content(content, _path_context(as_of_trade_date=date(2026, 12, 3)))
+
+    @pytest.mark.parametrize(
+        ("source", "key"),
+        [
+            ("index", "valuation_percentile"),
+            ("market", "main_net_inflow_billion"),
+            ("market", "option_pcr"),
+            ("market", "if_basis"),
+            ("market", "sentiment_score"),
+        ],
+    )
+    def test_invalidation_rule_rejects_non_technical_feature(self, source: str, key: str) -> None:
+        payload = _path_content_payload()
+        payload["invalidation_rules"][0]["conditions"][0]["feature"] = {
+            "source": source,
+            "key": key,
+            "params": {},
+        }
+        service = MarketForecastService(MagicMock())
+        with pytest.raises(ValueError, match="只能引用价格、成交与技术指标"):
+            service.validate_content(
+                ScenarioPathForecastContent.model_validate(payload), _path_context()
+            )
+
+    def test_cli_validate_accepts_context_file(self) -> None:
+        from quant_etf_api.cli import _build_parser
+
+        args = _build_parser().parse_args(
+            ["personal-forecast", "validate", "--file", "f.json", "--context", "c.json"]
+        )
+        assert args.context == "c.json"
+        args = _build_parser().parse_args(["personal-forecast", "publish", "--file", "f.json"])
+        assert not hasattr(args, "context")

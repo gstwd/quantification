@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Literal
+from typing import Literal, Protocol, TypeVar
 
 from quant_etf_api.domain.research.conditions import (
     ComparisonOperator,
@@ -35,7 +35,9 @@ PATH_FIRST_POINT_MAX_GAP_PCT = 6.0
 NEUTRAL_BAND_PCT = 2.0
 """周期期末收益落在 ±带宽内视为中性。
 
-沪深300 2016 年以来约 34% 的 20 日样本落在带内，中性不成为多数结果，方向判断才有区分度。
+主指数上证综指 2016-01 至 2026-12 的 20 日样本中，看涨 32.0%、中性 38.9%、看跌 29.1%：
+中性是最大的一类但不过半，方向判断仍有区分度。上证波动低于沪深300（同带宽下中性 34.5%），
+同一中性带对上证更宽，历史基率（``reference_base_rate_pct``）已按上证计算，判断时以它为锚。
 """
 
 DATA_GRACE_TRADE_DAYS = 10
@@ -415,6 +417,8 @@ class ScoredOutcome:
     brier_score: float | None
     multiclass_brier_score: float | None
     climatology_brier_score: float | None
+    target_start_date: date
+    target_end_date: date
 
 
 def _mean(values: Iterable[float | None]) -> float | None:
@@ -423,8 +427,46 @@ def _mean(values: Iterable[float | None]) -> float | None:
     return round(sum(items) / len(items), 6) if items else None
 
 
+class _Windowed(Protocol):
+    """带结果窗口的已结算记录：窗口为 (基准日, 截止日]。"""
+
+    @property
+    def target_start_date(self) -> date: ...
+
+    @property
+    def target_end_date(self) -> date: ...
+
+
+_W = TypeVar("_W", bound=_Windowed)
+
+
+def independent_subsample(items: Iterable[_W]) -> list[_W]:
+    """从已结算记录中选出结果窗口互不重叠的子样本。
+
+    每日更新的预测窗口相邻重叠约 95%，全部样本的命中率与 Brier 高度自相关，样本数会
+    高估统计可信度。按基准日升序贪心选取：下一条的基准日不早于上一条的截止日才入选，
+    选出的子样本两两独立，其条数即有效样本数。
+
+    Args:
+        items: 已结算记录。
+
+    Returns:
+        按基准日升序的独立子样本。
+    """
+    selected: list[_W] = []
+    last_end: date | None = None
+    for item in sorted(items, key=lambda row: (row.target_start_date, row.target_end_date)):
+        if last_end is None or item.target_start_date >= last_end:
+            selected.append(item)
+            last_end = item.target_end_date
+    return selected
+
+
 def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]]:
     """按结算口径汇总预测成绩。
+
+    全部计分样本的统计之外，另给出结果窗口互不重叠的独立子样本（``independent_*``），
+    显著性以独立样本为准；校准分档使用全部计分样本。
 
     Args:
         rows: 已结算周期。
@@ -460,6 +502,7 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
                     ),
                 }
             )
+        independent = independent_subsample(scored)
         result.append(
             {
                 "caliber": caliber,
@@ -481,6 +524,24 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
                     item.climatology_brier_score for item in scored
                 ),
                 "calibration": calibration,
+                "independent_scored": len(independent),
+                "independent_hit_rate_pct": (
+                    round(
+                        sum(1 for item in independent if item.direction_hit)
+                        / len(independent)
+                        * 100,
+                        2,
+                    )
+                    if independent
+                    else None
+                ),
+                "independent_mean_brier": _mean(item.brier_score for item in independent),
+                "independent_mean_multiclass_brier": _mean(
+                    item.multiclass_brier_score for item in independent
+                ),
+                "independent_mean_climatology_brier": _mean(
+                    item.climatology_brier_score for item in independent
+                ),
             }
         )
     return result
@@ -876,6 +937,8 @@ class ScoredStyle:
     multiclass_brier_score: float | None
     climatology_brier_score: float | None
     alignment: str | None
+    target_start_date: date
+    target_end_date: date
 
 
 def _hit_rate(items: Sequence[ScoredStyle]) -> float | None:
@@ -887,6 +950,8 @@ def _hit_rate(items: Sequence[ScoredStyle]) -> float | None:
 
 def summarize_style_scorecard(rows: Iterable[ScoredStyle]) -> list[dict[str, object]]:
     """按风格对汇总风格判断成绩，并按两轴一致 / 背离分组统计命中率。
+
+    另给出结果窗口互不重叠的独立子样本（``independent_*``），显著性以独立样本为准。
 
     Args:
         rows: 已结算风格判断。
@@ -905,6 +970,7 @@ def summarize_style_scorecard(rows: Iterable[ScoredStyle]) -> list[dict[str, obj
         scored = [item for item in items if item.call_hit is not None]
         aligned = [item for item in scored if item.alignment == "aligned"]
         diverged = [item for item in scored if item.alignment == "diverged"]
+        independent = independent_subsample(scored)
         result.append(
             {
                 "pair_key": key,
@@ -919,6 +985,12 @@ def summarize_style_scorecard(rows: Iterable[ScoredStyle]) -> list[dict[str, obj
                 "aligned_hit_rate_pct": _hit_rate(aligned),
                 "diverged_scored": len(diverged),
                 "diverged_hit_rate_pct": _hit_rate(diverged),
+                "independent_scored": len(independent),
+                "independent_hit_rate_pct": _hit_rate(independent),
+                "independent_mean_brier": _mean(item.brier_score for item in independent),
+                "independent_mean_climatology_brier": _mean(
+                    item.climatology_brier_score for item in independent
+                ),
             }
         )
     return result

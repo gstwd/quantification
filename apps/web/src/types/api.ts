@@ -2516,6 +2516,12 @@ export interface ForecastScorecardRow {
   mean_multiclass_brier: number | null
   mean_climatology_brier: number | null
   calibration: ForecastCalibrationBucket[]
+  /** 结果窗口互不重叠的独立子样本条数（有效样本数），显著性以它为准 */
+  independent_scored: number
+  independent_hit_rate_pct: number | null
+  independent_mean_brier: number | null
+  independent_mean_multiclass_brier: number | null
+  independent_mean_climatology_brier: number | null
 }
 
 /** 单个风格对的判断成绩，另按两轴一致 / 背离分组统计命中率。 */
@@ -2532,6 +2538,11 @@ export interface StyleScorecardRow {
   aligned_hit_rate_pct: number | null
   diverged_scored: number
   diverged_hit_rate_pct: number | null
+  /** 结果窗口互不重叠的独立子样本条数（有效样本数），显著性以它为准 */
+  independent_scored: number
+  independent_hit_rate_pct: number | null
+  independent_mean_brier: number | null
+  independent_mean_climatology_brier: number | null
 }
 
 /** 个人预测成绩单。 */

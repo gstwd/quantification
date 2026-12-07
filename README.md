@@ -111,7 +111,7 @@ python -m quant_etf_api.cli daily-report snapshot --date <交易日> --output da
 python -m quant_etf_api.cli daily-report validate --file daily-report.json
 python -m quant_etf_api.cli daily-report publish --file daily-report.json
 python -m quant_etf_api.cli personal-forecast context --date <交易日> --output forecast-context.json
-python -m quant_etf_api.cli personal-forecast validate --file personal-forecast.json
+python -m quant_etf_api.cli personal-forecast validate --file personal-forecast.json --context forecast-context.json
 python -m quant_etf_api.cli personal-forecast publish --file personal-forecast.json
 python -m quant_etf_api.cli personal-forecast resolve --date <交易日>
 ```

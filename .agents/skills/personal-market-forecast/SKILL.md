@@ -31,7 +31,8 @@ description: >
 8. 情景 3–5 个、互斥、概率合计 100%；情景键跨日保持稳定（例如 `breakout / range / breakdown`），
    新增或移除情景要在 `probability_changes` 中写明。
 9. 判断必须可证伪：每个情景写确认与失效条件，整体写推翻条件和确定性结算规则。不允许
-   “可能涨也可能跌”式回避；基准情景必须明确。
+   “可能涨也可能跌”式回避；基准情景必须明确。推翻条件除文字 `invalidations` 外，至少一条写成
+   结构化 `invalidation_rules`（通常是 `index.close` 越过关键位），否则校验拒绝发布。
 10. 只研究 A 股指数。不得输出个股名单、买卖动作、目标仓位比例或收益承诺。
 
 ## 每日工作流
@@ -56,7 +57,7 @@ description: >
    周 MA10/20/40，最后一根的 `trading_days` 可能不足一周）、`technical_structure`（算法给出的
    趋势线、支撑阻力区、摆动高低点、形态事件、跳空缺口与 TD 序列，`errors` 非空时说明哪部分缺失）、
    `features["000001"]`（RSI、MACD、KDJ、
-   量比、波动率等）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
+   量比、波动率、全市场涨跌家数与成交额等，只含价格与成交类特征）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
    warnings，以及 `style_pairs`（规模轴 上证50/中证1000、风险轴 红利低波/创业板50 的比值
    `recent_ratio_bars`、比值技术结构 `ratio_structure`、阶段变化、250 日高低点距离、`base_rates`、上一版该轴判断
    `prior_view`，以及四条腿各自的 `legs[]`：与上证同口径的 120 根日线、60 根周线和 `technical_structure`）。
@@ -83,9 +84,12 @@ description: >
 9. 按[预测内容契约](references/forecast-contract.md)写完整 JSON，然后校验并发布：
 
    ```bash
-   python -m quant_etf_api.cli personal-forecast validate --file <预测JSON>
+   python -m quant_etf_api.cli personal-forecast validate --file <预测JSON> --context <临时目录>/forecast-context.json
    python -m quant_etf_api.cli personal-forecast publish --file <预测JSON>
    ```
+
+   `validate --context` 按第 4 步的 context 文件校验，几秒完成，校验失败时改完 JSON 反复运行即可；
+   `publish` 总是按当前数据库重新生成 context 再校验（数分钟），期间日报或行情有变会在这里报快照过期。
 
 10. 在对话里用图展示本版路径（实际收盘 + 各情景虚线 + 关键价位），简述相对上一版的调整和两轴风格判断
     （各轴判断与概率、两轴是否一致、比值与四条腿的关键形态），并给出页面入口 `/daily-report?date=<L>&view=forecast`。
@@ -99,7 +103,8 @@ description: >
 
 ## 判断质量
 
-- 先写形态与当前位置，再写基准情景、替代情景和推翻条件。
+- 先写形态与当前位置，再写基准情景、替代情景和推翻条件。结构化推翻条件取基准情景真正失效的价位
+  （例如震荡基准取箱体上下沿外侧、头肩底取头部低点），不要取盘中噪声会碰到的价位，也不要取基准日已越过的价位。
 - 路径要符合形态逻辑：回踩、突破、反抽、加速都要体现在点位节奏上，不要画直线。
   短期形态决定前几个拐点，中期形态决定颈线附近的分叉与终点区域；情景用 `pattern_keys`
   标明依据的形态。
@@ -107,6 +112,8 @@ description: >
 - 历史基率只作锚：方向概率偏离 `reference_base_rate_pct` 超过 15pp 时写 `base_rate_deviation_note`。
 - 风格判断是相对强弱，不是两条腿各自的涨跌：大盘下跌时防御一侧往往因为跌得少而占优。
   复盘时看成绩单 `style_rows` 中两轴一致与背离的命中率差异。
+- 复盘成绩以独立样本（`independent_*`）为准：每日预测窗口大量重叠，全部样本的命中率会夸大可信度；
+  独立样本不足 10 个时只作参考，不据此调整判断方法。
 - 风格切换最早的信号在比值本身：2016 年以来一条腿跌破自身 MA60、另一条腿仍在 MA60 上方时，比值
   全部已先穿越自身 MA60（中位提前 5–32 个交易日）。比值跌破 MA60 而 MA60 仍在上行时常是趋势中的回踩，
   之后 20 日回到原主导侧的比例（32–47%）高于完成切换的比例（18–28%），不要把单一均线信号当作切换确认。

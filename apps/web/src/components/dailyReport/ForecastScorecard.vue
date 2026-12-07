@@ -27,22 +27,34 @@
           <span role="columnheader">Brier 基率</span>
           <span role="columnheader">推翻</span>
         </div>
-        <div
-          v-for="row in data.rows"
-          :key="row.caliber"
-          class="scorecard-row"
-          role="row"
-        >
-          <span role="cell"><strong>{{ row.caliber }}</strong></span>
-          <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
-          <span role="cell">{{ pct(row.direction_hit_rate_pct) }}</span>
-          <span role="cell">{{ pct(row.rules_all_hit_rate_pct) }}</span>
-          <span role="cell">{{ num(row.mean_brier) }}</span>
-          <span role="cell">{{ num(row.mean_multiclass_brier) }}</span>
-          <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
-          <span role="cell">{{ row.invalidated }}</span>
-        </div>
+        <template v-for="row in data.rows" :key="row.caliber">
+          <div class="scorecard-row" role="row">
+            <span role="cell"><strong>{{ row.caliber }}</strong></span>
+            <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
+            <span role="cell">{{ pct(row.direction_hit_rate_pct) }}</span>
+            <span role="cell">{{ pct(row.rules_all_hit_rate_pct) }}</span>
+            <span role="cell">{{ num(row.mean_brier) }}</span>
+            <span role="cell">{{ num(row.mean_multiclass_brier) }}</span>
+            <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
+            <span role="cell">{{ row.invalidated }}</span>
+          </div>
+          <div class="scorecard-row independent" role="row">
+            <span role="cell">独立样本</span>
+            <span role="cell">— / {{ row.independent_scored }}</span>
+            <span role="cell">{{ pct(row.independent_hit_rate_pct) }}</span>
+            <span role="cell">—</span>
+            <span role="cell">{{ num(row.independent_mean_brier) }}</span>
+            <span role="cell">{{ num(row.independent_mean_multiclass_brier) }}</span>
+            <span role="cell">{{ num(row.independent_mean_climatology_brier) }}</span>
+            <span role="cell">—</span>
+          </div>
+        </template>
       </div>
+
+      <p class="scorecard-note">
+        每日一版预测的 20 日窗口大量重叠，全部样本高度自相关；“独立样本”只取窗口互不重叠的预测
+        （从最早一期起依次选取），条数即有效样本数，判断是否跑赢基率以它为准。校准分档使用全部样本。
+      </p>
 
       <div v-if="calibrationRows.length" class="calibration">
         <span class="calibration-title">校准：预测概率 vs 实际命中率</span>
@@ -55,7 +67,7 @@
       </div>
 
       <p v-if="thinSample" class="scorecard-note">
-        计分样本不足 {{ minSample }} 次，统计只作参考。
+        独立样本不足 {{ minSample }} 个，统计只作参考。
       </p>
 
       <div v-if="styleRows.length" class="style-scores">
@@ -73,16 +85,28 @@
             <span role="columnheader">两轴一致命中</span>
             <span role="columnheader">两轴背离命中</span>
           </div>
-          <div v-for="row in styleRows" :key="row.pair_key" class="scorecard-row style" role="row">
-            <span role="cell"><strong>{{ row.label }}</strong></span>
-            <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
-            <span role="cell">{{ pct(row.hit_rate_pct) }}</span>
-            <span role="cell">{{ num(row.mean_brier) }}</span>
-            <span role="cell">{{ num(row.mean_multiclass_brier) }}</span>
-            <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
-            <span role="cell">{{ pct(row.aligned_hit_rate_pct) }} <small>{{ row.aligned_scored }} 次</small></span>
-            <span role="cell">{{ pct(row.diverged_hit_rate_pct) }} <small>{{ row.diverged_scored }} 次</small></span>
-          </div>
+          <template v-for="row in styleRows" :key="row.pair_key">
+            <div class="scorecard-row style" role="row">
+              <span role="cell"><strong>{{ row.label }}</strong></span>
+              <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
+              <span role="cell">{{ pct(row.hit_rate_pct) }}</span>
+              <span role="cell">{{ num(row.mean_brier) }}</span>
+              <span role="cell">{{ num(row.mean_multiclass_brier) }}</span>
+              <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
+              <span role="cell">{{ pct(row.aligned_hit_rate_pct) }} <small>{{ row.aligned_scored }} 次</small></span>
+              <span role="cell">{{ pct(row.diverged_hit_rate_pct) }} <small>{{ row.diverged_scored }} 次</small></span>
+            </div>
+            <div class="scorecard-row style independent" role="row">
+              <span role="cell">独立样本</span>
+              <span role="cell">— / {{ row.independent_scored }}</span>
+              <span role="cell">{{ pct(row.independent_hit_rate_pct) }}</span>
+              <span role="cell">{{ num(row.independent_mean_brier) }}</span>
+              <span role="cell">—</span>
+              <span role="cell">{{ num(row.independent_mean_climatology_brier) }}</span>
+              <span role="cell">—</span>
+              <span role="cell">—</span>
+            </div>
+          </template>
         </div>
       </div>
     </template>
@@ -93,6 +117,7 @@
 /**
  * 个人预测成绩单：按结算口径展示命中率、Brier 与校准；
  * 另按风格对展示风格判断成绩，并分两轴一致 / 背离统计命中率。
+ * 每个口径与风格对下方附窗口互不重叠的独立样本行，显著性以独立样本为准。
  *
  * 只读 `/api/market-forecasts/scorecard`；演示模式下不请求。
  */
@@ -137,8 +162,9 @@ const styleBandText = computed(() => {
     .join('、')
 })
 
+/** 样本是否偏少：按窗口互不重叠的独立样本计，重叠样本不增加信息量。 */
 const thinSample = computed(
-  () => data.value?.rows.some(row => row.scored < minSample) ?? false,
+  () => data.value?.rows.some(row => row.independent_scored < minSample) ?? false,
 )
 
 function pct(value: number | null): string {
@@ -226,6 +252,14 @@ onMounted(async () => {
   border-bottom: 1px solid var(--report-line);
   color: var(--report-muted);
   font-size: 9px;
+}
+
+.scorecard-row.independent {
+  color: var(--report-muted);
+}
+
+.scorecard-row.independent > span:first-child {
+  padding-left: 10px;
 }
 
 .scorecard-row strong {

@@ -89,21 +89,16 @@ _RECENT_WEEK_COUNT = 60
 _BAR_LOOKBACK_DAYS = 760
 """主指数日线回看自然日：覆盖 60 根周线加最长周均线（40 周）预热，也覆盖日线 MA60 预热。"""
 _STANDARD_FEATURE_REFS: list[dict[str, Any]] = [
-    {"source": "market", "key": "sentiment_score", "params": {}},
     {"source": "market", "key": "advance_ratio_pct", "params": {}},
     {"source": "market", "key": "median_change_pct", "params": {}},
     {"source": "market", "key": "turnover_billion", "params": {}},
     {"source": "market", "key": "turnover_vs_20d_pct", "params": {}},
     {"source": "market", "key": "limit_up", "params": {}},
     {"source": "market", "key": "limit_down", "params": {}},
-    {"source": "market", "key": "main_net_inflow_billion", "params": {}},
-    {"source": "market", "key": "option_pcr", "params": {}},
-    {"source": "market", "key": "if_basis", "params": {}},
     {"source": "index", "key": "return_1d", "params": {}},
     {"source": "index", "key": "return_5d", "params": {}},
     {"source": "index", "key": "return_20d", "params": {}},
     {"source": "index", "key": "return_60d", "params": {}},
-    {"source": "index", "key": "valuation_percentile", "params": {}},
     {"source": "index", "key": "rolling_low_distance_252d", "params": {}},
     {"source": "factor", "key": "sma", "params": {"period": 20}},
     {"source": "factor", "key": "sma", "params": {"period": 60}},
@@ -131,6 +126,24 @@ _STANDARD_FEATURE_REFS: list[dict[str, Any]] = [
     {"source": "factor", "key": "volatility", "params": {"period": 20}},
     {"source": "factor", "key": "volume_ratio", "params": {"period": 20}},
 ]
+"""个人预测 context 的特征清单：只含价格、成交与由二者计算的技术指标（个人预测是纯技术判断）。
+
+``features`` 快照只输出这些特征；估值、资金流、期权 PCR、期货基差和含 PCR 的情绪温度不进入
+context，也不能写进 ``invalidation_rules``（见 ``_NON_TECHNICAL_FEATURE_KEYS``）。
+"""
+_STANDARD_FEATURE_KEYS: frozenset[str] = frozenset(
+    MarketFeatureService.feature_key(item) for item in _STANDARD_FEATURE_REFS
+)
+_NON_TECHNICAL_FEATURE_KEYS: frozenset[str] = frozenset(
+    {
+        "market.sentiment_score",
+        "market.main_net_inflow_billion",
+        "market.option_pcr",
+        "market.if_basis",
+        "index.valuation_percentile",
+    }
+)
+"""日报结构化规则可用、但不属于价格与成交的特征，个人预测推翻条件不得引用。"""
 
 _BASE_RATE_START = date(2016, 1, 1)
 _BASE_RATE_REFS: dict[str, dict[str, Any]] = {
@@ -186,11 +199,15 @@ class MarketForecastService:
         report = self._daily_repo.latest_published(as_of_trade_date)
         if report is None or report.report_date != as_of_trade_date:
             raise MarketForecastError(f"{as_of_trade_date} 没有可用的已发布日报")
-        features = self._features.current_snapshot(
-            list(_FORECAST_INDEX_CODES),
-            as_of_trade_date,
-            [dict(item) for item in _STANDARD_FEATURE_REFS],
-        )
+        # 快照行总是带出全部全市场与指数特征，这里裁到纯技术清单
+        features = {
+            code: {key: value for key, value in row.items() if key in _STANDARD_FEATURE_KEYS}
+            for code, row in self._features.current_snapshot(
+                list(_FORECAST_INDEX_CODES),
+                as_of_trade_date,
+                [dict(item) for item in _STANDARD_FEATURE_REFS],
+            ).items()
+        }
         base_rates = self._base_rates(as_of_trade_date)
         path_dates = self._daily_repo.future_trading_dates(as_of_trade_date, PATH_FORECAST_DAYS)
         if len(path_dates) < PATH_FORECAST_DAYS:
@@ -205,19 +222,15 @@ class MarketForecastService:
         )
         prior_path = self._prior_path_forecast(as_of_trade_date)
         style_pairs = self._style_pairs(as_of_trade_date, prior_path)
-        feature_payload = {
-            "features": features,
-            "base_rates": [item.model_dump(mode="json") for item in base_rates],
-            "path_dates": [item.isoformat() for item in path_dates],
-            "recent_bars": recent_bars,
-            "recent_weekly_bars": recent_weekly_bars,
-            "technical_structure": technical_structure,
-            # 上一版判断不属于行情事实，和 prior_path_forecast 一样不进快照哈希
-            "style_pairs": [
-                {key: value for key, value in item.items() if key != "prior_view"}
-                for item in style_pairs
-            ],
-        }
+        feature_payload = self._feature_payload(
+            features=features,
+            base_rates=base_rates,
+            path_dates=path_dates,
+            recent_bars=recent_bars,
+            recent_weekly_bars=recent_weekly_bars,
+            technical_structure=technical_structure,
+            style_pairs=style_pairs,
+        )
         return MarketForecastContext(
             as_of_trade_date=report.report_date,
             daily_report_id=report.report_id,
@@ -240,6 +253,52 @@ class MarketForecastService:
             prior_path_forecast=prior_path,
             style_pairs=style_pairs,
         )
+
+    @staticmethod
+    def _feature_payload(
+        *,
+        features: dict[str, Any],
+        base_rates: list[HorizonBaseRates],
+        path_dates: list[date],
+        recent_bars: list[dict[str, Any]],
+        recent_weekly_bars: list[dict[str, Any]],
+        technical_structure: dict[str, Any] | None,
+        style_pairs: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """组装计算特征快照哈希的行情事实（生成 context 与核对 context 文件共用）。"""
+        return {
+            "features": features,
+            "base_rates": [item.model_dump(mode="json") for item in base_rates],
+            "path_dates": [item.isoformat() for item in path_dates],
+            "recent_bars": recent_bars,
+            "recent_weekly_bars": recent_weekly_bars,
+            "technical_structure": technical_structure,
+            # 上一版判断不属于行情事实，和 prior_path_forecast 一样不进快照哈希
+            "style_pairs": [
+                {key: value for key, value in item.items() if key != "prior_view"}
+                for item in style_pairs
+            ],
+        }
+
+    def check_context_file(self, context: MarketForecastContext) -> None:
+        """核对 ``context`` 命令写出的上下文文件未被改动：按文件内的行情事实重算特征快照哈希。
+
+        只证明文件自洽，不证明数据库在生成之后没有变化；发布时总是重新生成 context 再校验。
+
+        Raises:
+            MarketForecastError: 重算的哈希与文件记录不一致。
+        """
+        payload = self._feature_payload(
+            features=context.features,
+            base_rates=context.base_rates,
+            path_dates=context.path_dates,
+            recent_bars=context.recent_bars,
+            recent_weekly_bars=context.recent_weekly_bars,
+            technical_structure=context.technical_structure,
+            style_pairs=context.style_pairs,
+        )
+        if self._features.feature_snapshot_hash(payload) != context.feature_snapshot_hash:
+            raise MarketForecastError("context 文件内容与其特征快照哈希不一致，请重新运行 context")
 
     def _close_map(self, index_code: str, start: date, end: date) -> dict[date, float]:
         """读取指数区间内的收盘价，按交易日索引。"""
@@ -535,10 +594,30 @@ class MarketForecastService:
         if content.feature_snapshot_hash != context.feature_snapshot_hash:
             raise MarketForecastError("预测特征快照已过期，请重新生成 context")
 
-    def validate_content(self, content: ScenarioPathForecastContent) -> MarketForecastContext:
-        """按当前数据库上下文校验情景路径预测：绑定、路径日期、基率、推翻条件、判断链、
-        概率调整、形态级别与风格对。"""
-        context = self.context(content.as_of_trade_date)
+    def validate_content(
+        self,
+        content: ScenarioPathForecastContent,
+        context: MarketForecastContext | None = None,
+    ) -> MarketForecastContext:
+        """校验情景路径预测：绑定、路径日期、基率、推翻条件、判断链、概率调整、形态级别与风格对。
+
+        Args:
+            content: 待校验的预测内容。
+            context: ``context`` 命令写出的上下文（调用方须先 ``check_context_file``），用于反复
+                修改预测时快速校验；为空时按当前数据库重新生成。发布总是重新生成。
+
+        Returns:
+            校验所用的上下文。
+
+        Raises:
+            MarketForecastError: 校验不通过。
+        """
+        if context is None:
+            context = self.context(content.as_of_trade_date)
+        elif context.as_of_trade_date != content.as_of_trade_date:
+            raise MarketForecastError(
+                f"context 文件基准日 {context.as_of_trade_date} 与预测 {content.as_of_trade_date} 不一致"
+            )
         self._check_bindings(content, context)
         if content.primary_index_code != context.primary_index_code:
             raise MarketForecastError(f"情景路径主指数必须是 {context.primary_index_code}")
@@ -556,13 +635,22 @@ class MarketForecastService:
             reference_pct=content.reference_base_rate_pct,
             deviation_note=content.base_rate_deviation_note,
         )
+        # 只在发布路径要求：存量预测内容仍按 schema 读取，不因缺少结构化推翻条件而无法展示
+        if not content.invalidation_rules:
+            raise MarketForecastError(
+                "至少写一条结构化推翻条件 invalidation_rules（例如 index.close 跌破关键位），"
+                "否则推翻只停留在文字，结算无法记 invalidated"
+            )
         for rule in content.invalidation_rules:
             for condition in rule.conditions:
-                problem = MarketFeatureService.validate_feature_ref(
-                    condition.feature.model_dump(mode="json")
-                )
+                ref = condition.feature.model_dump(mode="json")
+                problem = MarketFeatureService.validate_feature_ref(ref)
                 if problem:
                     raise MarketForecastError(f"推翻条件无法判定：{problem}")
+                if MarketFeatureService.feature_key(ref) in _NON_TECHNICAL_FEATURE_KEYS:
+                    raise MarketForecastError(
+                        f"推翻条件只能引用价格、成交与技术指标，不能引用 {ref['source']}.{ref['key']}"
+                    )
         prior = context.prior_path_forecast
         if prior is None:
             if content.revision_action != "initiated":
@@ -1033,8 +1121,10 @@ class MarketForecastService:
                 multiclass_brier_score=item.get("multiclass_brier_score"),
                 climatology_brier_score=item.get("climatology_brier_score"),
                 alignment=item.get("alignment"),
+                target_start_date=horizon.target_start_date,
+                target_end_date=horizon.target_end_date,
             )
-            for outcome, _horizon in scored
+            for outcome, horizon in scored
             for item in (outcome.metrics_json or {}).get("style_scores") or []
         ]
         rows = [
@@ -1051,6 +1141,8 @@ class MarketForecastService:
                 climatology_brier_score=(outcome.metrics_json or {}).get(
                     "climatology_brier_score"
                 ),
+                target_start_date=horizon.target_start_date,
+                target_end_date=horizon.target_end_date,
             )
             for outcome, horizon in scored
         ]

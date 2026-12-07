@@ -33,8 +33,8 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `technical_analysis` | 纯技术分析正文（形态、量价、均线、指标） |
 | `indicators` | `[{key, label, display_value, stance: positive/negative/mixed, note, source}]`，至少一项 |
 | `invalidations` | 推翻条件文字，至少一条 |
-| `invalidation_rules` | 可选结构化推翻条件，特征必须能被解析（context `feature_catalog` 或正式因子模板）；`index_code` 写 000001 |
-| `resolution_rules` | 至少一条：`{metric, operator, threshold, benchmark_index_code}`，metric 取 `end_return_pct / max_return_pct / min_return_pct / max_drawdown_pct / relative_return_pct` |
+| `invalidation_rules` | 结构化推翻条件，发布时至少一条，把基准情景的关键失效位写成可逐日判定的规则，例如 `{"index_code": "000001", "logic": "all", "conditions": [{"feature": {"source": "index", "key": "close", "params": {}}, "operator": "lt", "threshold": 3455}]}`；特征必须能被解析（`index` 的 `close / return_*`、context `feature_catalog` 或正式因子模板），且只能是价格与成交类（引用估值 `index.valuation_percentile`、资金流、期权 PCR、期货基差或情绪温度会被拒绝）；`index_code` 必须写 000001（缺省是 000300，漏写会被校验拒绝）；不要取基准日已越过的价位，否则次日即记推翻 |
+| `resolution_rules` | 至少一条：`{metric, operator, threshold, benchmark_index_code}`，metric 取 `end_return_pct / max_return_pct / min_return_pct / max_drawdown_pct / relative_return_pct`；`relative_return_pct` 必须写 `benchmark_index_code` |
 | `probability_changes` | 相对上一版的概率变化，见下 |
 | `revision_action / revision_title / revision_reason / chain_id / previous_horizon_id` | 判断链，见下 |
 | `warnings` | 原样来自 context |
@@ -164,4 +164,6 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 - 风格对口径 `style_pair_v1`：20 日比值变化 `(比值末 / 比值初 − 1) × 100` 落在中性带（规模轴 ±2.5%、风险轴 ±3.5%）
   内为 neutral，否则按符号记 numerator / denominator；记判断命中、判断概率 Brier、三分类 Brier 与基率 Brier，并标注
   两轴一致 / 背离（任一轴中性时不归类）。四条腿任一缺行情时整条预测等待，宽限期过后缺失的轴不计分。
-- 成绩单按结算口径汇总（当前只有 `scenario_path_v1`）。
+- 成绩单按结算口径汇总（当前只有 `scenario_path_v1`）。每日一版预测的 20 日窗口相邻重叠约 95%，全部样本高度自相关；
+  成绩单另给出窗口互不重叠的独立子样本（`independent_*`，按基准日从最早一期起贪心选取：基准日不早于上一条截止日才入选），
+  条数即有效样本数，判断是否跑赢基率以独立样本为准；风格对成绩同样附独立样本。
