@@ -15,7 +15,7 @@
 - 组合与风控扩展：风险平价 / 波动率倒数分配、波动率目标与止损叠加层、排名缓冲带、偏离阈值调仓、多策略持仓级组合；回测收益归因与混合基准。
 - 数据管理：受管外部数据通过统一数据管理入口、持久化任务队列和 `data_health_snapshot` 维护。
 - 每日量化研究简报：Codex skill 从数据库生成事实快照、交叉核验公开新闻并通过 CLI 发布不可变版本；页面支持历史日期切换。
-- 个人预测与经验卡：日报发布后由独立技能生成上证指数未来一个月的情景路径预测（纯技术，逐日模拟路径与概率，每日手动更新），并对规模轴（上证50/中证1000）与风险轴（红利低波/创业板50）两组风格对给出 20 日相对强弱判断；经验卡支持规则化历史分析、版本、案例、成熟度评估和人工晋升。预测不进入策略研究 N，不生成个股或交易指令。
+- 个人预测：日报发布后由独立技能生成上证指数未来一个月的情景路径预测（纯技术，逐日模拟路径与概率，每日手动更新），并对规模轴（上证50/中证1000）与风险轴（红利低波/创业板50）两组风格对给出 20 日相对强弱判断。预测不进入策略研究 N，不生成个股或交易指令。
 - 批量回测：优化会话与稳健性批次的回测不保存逐指数明细，按窗口分组共享行情与因子缓存执行；手动回测完整落库。
 - 研究数据瘦身：只删除回测逐指数明细（策略详情页、`backtest slim`、战役结束自动执行），台账、会话、批次与 N 不受影响；每日同步后清理过期的已结束任务与已读告警。
 
@@ -53,7 +53,6 @@ T+1 收盘模式先成交昨日指令，再以今日成交后的持仓合成下�
 | 总览 | `/`；站内告警 API `/api/alerts`（侧边栏铃铛） |
 | 每日简报 | 页面 `/daily-report`；只读 API `/api/daily-reports`；生成入口为 Codex skill `market-daily-report` |
 | 个人预测 | 日报页“个人预测”Tab；只读 API `/api/market-forecasts`；生成入口为 Codex skill `personal-market-forecast` |
-| 经验卡 | 因子中心“经验卡”Tab；只读 API `/api/experience-cards`；生成入口为 Codex skill `market-experience-card` |
 | 数据维护 | `/data-management`、`/indexes`、`/industries`、`/stocks`、`/macro` |
 | 策略与因子 | `/strategies`、`/factors`、`/lifecycle` |
 | 回测与研究 | 页面 `/backtests`、`/research`（研究看板：台账、战役、候选）；API `/api/robustness`、`/api/research/*`、`/api/queue`；CLI 提供批量研究和优化命令 |
@@ -111,8 +110,6 @@ python -m quant_etf_api.cli research campaign run <campaign_id>
 python -m quant_etf_api.cli daily-report snapshot --date <交易日> --output daily-report-snapshot.json
 python -m quant_etf_api.cli daily-report validate --file daily-report.json
 python -m quant_etf_api.cli daily-report publish --file daily-report.json
-python -m quant_etf_api.cli experience-card analyze --file experience-card.json
-python -m quant_etf_api.cli experience-card publish --file experience-card.json
 python -m quant_etf_api.cli personal-forecast context --date <交易日> --output forecast-context.json
 python -m quant_etf_api.cli personal-forecast validate --file personal-forecast.json
 python -m quant_etf_api.cli personal-forecast publish --file personal-forecast.json
@@ -127,7 +124,7 @@ python -m quant_etf_api.cli personal-forecast resolve --date <交易日>
 - [因子研发与集成指引（含参数化模板）](docs/architecture/因子研发与集成指引.md)
 - [数据管理与外部数据接入规范](docs/architecture/数据管理与外部数据接入规范.md)
 - [稳健性评估与生命周期监控](docs/architecture/策略稳健性评估与生命周期监控实施说明.md)
-- [个人市场预测与经验卡体系](docs/architecture/个人市场预测与经验卡体系.md)
+- [个人市场预测体系](docs/architecture/个人市场预测体系.md)
 - [用户手册](docs/用户手册.md)
 - [开发约定](AGENTS.md)
 - [决策记录（冻结基线与已否决提议）](docs/architecture/决策记录.md)

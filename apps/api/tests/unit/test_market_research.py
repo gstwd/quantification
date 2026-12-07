@@ -1,4 +1,4 @@
-"""个人市场预测与经验卡的纯规则和接口契约测试。"""
+"""个人市场预测的纯规则和接口契约测试。"""
 
 from __future__ import annotations
 
@@ -9,24 +9,14 @@ import pytest
 from pydantic import ValidationError
 
 from quant_etf_api.domain.research.campaign import check_command_allowed
-from quant_etf_api.domain.research.market_experience import (
-    ExperienceCondition,
-    ExperienceCaseResult,
-    ExperienceOutcome,
-    ExperienceTrigger,
-    PromotionThresholds,
-    assess_promotion,
+from quant_etf_api.domain.research.conditions import (
+    FeatureCondition,
     condition_matches,
-    evaluate_trigger_series,
-    outcome_matches,
-    outcome_value,
-    select_independent_events,
-    summarize_evidence,
+    match_conditions,
     wilson_interval,
 )
 from quant_etf_api.domain.research.market_forecast import (
     BaseRateDimension,
-    ExperienceAdjustment,
     ResolutionRule,
     ScoredOutcome,
     compute_base_rates,
@@ -44,21 +34,16 @@ from quant_etf_api.domain.research.market_forecast import (
     style_ratio_change_pct,
     summarize_scorecard,
     summarize_style_scorecard,
-    validate_experience_adjustments,
     validate_horizon_scenarios,
 )
 from quant_etf_api.main import app
 from quant_etf_api.schemas.market_research import (
     BaseRateCellView,
-    ExperienceCardDraft,
-    ExperienceEvidence,
-    ExperienceRuleV1,
     HorizonBaseRates,
     MarketForecastContext,
     MarketForecastContent,
     ScenarioPathForecastContent,
 )
-from quant_etf_api.services.market_experience_service import MarketExperienceService
 from quant_etf_api.services.market_forecast_service import MarketForecastService
 
 
@@ -85,9 +70,7 @@ def _forecast_content_payload() -> dict:
                 "lookback_label": "回看",
                 "direction": "bullish",
                 "base_probability_pct": 60,
-                "experience_adjustment_pct": 0,
                 "direction_probability_pct": 60,
-                "conflict_flag": False,
                 "headline": "偏多",
                 "detail": "测试",
                 "confirmation": "成交不缩",
@@ -102,7 +85,6 @@ def _forecast_content_payload() -> dict:
                     }
                 ],
                 "indicators": [],
-                "experience_snapshots": [],
                 "invalidations": ["跌破支撑"],
                 "resolution_rules": [
                     {
@@ -127,7 +109,6 @@ def _forecast_content_payload() -> dict:
         "daily_report_id": "report-1",
         "fact_snapshot_hash": "fact-1",
         "feature_snapshot_hash": "feature-1",
-        "experience_library_hash": "library-1",
         "verdict_title": "测试",
         "verdict": "测试",
         "horizons": horizons,
@@ -147,185 +128,30 @@ def _forecast_content_payload() -> dict:
     }
 
 
-class TestExperienceRules:
-    """经验规则触发、独立事件和结果判断。"""
+class TestFeatureConditions:
+    """结构化特征条件判断与 Wilson 区间。"""
 
     def test_missing_feature_never_matches(self) -> None:
         """缺失特征不能把条件误判为成立。"""
-        condition = ExperienceCondition("market.sentiment_score", "lt", 20)
+        condition = FeatureCondition("market.sentiment_score", "lt", 20)
         assert condition_matches(condition, None) is False
+        assert condition_matches(condition, 15) is True
 
-    def test_trigger_requires_minimum_days(self) -> None:
-        """回看窗口内必须达到最少命中天数。"""
-        trigger = ExperienceTrigger(
-            logic="all",
-            lookback_days=3,
-            minimum_days=2,
-            conditions=(ExperienceCondition("market.sentiment_score", "lt", 20),),
-        )
-        flags = evaluate_trigger_series(
-            [
-                {"market.sentiment_score": 15},
-                {"market.sentiment_score": 18},
-                {"market.sentiment_score": 30},
-            ],
-            trigger,
-        )
-        assert flags == [False, True, True]
-
-    def test_independent_events_apply_cooldown(self) -> None:
-        """连续触发只能算一个事件。"""
-        dates = [date(2026, 1, index + 1) for index in range(8)]
-        indexes = select_independent_events(
-            dates, [True, True, False, True, False, False, True, True], cooldown_days=3
-        )
-        assert indexes == [0, 3, 6]
-
-    def test_outcome_metrics(self) -> None:
-        """结果指标区分期末、极值和回撤。"""
-        closes = [100.0, 102.0, 98.0, 103.0, 101.0, 101.0]
-        outcome = ExperienceOutcome(
-            horizon_key="next_week",
-            horizon_days=5,
-            metric="end_return_pct",
-            operator="gte",
-            threshold=1.0,
-        )
-        value = outcome_value(closes, 0, outcome)
-        assert value == pytest.approx(1.0)
-        assert outcome_matches(value, outcome) is True
-
-    def test_wilson_interval_and_promotion_gate(self) -> None:
-        """样本不足时不能晋升候选。"""
+    def test_wilson_interval_bounds(self) -> None:
+        """Wilson 区间落在 0–100 之间且下限小于上限；样本为 0 时返回 (0, 0)。"""
         low, high = wilson_interval(6, 9)
         assert 0 <= low < high <= 100
-        evidence = summarize_evidence(
-            [
-                ExperienceCaseResult(
-                    occurrence_date=date(2020, 1, index + 1),
-                    horizon_key="next_week",
-                    segment="discovery",
-                    outcome_status="hit",
-                    trigger_values={},
-                )
-                for index in range(6)
-            ],
-            baseline_rate_pct=50,
-        )
-        result = assess_promotion(
-            current="observing",
-            evidence=evidence,
-            thresholds=PromotionThresholds(
-                candidate_min_cases=20,
-                candidate_min_holdout_cases=8,
-            ),
-        )
-        assert result.eligible is False
-
-    def test_service_analyze_uses_domain_trigger_evaluator(self) -> None:
-        """经验卡分析服务应调用领域层触发判断。"""
-        dates = [date(2020, 1, day) for day in range(1, 11)]
-        closes = [100.0 + index for index in range(len(dates))]
-        feature_service = MagicMock()
-        feature_service.feature_key.return_value = "index.close"
-        feature_service.build_feature_series.return_value = (
-            dates,
-            [{"index.close": 120.0} for _ in dates],
-            closes,
-        )
-        service = MarketExperienceService(MagicMock())
-        service._features = feature_service
-        service._benchmark_closes = MagicMock(return_value={})
-        rule = ExperienceRuleV1.model_validate(
-            {
-                "index_code": "000300",
-                "trigger": {
-                    "logic": "all",
-                    "lookback_days": 1,
-                    "minimum_days": 1,
-                    "conditions": [
-                        {
-                            "feature": {
-                                "source": "index",
-                                "key": "close",
-                                "params": {},
-                            },
-                            "operator": "gte",
-                            "threshold": 100,
-                        }
-                    ],
-                },
-                "outcomes": [
-                    {
-                        "horizon_key": "next_week",
-                        "horizon_days": 5,
-                        "metric": "end_return_pct",
-                        "operator": "gte",
-                        "threshold": 2,
-                        "benchmark_index_code": None,
-                    }
-                ],
-                "cooldown_days": 5,
-            }
-        )
-
-        result = service.analyze(rule, start_date=dates[0], end_date=dates[-1])
-
-        assert result.supported is True
-        assert result.evidence.independent_cases == 1
+        assert wilson_interval(0, 0) == (0.0, 0.0)
 
 
 class TestForecastRules:
-    """预测概率、经验权重与判断链规则。"""
+    """预测概率与判断链规则。"""
 
     def test_scenario_probability_sum(self) -> None:
         """互斥情景必须合计100%。"""
         validate_horizon_scenarios([50, 30, 20])
         with pytest.raises(ValueError, match="合计100"):
             validate_horizon_scenarios([50, 30])
-
-    def test_observing_experience_has_zero_weight(self) -> None:
-        """观察中经验不能影响预测。"""
-        with pytest.raises(ValueError, match="权重必须为0"):
-            validate_experience_adjustments(
-                [
-                    ExperienceAdjustment(
-                        experience_id="exp_1",
-                        maturity="observing",
-                        triggered=True,
-                        horizon_matches=True,
-                        adjustment_pct=3,
-                    )
-                ]
-            )
-
-    def test_candidate_and_total_caps(self) -> None:
-        """候选单卡和周期总调整均受上限约束。"""
-        with pytest.raises(ValueError, match="超过 candidate 上限"):
-            validate_experience_adjustments(
-                [
-                    ExperienceAdjustment(
-                        experience_id="exp_1",
-                        maturity="candidate",
-                        triggered=True,
-                        horizon_matches=True,
-                        adjustment_pct=6,
-                    )
-                ]
-            )
-        with pytest.raises(ValueError, match="总上限"):
-            validate_experience_adjustments(
-                [
-                    ExperienceAdjustment(
-                        experience_id=f"exp_{index}",
-                        maturity="validated",
-                        triggered=True,
-                        horizon_matches=True,
-                        adjustment_pct=10,
-                    )
-                    for index in range(3)
-                ]
-            )
 
     def test_revision_action(self) -> None:
         """首条判断重建，推翻后也重建。"""
@@ -464,8 +290,8 @@ class TestForecastRules:
         assert outcome.result_status == "unscorable"
         assert outcome.brier_score is None
 
-    def test_scorecard_groups_by_caliber_and_computes_gain(self) -> None:
-        """成绩单按口径分组，经验增益为基础 Brier 减最终 Brier。"""
+    def test_scorecard_groups_by_caliber(self) -> None:
+        """成绩单按口径分组统计命中率与校准，不含经验增益。"""
         rows = [
             ScoredOutcome("next_day", "forecast_resolution_v1", "hit", True, None, 60, 0.16, None, None, None),
             ScoredOutcome("next_day", "forecast_resolution_v2", "hit", True, "all", 70, 0.09, 0.16, None, None),
@@ -482,7 +308,7 @@ class TestForecastRules:
         assert v2["scored"] == 2
         assert v2["unscorable"] == 1
         assert v2["direction_hit_rate_pct"] == 50.0
-        assert v2["experience_gain"] == pytest.approx(((0.16 - 0.09) + (0.36 - 0.49)) / 2)
+        assert "experience_gain" not in v2
         assert v2["calibration"] == [
             {
                 "low_pct": 70.0,
@@ -503,7 +329,6 @@ class TestForecastResolveService:
         service._repo = MagicMock()
         service._daily_repo = MagicMock()
         service._bars = MagicMock()
-        service._resolve_experience_cases = MagicMock()  # type: ignore[method-assign]
         horizon = MagicMock()
         horizon.horizon_id = "h1"
         horizon.horizon_key = "next_week"
@@ -570,24 +395,6 @@ class TestForecastResolveService:
 class TestSchemasAndApi:
     """预测 schema 与只读 API 契约。"""
 
-    def test_experience_draft_only_observing(self) -> None:
-        """新经验卡只能以观察状态创建。"""
-        with pytest.raises(ValidationError):
-            ExperienceCardDraft.model_validate(
-                {
-                    "title": "测试",
-                    "maturity": "candidate",
-                    "horizons": ["next_week"],
-                    "scope": ["A股整体"],
-                    "horizon": "未来一周",
-                    "raw_insight": "测试",
-                    "current_rule": "测试",
-                    "outcome_definition": "测试",
-                    "historical_logic": "测试",
-                    "change_summary": "测试",
-                }
-            )
-
     def test_forecast_requires_exactly_four_horizons(self) -> None:
         """完整预测必须覆盖日周月年。"""
         with pytest.raises((ValidationError, ValueError)):
@@ -600,12 +407,17 @@ class TestSchemasAndApi:
         assert set(paths["/api/market-forecasts/{as_of_trade_date}"]) == {"get"}
         assert set(paths["/api/market-forecasts/{as_of_trade_date}/history"]) == {"get"}
         assert set(paths["/api/market-forecasts/scorecard"]) == {"get"}
-        assert set(paths["/api/experience-cards"]) == {"get"}
-        assert set(paths["/api/experience-cards/{experience_id}"]) == {"get"}
+        assert not any(path.startswith("/api/experience-cards") for path in paths)
+
+    def test_no_experience_card_cli(self) -> None:
+        """CLI 不提供 experience-card 命令组。"""
+        import quant_etf_api.cli as cli
+
+        with pytest.raises(SystemExit):
+            cli._build_parser().parse_args(["experience-card", "list"])
 
     def test_campaign_mode_rejects_personal_research_commands(self) -> None:
-        """策略研究战役不能生成个人预测或修改经验卡。"""
-        assert check_command_allowed("experience-card", "publish", {}) is not None
+        """策略研究战役不能生成或查询个人预测。"""
         assert check_command_allowed("personal-forecast", "publish", {}) is not None
         assert check_command_allowed("personal-forecast", "scorecard", {}) is not None
 
@@ -629,10 +441,7 @@ class TestSchemasAndApi:
                 readiness_status="ready",
                 data_cutoff="2026-11-27 收盘",
                 feature_snapshot_hash="stale-feature",
-                experience_library_hash="library-1",
                 features={},
-                experience_cards=[],
-                experience_evaluations=[],
                 prior_horizons=[],
                 warnings=[],
             )
@@ -655,73 +464,10 @@ class TestSchemasAndApi:
         service.validate_content = MagicMock()  # type: ignore[method-assign]
         service.get_forecast = MagicMock(return_value=object())  # type: ignore[method-assign]
         service._repo = repo
-        service._experience_repo = MagicMock()
         service.publish(content)
 
         assert events[:2] == ["run", "flush"]
         assert events.count("horizon") == 4
-
-    def test_publish_reads_outcome_horizon_key(self) -> None:
-        """经验卡发布从结果定义读取正确的周期字段。"""
-        draft = ExperienceCardDraft.model_validate(
-            {
-                "title": "阶段性底部区域形成确认",
-                "horizons": ["next_month"],
-                "scope": ["沪深300"],
-                "horizon": "未来一个月",
-                "raw_insight": "测试",
-                "current_rule": "测试",
-                "rule": {
-                    "index_code": "000300",
-                    "trigger": {
-                        "logic": "all",
-                        "lookback_days": 1,
-                        "minimum_days": 1,
-                        "conditions": [
-                            {
-                                "feature": {
-                                    "source": "index",
-                                    "key": "close",
-                                    "params": {},
-                                },
-                                "operator": "gte",
-                                "threshold": 100,
-                            }
-                        ],
-                    },
-                    "outcomes": [
-                        {
-                            "horizon_key": "next_month",
-                            "horizon_days": 20,
-                            "metric": "end_return_pct",
-                            "operator": "gte",
-                            "threshold": 2,
-                            "benchmark_index_code": None,
-                        }
-                    ],
-                    "cooldown_days": 20,
-                },
-                "outcome_definition": "测试",
-                "historical_logic": "测试",
-                "change_summary": "测试",
-            }
-        )
-        service = MarketExperienceService(MagicMock())
-        service._repo = MagicMock()
-        service._repo.get_card.return_value = None
-        analysis = MagicMock()
-        analysis.evidence = ExperienceEvidence()
-        analysis.cases = []
-        service.analyze = MagicMock(return_value=analysis)  # type: ignore[method-assign]
-        service.get_card = MagicMock(  # type: ignore[method-assign]
-            return_value=MagicMock()
-        )
-
-        service.publish(draft)
-
-        service._repo.add_version.assert_called_once()
-        service._repo.commit.assert_called_once()
-
 
 class TestBaseRates:
     """历史基率的无前视与分桶。"""
@@ -851,11 +597,9 @@ class TestStructuredRules:
 
     def test_match_conditions_all_any_and_missing(self) -> None:
         """all/any 逻辑成立；缺失特征按不满足处理。"""
-        from quant_etf_api.domain.research.market_experience import match_conditions
-
         conditions = [
-            ExperienceCondition("a", "gt", 1.0),
-            ExperienceCondition("b", "lt", 0.0),
+            FeatureCondition("a", "gt", 1.0),
+            FeatureCondition("b", "lt", 0.0),
         ]
         assert match_conditions(conditions, "all", {"a": 2.0, "b": -1.0}) is True
         assert match_conditions(conditions, "all", {"a": 2.0, "b": None}) is False
@@ -981,7 +725,6 @@ def _path_content_payload(**updates: object) -> dict:
         "daily_report_id": "report-1",
         "fact_snapshot_hash": "fact-1",
         "feature_snapshot_hash": "feature-1",
-        "experience_library_hash": "library-1",
         "verdict_title": "反弹试压 3700，区间震荡为基准",
         "verdict": "测试",
         "primary_index_code": "000001",
@@ -1051,7 +794,6 @@ def _path_content_payload(**updates: object) -> dict:
         "invalidation_rules": [],
         "resolution_rules": [{"metric": "end_return_pct", "operator": "gte", "threshold": -2}],
         "probability_changes": [],
-        "experience_snapshots": [],
         "revision_action": "initiated",
         "revision_title": "开启情景路径判断链",
         "revision_reason": "测试",
@@ -1143,10 +885,7 @@ def _path_context(**updates: object) -> MarketForecastContext:
         "readiness_status": "ready",
         "data_cutoff": "2026-12-04 收盘",
         "feature_snapshot_hash": "feature-1",
-        "experience_library_hash": "library-1",
         "features": {},
-        "experience_cards": [],
-        "experience_evaluations": [],
         "prior_horizons": [],
         "warnings": [],
         "path_dates": _path_dates(),
@@ -1199,22 +938,13 @@ class TestScenarioPathSchema:
         with pytest.raises(ValidationError, match="首日点位"):
             ScenarioPathForecastContent.model_validate(payload)
 
-    def test_experience_snapshot_cannot_carry_adjustment(self) -> None:
-        snapshot = {
-            "experience_id": "exp_1",
-            "title": "测试",
-            "version": 1,
-            "maturity": "validated",
-            "applicable": True,
-            "triggered": True,
-            "trigger_values": {},
-            "note": "测试",
-            "adjustment_pct": 5,
-        }
-        with pytest.raises(ValidationError):
-            ScenarioPathForecastContent.model_validate(
-                _path_content_payload(experience_snapshots=[snapshot])
-            )
+    def test_experience_fields_rejected(self) -> None:
+        """情景路径契约不含经验卡字段，携带时按未知字段拒绝。"""
+        for key, value in (("experience_snapshots", []), ("experience_library_hash", "x")):
+            payload = _path_content_payload()
+            payload[key] = value
+            with pytest.raises(ValidationError):
+                ScenarioPathForecastContent.model_validate(payload)
 
     def test_legacy_v2_without_patterns_still_parses(self) -> None:
         payload = _path_content_payload()
@@ -1497,20 +1227,8 @@ class TestScenarioPathService:
             ScenarioPathForecastContent.model_validate(recorded)
         )
 
-    def test_publish_writes_single_horizon_without_experience_weight(self) -> None:
-        snapshot = {
-            "experience_id": "exp_1",
-            "title": "测试",
-            "version": 1,
-            "maturity": "validated",
-            "applicable": True,
-            "triggered": True,
-            "trigger_values": {"x": 1.0},
-            "note": "只记录",
-        }
-        content = ScenarioPathForecastContent.model_validate(
-            _path_content_payload(experience_snapshots=[snapshot])
-        )
+    def test_publish_writes_single_horizon(self) -> None:
+        content = ScenarioPathForecastContent.model_validate(_path_content_payload())
         repo = MagicMock()
         repo.latest_published.return_value = None
         repo.next_revision.return_value = 2
@@ -1518,7 +1236,6 @@ class TestScenarioPathService:
         service.validate_content = MagicMock()  # type: ignore[method-assign]
         service.get_forecast = MagicMock(return_value=object())  # type: ignore[method-assign]
         service._repo = repo
-        service._experience_repo = MagicMock()
         service.publish(content)
 
         run = repo.add_run.call_args.args[0]
@@ -1527,11 +1244,7 @@ class TestScenarioPathService:
         assert repo.add_horizon.call_count == 1
         horizon = repo.add_horizon.call_args.args[0]
         assert horizon.horizon_key == "next_month"
-        assert horizon.experience_adjustment_pct == 0.0
         assert horizon.base_probability_pct == horizon.direction_probability_pct == 40
-        case = service._experience_repo.add_case.call_args.args[0]
-        assert case.used_in_prediction is False
-        assert case.adjustment_pct == 0.0
         assert repo.add_revision.call_args.args[0].is_branch_start is True
 
     def test_path_history_route_registered(self) -> None:
@@ -1904,7 +1617,6 @@ class TestStyleViewService:
         service._repo = MagicMock()
         service._daily_repo = MagicMock()
         service._bars = MagicMock()
-        service._resolve_experience_cases = MagicMock()  # type: ignore[method-assign]
         horizon = MagicMock()
         horizon.horizon_id = "h1"
         horizon.horizon_key = "next_week"

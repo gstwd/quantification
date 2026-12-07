@@ -82,8 +82,6 @@ python -m quant_etf_api.cli robustness scan --strategy <id> --preset quick
 python -m quant_etf_api.cli daily-report snapshot --date <交易日> --output <文件>
 python -m quant_etf_api.cli daily-report validate --file <文件>
 python -m quant_etf_api.cli daily-report publish --file <文件>
-python -m quant_etf_api.cli experience-card analyze --file <经验卡草稿>
-python -m quant_etf_api.cli experience-card publish --file <经验卡草稿>
 python -m quant_etf_api.cli personal-forecast context --date <交易日> --output <文件>
 python -m quant_etf_api.cli personal-forecast validate --file <预测文件>
 python -m quant_etf_api.cli personal-forecast publish --file <预测文件>
@@ -174,16 +172,13 @@ HTTP → api/routers → services → engine
 - 日报是研究信息，不生成交易建议、预测概率或自动交易信号；收盘后新闻只能进入下一交易日观察。
 - 日报内容版本为 `daily_report_v2`：观察项可带结构化 `confirm_rule` / `invalidate_rule`，下一交易日快照用当日数据判定成事实块 `watch_review`；异动按门槛筛选（指数取自启用基准指数池），`anomaly_clusters` 汇总行业 / 主题聚集；`extreme_indicators` 列出上证指数处在 2000 年以来历史 5% 尾部的技术指标（正式因子与日线现算、不落库，只写状态与罕见程度，不写条件概率）。存量 v1 日报只读，与 v2 异动口径不可直接比较。
 
-### 个人市场预测与经验卡
+### 个人市场预测
 
-- 个人预测由 Codex skill `.agents/skills/personal-market-forecast/` 在日报发布后显式生成；不自动触发，不写回日报事实块。经验卡由 `.agents/skills/market-experience-card/` 创建、分析、版本化和人工晋升。
+- 个人预测由 Codex skill `.agents/skills/personal-market-forecast/` 在日报发布后显式生成；不自动触发，不写回日报事实块。
 - 当前预测内容为 `market_forecast_v2`（情景路径，纯技术）：以上证指数（000001）为主指数，覆盖未来 20 个交易日，3–5 个互斥情景各带逐日模拟路径 `path_points` 与文本锚点，概率合计 100%，并写明形态、关键价位、技术指标、推翻条件、结算规则和相对上一版的 `probability_changes`。形态以结构化 `patterns` 记录类别（反转 / 持续 / 待突破）、级别（短期 ≤20 根、中期 21–120 根、大级别 >120 根 K 线，发布时按形成期根数校验）、前置趋势、确认价位与测算目标；存量 v2 预测没有该字段时按空列表读取。context 提供上证最近 120 根日线与由日线聚合的 60 根周线，周线用于判断形态前置趋势与大级别背景；`technical_structure` 提供与 K 线叠加同一口径的趋势线、支撑阻力区、摆动点、形态事件、跳空缺口与 TD 序列，某部分失败时记入其 `errors`，不中断 context。只用价格、成交和技术指标判断；日报只作发布准入，新闻与政策不进入概率。每次发布还必须写 `style_views`：对规模轴（上证50/中证1000）与风险轴（红利低波/创业板50）两组固定风格对（`STYLE_PAIRS`，分子都在大盘 / 防御一侧）各给 20 日比值三分类概率（分子占优 / 中性 / 分母占优），比值、基率与上一版概率由 context `style_pairs` 校验；每轴还须写两条腿的形态判断 `legs`（与上证同口径的结构化 `patterns`，context 提供四条腿各自的日线、周线与 `technical_structure`）与可选的比值形态 `ratio_patterns`（context `ratio_structure` 以比值序列计算）；存量 v2 预测没有这些字段时按空列表读取。CLI 只发布 v2；存量 `market_forecast_v1`（日周月年四周期）只读并按原口径结算。
-- `market_forecast_run` 保存不可变预测修订；v2 在 `market_forecast_horizon` 写一行 `next_month` 周期，`experience_adjustment_pct=0`。判断链 `initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 从原始指数日线确定性结算：周期内行情不全时等待，到期超过 10 个交易日仍缺失记 `unscorable`；方向用 ±2% 中性带并执行结算规则；结构化 `invalidation_rules` 逐日判定，推翻的周期到期照常计分；v2 另记各情景路径 MAPE 与最接近情景，口径为 `scenario_path_v1`；风格对按各轴中性带（规模轴 ±2.5%、风险轴 ±3.5%）结算命中与 Brier，口径为 `style_pair_v1`，写入同一结算行的 `metrics_json["style_scores"]`，四条腿行情不全时整条预测等待。成绩单按口径分开统计，风格对另按两轴一致 / 背离分组统计命中率。
-- 全部未退休经验卡都写入每次预测快照，只积累数据与前瞻结算，不参与任何概率调整（案例 `used_in_prediction=false`、`adjustment_pct=0`）。
-- 经验规则使用受限 DSL，只引用日报市场特征、指数特征或正式因子；不执行任意代码。历史发现期为 2016–2023，内部留出为 2024–2025，2026 起为前瞻验证，三个区间分开统计。
-- 新经验只能以 `observing` 创建；成熟度只表示证据强度，不对应预测权重。升级 `candidate` 至少需要20个独立事件和8个内部留出事件；升级 `validated` 至少需要50个独立事件、10个内部留出和20个当前语义版本后的前瞻事件，且命中率相对基准的90% Wilson 下限为正。最终晋升、降级、退休必须人工确认。
-- 个人预测与经验卡不进入策略研究 N、Deflated Sharpe 或验收清单。只有将来正式转化为因子或策略配置时，才按现有因子研发和策略研究流程重新检验。
-- `/daily-report` 的“个人预测”页签与 `/factors` 的“经验卡”页签只读；写入只允许 CLI。`quant-postgres` MCP 不是运行依赖。
+- `market_forecast_run` 保存不可变预测修订；v2 在 `market_forecast_horizon` 写一行 `next_month` 周期，技术基础概率与最终概率相同。判断链 `initiated / continued / adjusted / invalidated` 只追加、不改写旧判断。到期结果由 `personal-forecast resolve` 从原始指数日线确定性结算：周期内行情不全时等待，到期超过 10 个交易日仍缺失记 `unscorable`；方向用 ±2% 中性带并执行结算规则；结构化 `invalidation_rules` 逐日判定，推翻的周期到期照常计分；v2 另记各情景路径 MAPE 与最接近情景，口径为 `scenario_path_v1`；风格对按各轴中性带（规模轴 ±2.5%、风险轴 ±3.5%）结算命中与 Brier，口径为 `style_pair_v1`，写入同一结算行的 `metrics_json["style_scores"]`，四条腿行情不全时整条预测等待。成绩单按口径分开统计，风格对另按两轴一致 / 背离分组统计命中率。
+- 个人预测不进入策略研究 N、Deflated Sharpe 或验收清单。只有将来正式转化为因子或策略配置时，才按现有因子研发和策略研究流程重新检验。
+- `/daily-report` 的“个人预测”页签只读；写入只允许 CLI。`quant-postgres` MCP 不是运行依赖。
 - 个人研究姿态只描述宽基与风险偏好，不生成个股名单、买卖指令、实盘仓位或收益承诺。
 
 ### 盘感练习

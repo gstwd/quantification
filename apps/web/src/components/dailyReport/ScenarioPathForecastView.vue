@@ -194,20 +194,6 @@
           <h3>情景概率趋势</h3>
           <ScenarioProbabilityTrend :history="trendHistory" />
         </section>
-
-        <section class="panel">
-          <details>
-            <summary>经验卡数据快照（{{ triggeredCount }}/{{ forecast.experience_snapshots.length }} 触发，不参与调整）</summary>
-            <ul class="experience-list">
-              <li v-for="item in forecast.experience_snapshots" :key="item.experience_id">
-                <strong>{{ item.title }}</strong>
-                <span>{{ maturityLabel(item.maturity) }} · {{ item.triggered ? '已触发' : '未触发' }}</span>
-                <p>{{ item.note }}</p>
-              </li>
-            </ul>
-            <p v-if="!forecast.experience_snapshots.length" class="muted-line">暂无未退休经验卡。</p>
-          </details>
-        </section>
       </aside>
     </div>
 
@@ -223,7 +209,7 @@
 /**
  * 情景路径预测视图（market_forecast_v2）：围绕未来 20 个交易日的模拟路径图，
  * 展示形态（按级别列出反转 / 持续 / 待突破结构）、情景锚点、技术指标、概率调整、规模轴与风险轴
- * 风格对照、关键价位与结算；经验卡只作数据快照。
+ * 风格对照、关键价位与结算。
  */
 import { computed, ref, watch } from 'vue'
 
@@ -240,7 +226,6 @@ import type {
   ChartPatternCategory,
   ChartPatternTimeframe,
   DailyBar,
-  ExperienceMaturity,
   ForecastInvalidation,
   ForecastPathHistoryItem,
   ForecastRevisionAction,
@@ -291,7 +276,6 @@ const outcome = computed(() => props.outcomes[0] ?? null)
 /** 风格对判断；存量预测没有该字段 */
 const styleViews = computed(() => props.forecast.style_views ?? [])
 const invalidation = computed(() => props.invalidations[0] ?? null)
-const triggeredCount = computed(() => props.forecast.experience_snapshots.filter(item => item.triggered).length)
 /** 概率趋势：历史版本加当前版本（当前版本可能尚未出现在历史接口结果里） */
 const trendHistory = computed<ForecastPathHistoryItem[]>(() => {
   const current: ForecastPathHistoryItem = {
@@ -383,11 +367,6 @@ function patternLabel(key: string): string {
 /** 关键价位类型中文 */
 function levelKindLabel(kind: ScenarioKeyLevel['kind']): string {
   return { resistance: '压力', support: '支撑', neckline: '颈线', target: '目标' }[kind]
-}
-
-/** 经验成熟度中文 */
-function maturityLabel(maturity: ExperienceMaturity): string {
-  return { observing: '观察中', candidate: '候选', validated: '已验证' }[maturity]
 }
 
 /** 结算状态中文 */
@@ -881,29 +860,6 @@ function endPoint(points: ScenarioPathPoint[]): string {
   margin-top: 10px;
   font-size: 11px;
   line-height: 1.7;
-}
-
-details summary {
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.experience-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 10px;
-  list-style: none;
-  font-size: 11px;
-}
-
-.experience-list span {
-  margin-left: 6px;
-  color: var(--report-muted);
-}
-
-.experience-list p {
-  color: var(--report-muted);
-  line-height: 1.5;
 }
 
 .footnote {

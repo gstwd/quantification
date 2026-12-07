@@ -17,7 +17,7 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `schema_version` | 固定 `market_forecast_v2` |
 | `forecast_id` | `mf_` 前缀加十六进制 |
 | `as_of_trade_date / generated_at / data_cutoff / readiness_status` | 如上；`data_cutoff`、`readiness_status`、`warnings` 原样来自 context |
-| `daily_report_id / fact_snapshot_hash / feature_snapshot_hash / experience_library_hash` | 原样来自 context |
+| `daily_report_id / fact_snapshot_hash / feature_snapshot_hash` | 原样来自 context |
 | `verdict_title / verdict` | 总体技术结论 |
 | `primary_index_code` | 等于 context `primary_index_code`（000001） |
 | `last_close` | 等于 context `recent_bars` 最后一根的 `close` |
@@ -36,7 +36,6 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `invalidation_rules` | 可选结构化推翻条件，特征必须能被解析（context `feature_catalog` 或正式因子模板）；`index_code` 写 000001 |
 | `resolution_rules` | 至少一条：`{metric, operator, threshold, benchmark_index_code}`，metric 取 `end_return_pct / max_return_pct / min_return_pct / max_drawdown_pct / relative_return_pct` |
 | `probability_changes` | 相对上一版的概率变化，见下 |
-| `experience_snapshots` | 全部未退休经验卡的数据快照，见下 |
 | `revision_action / revision_title / revision_reason / chain_id / previous_horizon_id` | 判断链，见下 |
 | `warnings` | 原样来自 context |
 | `style_views` | 两组固定风格对的判断，两轴必填，见下 |
@@ -148,14 +147,6 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
   `from_pct` 等于上一版概率（新增情景为 null），`to_pct` 等于本版概率。
 - 被移除的情景写一条 `to_pct = 0`。
 - `reason` 只写技术事实。
-
-## 经验快照 `experience_snapshots[]`
-
-`{experience_id, title, version, maturity, applicable, triggered, trigger_values, note}`：
-
-- 覆盖 context `experience_cards` 的全部卡，不重复。
-- `triggered`、`trigger_values` 照抄 context 中该卡 `next_month` 的评估；没有该周期评估时写 `false` 与 `{}`。
-- 不得写任何调整字段：经验卡不参与预测概率，只积累数据。
 
 ## 判断链
 

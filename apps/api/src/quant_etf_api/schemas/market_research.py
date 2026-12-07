@@ -1,4 +1,4 @@
-"""个人市场预测与经验卡的严格内容契约。"""
+"""个人市场预测的严格内容契约。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from quant_etf_api.domain.research.market_experience import (
+from quant_etf_api.domain.research.conditions import (
     ComparisonOperator,
-    OutcomeMetric,
     TriggerLogic,
 )
 from quant_etf_api.domain.research.market_forecast import (
@@ -31,24 +30,24 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ExperienceFeatureRef(_StrictModel):
-    """经验条件引用的系统特征或因子。"""
+class FeatureRef(_StrictModel):
+    """结构化条件引用的系统特征或因子。"""
 
     source: Literal["market", "index", "factor"]
     key: str
     params: dict[str, Any] = Field(default_factory=dict)
 
 
-class ExperienceCondition(_StrictModel):
-    """经验规则的特征条件。"""
+class FeatureCondition(_StrictModel):
+    """结构化规则的特征条件。"""
 
-    feature: ExperienceFeatureRef
+    feature: FeatureRef
     operator: ComparisonOperator
     threshold: float
 
 
 class StructuredRule(_StrictModel):
-    """可确定性判定的条件组，复用经验卡的特征条件。
+    """可确定性判定的特征条件组。
 
     用于日报观察项的确认 / 反证条件与预测周期的推翻条件；按交易日逐日判定，
     缺失特征按不满足处理。
@@ -56,205 +55,7 @@ class StructuredRule(_StrictModel):
 
     index_code: str = "000300"
     logic: TriggerLogic = "all"
-    conditions: list[ExperienceCondition] = Field(min_length=1, max_length=10)
-
-
-class ExperienceTrigger(_StrictModel):
-    """经验规则触发窗口。"""
-
-    logic: TriggerLogic
-    lookback_days: int = Field(ge=1, le=2520)
-    minimum_days: int = Field(ge=1, le=2520)
-    conditions: list[ExperienceCondition] = Field(min_length=1, max_length=20)
-
-    @model_validator(mode="after")
-    def _validate_window(self) -> "ExperienceTrigger":
-        if self.minimum_days > self.lookback_days:
-            raise ValueError("minimum_days 不能大于 lookback_days")
-        return self
-
-
-class ExperienceOutcome(_StrictModel):
-    """经验规则的结果口径。"""
-
-    horizon_key: ForecastHorizon
-    horizon_days: Literal[1, 5, 20, 252]
-    metric: OutcomeMetric
-    operator: ComparisonOperator
-    threshold: float
-    benchmark_index_code: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_benchmark(self) -> "ExperienceOutcome":
-        expected_days = {
-            "next_day": 1,
-            "next_week": 5,
-            "next_month": 20,
-            "next_year": 252,
-        }
-        if expected_days[self.horizon_key] != self.horizon_days:
-            raise ValueError("horizon_key 与 horizon_days 不匹配")
-        if self.metric == "relative_end_return_pct" and not self.benchmark_index_code:
-            raise ValueError("相对收益结果必须指定 benchmark_index_code")
-        return self
-
-
-class ExperienceRuleV1(_StrictModel):
-    """经验卡的可执行规则。"""
-
-    schema_version: Literal["experience_rule_v1"] = "experience_rule_v1"
-    index_code: str
-    trigger: ExperienceTrigger
-    outcomes: list[ExperienceOutcome] = Field(min_length=1, max_length=4)
-    cooldown_days: int = Field(ge=1, le=2520)
-
-    @model_validator(mode="after")
-    def _validate_horizons(self) -> "ExperienceRuleV1":
-        keys = [item.horizon_key for item in self.outcomes]
-        if len(keys) != len(set(keys)):
-            raise ValueError("经验结果周期不能重复")
-        return self
-
-
-class ExperienceEvidence(_StrictModel):
-    """经验卡证据摘要。"""
-
-    independent_cases: int = 0
-    discovery_cases: int = 0
-    holdout_cases: int = 0
-    prospective_cases: int = 0
-    hits: int = 0
-    partial_hits: int = 0
-    misses: int = 0
-    unscorable: int = 0
-    hit_rate_pct: float = 0.0
-    baseline_rate_pct: float = 0.0
-    lift_pp: float = 0.0
-    wilson_low_pct: float = 0.0
-    wilson_high_pct: float = 0.0
-    evaluation_period: str = ""
-    note: str = ""
-
-
-class ExperienceVersionView(_StrictModel):
-    """经验卡版本摘要。"""
-
-    version: int
-    date: date
-    summary: str
-    content_hash: str
-
-
-class ExperienceMaturityEvent(_StrictModel):
-    """经验成熟度变化事件。"""
-
-    date: date
-    from_maturity: Literal["observing", "candidate", "validated"]
-    to_maturity: Literal["observing", "candidate", "validated"]
-    reason: str
-    approved_by: str
-
-
-class ExperienceCaseView(_StrictModel):
-    """经验历史或前瞻案例。"""
-
-    case_id: str
-    version_no: int
-    horizon_key: ForecastHorizon
-    occurrence_date: date
-    case_kind: Literal["history", "prospective"]
-    trigger_state: Literal["triggered", "not_triggered", "partial", "unexpressed"]
-    used_in_prediction: bool
-    adjustment_pct: float
-    outcome_status: Literal[
-        "pending", "hit", "partial", "miss", "unscorable", "not_triggered"
-    ]
-    trigger_values: dict[str, float | None]
-    outcome_values: dict[str, Any]
-
-
-class ExperienceCardSummary(_StrictModel):
-    """经验卡列表行；包含渲染卡片所需的当前版本内容。"""
-
-    experience_id: str
-    title: str
-    version: int
-    maturity: Literal["observing", "candidate", "validated"]
-    applicability: Literal["active", "watch", "inactive"]
-    horizons: list[ForecastHorizon]
-    scope: list[str]
-    horizon: str
-    raw_insight: str
-    current_rule: str
-    rule: ExperienceRuleV1 | None = None
-    trigger_conditions: list[str]
-    outcome_definition: str
-    historical_logic: str
-    counterexamples: list[str]
-    future_factor_candidates: list[str]
-    evidence: ExperienceEvidence
-    tags: list[str]
-    updated_at: UtcDatetime
-
-
-class ExperienceCardDetail(ExperienceCardSummary):
-    """经验卡完整详情。"""
-
-    versions: list[ExperienceVersionView]
-    maturity_events: list[ExperienceMaturityEvent]
-    recent_cases: list[ExperienceCaseView] = Field(default_factory=list)
-
-
-class ExperienceCardListResponse(_StrictModel):
-    """经验卡列表响应。"""
-
-    items: list[ExperienceCardSummary]
-
-
-class ExperienceCardDraft(_StrictModel):
-    """CLI 发布经验卡的输入内容。"""
-
-    experience_id: str | None = None
-    title: str
-    maturity: Literal["observing"] = "observing"
-    applicability: Literal["active", "watch", "inactive"] = "watch"
-    horizons: list[ForecastHorizon] = Field(min_length=1)
-    scope: list[str] = Field(min_length=1)
-    horizon: str
-    raw_insight: str
-    current_rule: str
-    rule: ExperienceRuleV1 | None = None
-    trigger_conditions: list[str] = Field(default_factory=list)
-    outcome_definition: str
-    historical_logic: str
-    counterexamples: list[str] = Field(default_factory=list)
-    future_factor_candidates: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    change_summary: str
-    created_by: str = "codex"
-
-
-class ExperienceAnalysisResult(_StrictModel):
-    """经验规则历史分析结果。"""
-
-    rule: ExperienceRuleV1
-    evidence: ExperienceEvidence
-    cases: list[ExperienceCaseView]
-    baseline_rate_pct: float
-    supported: bool
-    recommendation: Literal["reject", "observing", "candidate"]
-    reasons: list[str]
-
-
-class PromotionAssessmentView(_StrictModel):
-    """经验卡晋升评估响应。"""
-
-    experience_id: str
-    current: Literal["observing", "candidate", "validated"]
-    recommended: Literal["observing", "candidate", "validated"]
-    eligible: bool
-    reasons: list[str]
-    evidence: ExperienceEvidence
+    conditions: list[FeatureCondition] = Field(min_length=1, max_length=10)
 
 
 class ForecastScenario(_StrictModel):
@@ -294,24 +95,6 @@ class ForecastResolutionRule(_StrictModel):
     benchmark_index_code: str | None = None
 
 
-class ForecastExperienceSnapshot(_StrictModel):
-    """预测周期内单张经验卡的使用快照。"""
-
-    experience_id: str
-    title: str
-    version: int
-    maturity: Literal["observing", "candidate", "validated"]
-    horizons: list[ForecastHorizon]
-    applicable: bool
-    triggered: bool
-    used_in_prediction: bool
-    adjustment_pct: float
-    note: str
-    trigger_values: dict[str, float | None] = Field(default_factory=dict)
-    latest_promotion: ExperienceMaturityEvent | None = None
-    promotion_this_run: bool = False
-
-
 class ForecastHorizonContent(_StrictModel):
     """单个预测周期的完整判断。"""
 
@@ -326,19 +109,16 @@ class ForecastHorizonContent(_StrictModel):
     lookback_label: str
     direction: ForecastDirection
     base_probability_pct: float = Field(ge=0, le=100)
-    experience_adjustment_pct: float = Field(ge=-20, le=20)
     direction_probability_pct: float = Field(ge=0, le=100)
     reference_base_rate_pct: float | None = Field(default=None, ge=0, le=100)
     """context 中主指数同方向的历史无条件频率，原样照抄；存量预测为空。"""
     base_rate_deviation_note: str | None = None
     """技术基础概率偏离历史基率超过阈值时的理由。"""
-    conflict_flag: bool = False
     headline: str
     detail: str
     confirmation: str
     scenarios: list[ForecastScenario] = Field(min_length=1)
     indicators: list[ForecastIndicator]
-    experience_snapshots: list[ForecastExperienceSnapshot]
     invalidations: list[str] = Field(min_length=1)
     invalidation_rules: list[StructuredRule] = Field(default_factory=list)
     """可自动判定的推翻条件；任一条件组在周期内某日成立即判为推翻。"""
@@ -354,11 +134,6 @@ class ForecastHorizonContent(_StrictModel):
         total = sum(item.probability_pct for item in self.scenarios)
         if abs(total - 100.0) > 0.01:
             raise ValueError("同一周期的情景概率必须合计100%")
-        for item in self.experience_snapshots:
-            if item.maturity == "observing" and item.used_in_prediction:
-                raise ValueError("观察中经验不能参与预测")
-            if item.used_in_prediction and not item.triggered:
-                raise ValueError("未触发经验不能参与预测")
         return self
 
 
@@ -422,7 +197,6 @@ class MarketForecastContent(_StrictModel):
     daily_report_id: str
     fact_snapshot_hash: str
     feature_snapshot_hash: str
-    experience_library_hash: str
     verdict_title: str
     verdict: str
     horizons: list[ForecastHorizonContent] = Field(min_length=4, max_length=4)
@@ -669,19 +443,6 @@ class StyleView(_StrictModel):
         return self
 
 
-class PathExperienceSnapshot(_StrictModel):
-    """经验卡在本次预测中的触发快照，只积累数据，不参与概率调整。"""
-
-    experience_id: str
-    title: str
-    version: int
-    maturity: Literal["observing", "candidate", "validated"]
-    applicable: bool
-    triggered: bool
-    trigger_values: dict[str, float | None] = Field(default_factory=dict)
-    note: str
-
-
 class ScenarioPathForecastContent(_StrictModel):
     """未来一个月情景路径预测（纯技术）的可发布内容。"""
 
@@ -694,7 +455,6 @@ class ScenarioPathForecastContent(_StrictModel):
     daily_report_id: str
     fact_snapshot_hash: str
     feature_snapshot_hash: str
-    experience_library_hash: str
     verdict_title: str
     verdict: str
     primary_index_code: str = "000001"
@@ -718,7 +478,6 @@ class ScenarioPathForecastContent(_StrictModel):
     invalidation_rules: list[StructuredRule] = Field(default_factory=list)
     resolution_rules: list[ForecastResolutionRule] = Field(min_length=1)
     probability_changes: list[ProbabilityChange] = Field(default_factory=list)
-    experience_snapshots: list[PathExperienceSnapshot]
     revision_action: RevisionAction
     revision_title: str
     revision_reason: str
@@ -891,7 +650,6 @@ class ForecastScorecardRow(_StrictModel):
     mean_base_brier: float | None
     mean_multiclass_brier: float | None
     mean_climatology_brier: float | None
-    experience_gain: float | None
     calibration: list[ForecastCalibrationBucket]
 
 
@@ -1008,19 +766,6 @@ class ForecastPathHistoryResponse(_StrictModel):
     items: list[ForecastPathHistoryItem]
 
 
-class ExperienceEvaluation(_StrictModel):
-    """预测上下文中的经验当前触发评估。"""
-
-    experience_id: str
-    title: str
-    version: int
-    maturity: Literal["observing", "candidate", "validated"]
-    horizon_key: ForecastHorizon
-    trigger_state: Literal["triggered", "not_triggered", "unexpressed"]
-    trigger_values: dict[str, float | None]
-    applicable: bool
-
-
 class BaseRateCellView(_StrictModel):
     """一组历史样本在给定周期后的方向频率（%），区间按有效样本计算。"""
 
@@ -1057,14 +802,11 @@ class MarketForecastContext(_StrictModel):
     readiness_status: Literal["ready", "partial"]
     data_cutoff: str
     feature_snapshot_hash: str
-    experience_library_hash: str
     features: dict[str, Any]
-    experience_cards: list[ExperienceCardSummary]
-    experience_evaluations: list[ExperienceEvaluation]
     prior_horizons: list[dict[str, Any]]
     warnings: list[str]
     base_rates: list[HorizonBaseRates] = Field(default_factory=list)
-    feature_catalog: list[ExperienceFeatureRef] = Field(default_factory=list)
+    feature_catalog: list[FeatureRef] = Field(default_factory=list)
     """可在 ``invalidation_rules`` 中引用的标准特征；正式因子模板也可按 source=factor 引用。"""
     primary_index_code: str = "000001"
     """情景路径预测的主指数。"""

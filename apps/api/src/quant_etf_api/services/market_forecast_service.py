@@ -11,11 +11,6 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 from sqlalchemy.orm import Session
 
-from quant_etf_api.domain.research.market_experience import (
-    ExperienceOutcome,
-    outcome_matches,
-    outcome_value,
-)
 from quant_etf_api.domain.research.market_forecast import (
     BASE_RATE_DEVIATION_LIMIT_PCT,
     DATA_GRACE_TRADE_DAYS,
@@ -29,13 +24,11 @@ from quant_etf_api.domain.research.market_forecast import (
     STYLE_OUTCOMES,
     STYLE_PAIRS,
     BaseRateDimension,
-    ExperienceAdjustment,
     ForecastOutcomeMetrics,
     ResolutionRule,
     ScoredOutcome,
     ScoredStyle,
     StylePair,
-    clamp_probability,
     compute_base_rates,
     evaluate_resolution_rules,
     ratio_price_series,
@@ -48,12 +41,10 @@ from quant_etf_api.domain.research.market_forecast import (
     style_ratio_change_pct,
     summarize_scorecard,
     summarize_style_scorecard,
-    validate_experience_adjustments,
 )
 from quant_etf_api.domain.technical.overlay import OverlayParams
 from quant_etf_api.domain.technical.weekly import DailyBarInput, aggregate_weekly
 from quant_etf_api.infra.db.models.market_research import (
-    MarketExperienceCaseModel,
     MarketForecastHorizonModel,
     MarketForecastOutcomeModel,
     MarketForecastRevisionModel,
@@ -61,16 +52,11 @@ from quant_etf_api.infra.db.models.market_research import (
 )
 from quant_etf_api.infra.db.repositories.daily_report import DailyReportRepository
 from quant_etf_api.infra.db.repositories.index_daily_bar import IndexDailyBarRepository
-from quant_etf_api.infra.db.repositories.market_research import (
-    MarketExperienceRepository,
-    MarketForecastRepository,
-)
+from quant_etf_api.infra.db.repositories.market_research import MarketForecastRepository
 from quant_etf_api.infra.time import utcnow_aware
 from quant_etf_api.schemas.market_research import (
     ChartPattern,
-    ExperienceEvaluation,
-    ExperienceFeatureRef,
-    ExperienceRuleV1,
+    FeatureRef,
     ForecastContent,
     ForecastInvalidationView,
     ForecastOutcomeView,
@@ -95,7 +81,6 @@ from quant_etf_api.schemas.market_research import (
     StyleScorecardRow,
     pattern_timeframe_for_bars,
 )
-from quant_etf_api.services.market_experience_service import MarketExperienceService
 from quant_etf_api.services.market_feature_service import MarketFeatureService
 from quant_etf_api.services.technical_overlay_service import (
     TechnicalOverlayError,
@@ -203,11 +188,9 @@ class MarketForecastService:
         """初始化服务。"""
         self._db = db
         self._repo = MarketForecastRepository(db)
-        self._experience_repo = MarketExperienceRepository(db)
         self._daily_repo = DailyReportRepository(db)
         self._bars = IndexDailyBarRepository(db)
         self._features = MarketFeatureService(db)
-        self._experience = MarketExperienceService(db)
         self._overlay = TechnicalOverlayService(db)
 
     def context(self, as_of_trade_date: date) -> MarketForecastContext:
@@ -221,35 +204,11 @@ class MarketForecastService:
             "next_month": self._horizon_end_date(as_of_trade_date, "next_month"),
             "next_year": self._horizon_end_date(as_of_trade_date, "next_year"),
         }
-        cards = [
-            self._experience.get_card(item.experience_id)
-            for item in self._experience_repo.list_active_cards()
-        ]
-        details = [item for item in cards if item is not None]
-        feature_refs = self._collect_feature_refs(details)
         features = self._features.current_snapshot(
-            list(_FORECAST_INDEX_CODES), as_of_trade_date, feature_refs
+            list(_FORECAST_INDEX_CODES),
+            as_of_trade_date,
+            [dict(item) for item in _STANDARD_FEATURE_REFS],
         )
-        evaluations: list[ExperienceEvaluation] = []
-        for card in details:
-            for horizon in card.horizons:
-                current = self._experience.evaluate_on_date(
-                    card.experience_id,
-                    horizon_key=horizon,
-                    trade_date=as_of_trade_date,
-                )
-                evaluations.append(
-                    ExperienceEvaluation(
-                        experience_id=card.experience_id,
-                        title=card.title,
-                        version=card.version,
-                        maturity=card.maturity,
-                        horizon_key=horizon,
-                        trigger_state=current["trigger_state"],
-                        trigger_values=current["trigger_values"],
-                        applicable=card.applicability != "inactive",
-                    )
-                )
         prior: list[dict[str, Any]] = []
         for horizon in HORIZON_DAYS:
             row = self._repo.latest_horizon(horizon, as_of_trade_date)
@@ -264,16 +223,6 @@ class MarketForecastService:
                         "content": row.content_json,
                     }
                 )
-        library_payload = [
-            {
-                "experience_id": item.experience_id,
-                "version": item.version,
-                "title": item.title,
-                "maturity": item.maturity,
-            }
-            for item in details
-        ]
-        library_hash = self._sha256_json(library_payload)
         base_rates = self._base_rates(as_of_trade_date)
         path_dates = self._daily_repo.future_trading_dates(as_of_trade_date, PATH_FORECAST_DAYS)
         if len(path_dates) < PATH_FORECAST_DAYS:
@@ -312,15 +261,12 @@ class MarketForecastService:
             readiness_status=report.readiness_status,
             data_cutoff=f"{report.report_date.isoformat()} 收盘",
             feature_snapshot_hash=self._features.feature_snapshot_hash(feature_payload),
-            experience_library_hash=library_hash,
             features=features,
-            experience_cards=details,
-            experience_evaluations=evaluations,
             prior_horizons=prior,
             warnings=list((report.content_json or {}).get("warnings") or []),
             base_rates=base_rates,
             feature_catalog=[
-                ExperienceFeatureRef.model_validate(item) for item in _STANDARD_FEATURE_REFS
+                FeatureRef.model_validate(item) for item in _STANDARD_FEATURE_REFS
             ],
             primary_index_code=_PATH_PRIMARY_INDEX,
             path_dates=path_dates,
@@ -625,18 +571,16 @@ class MarketForecastService:
         return self._validate_legacy_content(content)
 
     def _check_bindings(self, content: Any, context: MarketForecastContext) -> None:
-        """校验预测绑定的日报、事实快照、特征快照与经验库版本。"""
+        """校验预测绑定的日报、事实快照与特征快照。"""
         if content.daily_report_id != context.daily_report_id:
             raise MarketForecastError("预测绑定的日报 ID 与当前发布版本不一致")
         if content.fact_snapshot_hash != context.fact_snapshot_hash:
             raise MarketForecastError("预测事实快照已过期，请重新生成 context")
         if content.feature_snapshot_hash != context.feature_snapshot_hash:
             raise MarketForecastError("预测特征快照已过期，请重新生成 context")
-        if content.experience_library_hash != context.experience_library_hash:
-            raise MarketForecastError("经验库在预测生成后发生变化，请重新生成 context")
 
     def validate_path_content(self, content: ScenarioPathForecastContent) -> MarketForecastContext:
-        """校验情景路径预测：绑定、路径日期、经验快照、基率、推翻条件、判断链、概率调整与形态。"""
+        """校验情景路径预测：绑定、路径日期、基率、推翻条件、判断链、概率调整与形态。"""
         context = self.context(content.as_of_trade_date)
         self._check_bindings(content, context)
         if content.primary_index_code != context.primary_index_code:
@@ -646,25 +590,6 @@ class MarketForecastService:
         last_close = float(context.recent_bars[-1]["close"])
         if abs(content.last_close - last_close) > 0.01:
             raise MarketForecastError(f"last_close 必须等于基准日收盘 {last_close}")
-        active_ids = {item.experience_id for item in context.experience_cards}
-        snapshot_ids = [item.experience_id for item in content.experience_snapshots]
-        if len(snapshot_ids) != len(set(snapshot_ids)):
-            raise MarketForecastError("存在重复经验卡快照")
-        if set(snapshot_ids) != active_ids:
-            raise MarketForecastError("经验快照未覆盖全部未退休经验卡")
-        evaluations = {
-            item.experience_id: item
-            for item in context.experience_evaluations
-            if item.horizon_key == PATH_FORECAST_HORIZON
-        }
-        for snapshot in content.experience_snapshots:
-            evaluated = evaluations.get(snapshot.experience_id)
-            if evaluated is None:
-                continue
-            if snapshot.triggered != (evaluated.trigger_state == "triggered"):
-                raise MarketForecastError(f"{snapshot.experience_id} 的触发状态与上下文不一致")
-            if snapshot.trigger_values != evaluated.trigger_values:
-                raise MarketForecastError(f"{snapshot.experience_id} 的触发值被改写")
         self._check_base_rate(
             context,
             label="情景路径预测",
@@ -873,10 +798,6 @@ class MarketForecastService:
         """校验四周期存量预测内容（只用于兼容测试与历史复核，CLI 不再发布）。"""
         context = self.context(content.as_of_trade_date)
         self._check_bindings(content, context)
-        active_ids = {item.experience_id for item in context.experience_cards}
-        evaluations = {
-            (item.experience_id, item.horizon_key): item for item in context.experience_evaluations
-        }
         prior_by_horizon = {item["horizon_key"]: item for item in context.prior_horizons}
         current_revisions = {
             item.horizon: item
@@ -888,25 +809,6 @@ class MarketForecastService:
                 raise MarketForecastError(f"{horizon.label} 的预测起点必须是基准日")
             if horizon.target_end_date != context.target_end_dates[horizon.key]:
                 raise MarketForecastError(f"{horizon.label} 的目标日期与交易日历不一致")
-            snapshot_ids = [item.experience_id for item in horizon.experience_snapshots]
-            if len(snapshot_ids) != len(set(snapshot_ids)):
-                raise MarketForecastError(f"{horizon.label} 存在重复经验卡快照")
-            if set(snapshot_ids) != active_ids:
-                raise MarketForecastError(f"{horizon.label} 未覆盖全部经验卡")
-            adjustments = [
-                ExperienceAdjustment(
-                    experience_id=item.experience_id,
-                    maturity=item.maturity,
-                    triggered=item.triggered,
-                    horizon_matches=horizon.key in item.horizons,
-                    adjustment_pct=item.adjustment_pct,
-                    applicable=item.applicable,
-                )
-                for item in horizon.experience_snapshots
-            ]
-            net = validate_experience_adjustments(adjustments)
-            if abs(net - horizon.experience_adjustment_pct) > 0.01:
-                raise MarketForecastError(f"{horizon.label} 经验净调整与经验快照不一致")
             self._check_base_rate(
                 context,
                 label=horizon.label,
@@ -924,21 +826,8 @@ class MarketForecastService:
                     )
                     if problem:
                         raise MarketForecastError(f"{horizon.label} 推翻条件无法判定：{problem}")
-            expected_probability = clamp_probability(horizon.base_probability_pct + net)
-            if abs(expected_probability - horizon.direction_probability_pct) > 0.01:
-                raise MarketForecastError(f"{horizon.label} 方向概率与经验调整不一致")
-            for snapshot in horizon.experience_snapshots:
-                evaluated = evaluations.get((snapshot.experience_id, horizon.key))
-                if evaluated is None:
-                    continue
-                if snapshot.triggered != (evaluated.trigger_state == "triggered"):
-                    raise MarketForecastError(
-                        f"{snapshot.experience_id} 在 {horizon.label} 的触发状态与上下文不一致"
-                    )
-                if snapshot.trigger_values != evaluated.trigger_values:
-                    raise MarketForecastError(
-                        f"{snapshot.experience_id} 在 {horizon.label} 的触发值被改写"
-                    )
+            if abs(horizon.base_probability_pct - horizon.direction_probability_pct) > 0.01:
+                raise MarketForecastError(f"{horizon.label} 方向概率必须等于技术基础概率")
             prior = prior_by_horizon.get(horizon.key)
             if prior is None:
                 if horizon.revision_action != "initiated":
@@ -1089,7 +978,6 @@ class MarketForecastService:
                 daily_report_id=content.daily_report_id,
                 fact_snapshot_hash=content.fact_snapshot_hash,
                 feature_snapshot_hash=content.feature_snapshot_hash,
-                experience_library_hash=content.experience_library_hash,
                 readiness_status=content.readiness_status,
                 generator_version=generator_version,
                 payload_version=content.schema_version,
@@ -1108,11 +996,7 @@ class MarketForecastService:
         payload: dict[str, Any],
         content_hash: str,
     ) -> None:
-        """写入情景路径预测：一行一个月周期、一条判断链事件与经验数据快照。
-
-        经验卡只积累数据：案例一律 ``used_in_prediction=False``、``adjustment_pct=0``，
-        周期行的技术概率与最终概率相同、经验调整为 0。
-        """
+        """写入情景路径预测：一行一个月周期与一条判断链事件；周期行的技术概率与最终概率相同。"""
         self._new_run(content, payload, content_hash, "personal-market-forecast/v2")
         horizon_id = f"mfh_{uuid4().hex[:12]}"
         self._repo.add_horizon(
@@ -1126,14 +1010,12 @@ class MarketForecastService:
                 target_end_date=content.target_end_date,
                 direction=content.direction,
                 base_probability_pct=content.direction_probability_pct,
-                experience_adjustment_pct=0.0,
                 direction_probability_pct=content.direction_probability_pct,
-                conflict_flag=False,
                 status="pending",
                 content_json=payload,
             )
         )
-        # 判断链事件与经验案例通过外键引用周期；先刷入周期，避免工作单元乱序插入。
+        # 判断链事件通过外键引用周期；先刷入周期，避免工作单元乱序插入。
         self._repo.flush()
         self._repo.add_revision(
             MarketForecastRevisionModel(
@@ -1148,25 +1030,6 @@ class MarketForecastService:
                 is_branch_start=content.revision_action == "initiated",
             )
         )
-        for snapshot in content.experience_snapshots:
-            self._experience_repo.add_case(
-                MarketExperienceCaseModel(
-                    case_id=f"mec_{uuid4().hex[:12]}",
-                    experience_id=snapshot.experience_id,
-                    version_no=snapshot.version,
-                    forecast_horizon_id=horizon_id,
-                    horizon_key=PATH_FORECAST_HORIZON,
-                    occurrence_date=content.as_of_trade_date,
-                    case_kind="prospective",
-                    trigger_state=("triggered" if snapshot.triggered else "not_triggered"),
-                    trigger_values=snapshot.trigger_values,
-                    used_in_prediction=False,
-                    adjustment_pct=0.0,
-                    outcome_status=("pending" if snapshot.triggered else "not_triggered"),
-                    outcome_values={},
-                )
-            )
-
     def _write_legacy_forecast(
         self,
         content: MarketForecastContent,
@@ -1190,14 +1053,12 @@ class MarketForecastService:
                     target_end_date=horizon.target_end_date,
                     direction=horizon.direction,
                     base_probability_pct=horizon.base_probability_pct,
-                    experience_adjustment_pct=horizon.experience_adjustment_pct,
                     direction_probability_pct=horizon.direction_probability_pct,
-                    conflict_flag=horizon.conflict_flag,
                     status="pending",
                     content_json=horizon.model_dump(mode="json"),
                 )
             )
-        # 判断链事件与经验案例通过外键引用周期；先刷入周期，避免工作单元乱序插入。
+        # 判断链事件通过外键引用周期；先刷入周期，避免工作单元乱序插入。
         self._repo.flush()
         for revision in content.revisions:
             horizon_id = horizon_ids.get(revision.horizon)
@@ -1216,27 +1077,6 @@ class MarketForecastService:
                     is_branch_start=revision.is_branch_start,
                 )
             )
-        for horizon in content.horizons:
-            horizon_id = horizon_ids[horizon.key]
-            for snapshot in horizon.experience_snapshots:
-                self._experience_repo.add_case(
-                    MarketExperienceCaseModel(
-                        case_id=f"mec_{uuid4().hex[:12]}",
-                        experience_id=snapshot.experience_id,
-                        version_no=snapshot.version,
-                        forecast_horizon_id=horizon_id,
-                        horizon_key=horizon.key,
-                        occurrence_date=content.as_of_trade_date,
-                        case_kind="prospective",
-                        trigger_state=("triggered" if snapshot.triggered else "not_triggered"),
-                        trigger_values=snapshot.trigger_values,
-                        used_in_prediction=snapshot.used_in_prediction,
-                        adjustment_pct=snapshot.adjustment_pct,
-                        outcome_status=("pending" if snapshot.triggered else "not_triggered"),
-                        outcome_values={},
-                    )
-                )
-
     def resolve(self, as_of_trade_date: date) -> ForecastResolveResponse:
         """结算截至指定交易日已到期的预测周期。
 
@@ -1304,7 +1144,6 @@ class MarketForecastService:
                 )
             )
             horizon.status = outcome.result_status
-            self._resolve_experience_cases(horizon)
             self._db.flush()
             resolved.append(
                 self._outcome_view(
@@ -1773,57 +1612,6 @@ class MarketForecastService:
         items.sort(key=lambda item: item.as_of_trade_date)
         return ForecastPathHistoryResponse(primary_index_code=primary, items=items)
 
-    def _resolve_experience_cases(self, horizon: MarketForecastHorizonModel) -> None:
-        """结算与预测周期关联的全部经验快照。"""
-        cases = (
-            self._db.query(MarketExperienceCaseModel)
-            .filter(MarketExperienceCaseModel.forecast_horizon_id == horizon.horizon_id)
-            .all()
-        )
-        for case in cases:
-            if case.trigger_state != "triggered":
-                case.outcome_status = "not_triggered"
-                case.resolved_at = utcnow_aware()
-                continue
-            version = self._experience_repo.get_version(case.experience_id, case.version_no)
-            if version is None or not version.rule_json:
-                case.outcome_status = "unscorable"
-                case.resolved_at = utcnow_aware()
-                continue
-            rule = ExperienceRuleV1.model_validate(version.rule_json)
-            outcome_spec = next(
-                (item for item in rule.outcomes if item.horizon_key == case.horizon_key),
-                None,
-            )
-            if outcome_spec is None:
-                case.outcome_status = "unscorable"
-                case.resolved_at = utcnow_aware()
-                continue
-            domain_outcome = ExperienceOutcome(
-                horizon_key=outcome_spec.horizon_key,
-                horizon_days=outcome_spec.horizon_days,
-                metric=outcome_spec.metric,
-                operator=outcome_spec.operator,
-                threshold=outcome_spec.threshold,
-                benchmark_index_code=outcome_spec.benchmark_index_code,
-            )
-            rows = self._bars.find_by_code_date_range(
-                rule.index_code,
-                case.occurrence_date,
-                horizon.target_end_date,
-            )
-            closes = [float(item.close_price) for item in rows if item.close_price is not None]
-            value = outcome_value(closes, 0, domain_outcome)
-            case.outcome_values = {"metric": outcome_spec.metric, "value": value}
-            case.outcome_status = (
-                "unscorable"
-                if value is None
-                else "hit"
-                if outcome_matches(value, domain_outcome)
-                else "miss"
-            )
-            case.resolved_at = utcnow_aware()
-
     def _full_revision_chain(self, row: MarketForecastRunModel) -> list[ForecastRevision]:
         """读取当前四个周期所在链的完整判断事件。"""
         result: list[ForecastRevision] = []
@@ -1859,22 +1647,6 @@ class MarketForecastService:
         if len(dates) < days:
             raise MarketForecastError("交易日历不足以计算全部预测周期")
         return dates[-1]
-
-    @staticmethod
-    def _collect_feature_refs(cards: list[Any]) -> list[dict[str, Any]]:
-        refs = [dict(item) for item in _STANDARD_FEATURE_REFS]
-        seen = {MarketFeatureService.feature_key(item) for item in refs}
-        for card in cards:
-            rule = card.rule
-            if rule is None:
-                continue
-            for condition in rule.trigger.conditions:
-                ref = condition.feature.model_dump(mode="json")
-                key = MarketFeatureService.feature_key(ref)
-                if key not in seen:
-                    refs.append(ref)
-                    seen.add(key)
-        return refs
 
     @staticmethod
     def _sha256_json(payload: Any) -> str:

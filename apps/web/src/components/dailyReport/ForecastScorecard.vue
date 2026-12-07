@@ -6,7 +6,7 @@
         <h3 id="forecast-scorecard-title">预测成绩单</h3>
       </div>
       <p>
-        方向按周期中性带判定（{{ bandText }}）；Brier 越小越准。经验增益只适用于四周期存量预测，情景路径预测不做经验调整。
+        方向按周期中性带判定（{{ bandText }}）；Brier 越小越准。
       </p>
     </div>
 
@@ -24,7 +24,6 @@
           <span role="columnheader">规则全中</span>
           <span role="columnheader">Brier 最终</span>
           <span role="columnheader">Brier 基础</span>
-          <span role="columnheader">经验增益</span>
           <span role="columnheader">Brier 基率</span>
           <span role="columnheader">推翻</span>
         </div>
@@ -44,13 +43,6 @@
           <span role="cell">{{ pct(row.rules_all_hit_rate_pct) }}</span>
           <span role="cell">{{ num(row.mean_brier) }}</span>
           <span role="cell">{{ num(row.mean_base_brier) }}</span>
-          <span
-            role="cell"
-            :class="{
-              gain: (row.experience_gain ?? 0) > 0,
-              loss: (row.experience_gain ?? 0) < 0,
-            }"
-          >{{ signedNum(row.experience_gain) }}</span>
           <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
           <span role="cell">{{ row.invalidated }}</span>
         </div>
@@ -103,7 +95,7 @@
 
 <script setup lang="ts">
 /**
- * 个人预测成绩单：按周期与结算口径展示命中率、Brier、经验增益与校准；
+ * 个人预测成绩单：按周期与结算口径展示命中率、Brier 与校准；
  * 另按风格对展示风格判断成绩，并分两轴一致 / 背离统计命中率。
  *
  * 只读 `/api/market-forecasts/scorecard`；演示模式下不请求。
@@ -174,11 +166,6 @@ function num(value: number | null): string {
   return value == null ? '—' : value.toFixed(3)
 }
 
-function signedNum(value: number | null): string {
-  if (value == null) return '—'
-  return `${value > 0 ? '+' : ''}${value.toFixed(3)}`
-}
-
 onMounted(async () => {
   if (props.demo) return
   loading.value = true
@@ -242,7 +229,7 @@ onMounted(async () => {
 
 .scorecard-row {
   display: grid;
-  grid-template-columns: 96px repeat(8, minmax(64px, 1fr));
+  grid-template-columns: 96px repeat(7, minmax(64px, 1fr));
   gap: 10px;
   min-width: 720px;
   padding: 9px 0;
@@ -269,14 +256,6 @@ onMounted(async () => {
 
 .scorecard-row small {
   font-size: 8px;
-}
-
-.gain {
-  color: var(--report-gold);
-}
-
-.loss {
-  color: #e07a6d;
 }
 
 .calibration {

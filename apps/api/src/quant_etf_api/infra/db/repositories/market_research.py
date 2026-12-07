@@ -1,4 +1,4 @@
-"""个人经验卡与市场预测的数据库查询和事务内写入。"""
+"""个人市场预测的数据库查询和事务内写入。"""
 
 from __future__ import annotations
 
@@ -8,152 +8,11 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from quant_etf_api.infra.db.models.market_research import (
-    MarketExperienceCardModel,
-    MarketExperienceCaseModel,
-    MarketExperiencePromotionModel,
-    MarketExperienceVersionModel,
     MarketForecastHorizonModel,
     MarketForecastOutcomeModel,
     MarketForecastRevisionModel,
     MarketForecastRunModel,
 )
-
-
-class MarketExperienceRepository:
-    """封装经验卡相关查询与写入。"""
-
-    def __init__(self, db: Session) -> None:
-        """初始化仓库。"""
-        self._db = db
-
-    def list_cards(
-        self,
-        *,
-        maturity: str | None = None,
-        horizon: str | None = None,
-        limit: int = 100,
-    ) -> list[MarketExperienceCardModel]:
-        """读取经验卡列表。"""
-        query = self._db.query(MarketExperienceCardModel)
-        if maturity:
-            query = query.filter(MarketExperienceCardModel.maturity == maturity)
-        if horizon:
-            query = query.filter(MarketExperienceCardModel.horizons.contains([horizon]))
-        return query.order_by(
-            MarketExperienceCardModel.updated_at.desc(),
-            MarketExperienceCardModel.experience_id,
-        ).limit(limit).all()
-
-    def list_active_cards(self) -> list[MarketExperienceCardModel]:
-        """读取全部未退休经验卡，供预测快照使用。"""
-        return (
-            self._db.query(MarketExperienceCardModel)
-            .filter(MarketExperienceCardModel.retired_at.is_(None))
-            .order_by(MarketExperienceCardModel.experience_id)
-            .all()
-        )
-
-    def get_card(self, experience_id: str) -> MarketExperienceCardModel | None:
-        """按 ID 读取经验卡。"""
-        return (
-            self._db.query(MarketExperienceCardModel)
-            .filter(MarketExperienceCardModel.experience_id == experience_id)
-            .one_or_none()
-        )
-
-    def get_version(
-        self,
-        experience_id: str,
-        version_no: int | None = None,
-    ) -> MarketExperienceVersionModel | None:
-        """读取当前或指定经验版本。"""
-        query = self._db.query(MarketExperienceVersionModel).filter(
-            MarketExperienceVersionModel.experience_id == experience_id
-        )
-        if version_no is not None:
-            query = query.filter(MarketExperienceVersionModel.version_no == version_no)
-        else:
-            card = self.get_card(experience_id)
-            if card is None:
-                return None
-            query = query.filter(
-                MarketExperienceVersionModel.version_no == card.current_version_no
-            )
-        return query.one_or_none()
-
-    def list_versions(self, experience_id: str) -> list[MarketExperienceVersionModel]:
-        """读取经验卡全部版本。"""
-        return (
-            self._db.query(MarketExperienceVersionModel)
-            .filter(MarketExperienceVersionModel.experience_id == experience_id)
-            .order_by(MarketExperienceVersionModel.version_no)
-            .all()
-        )
-
-    def list_promotions(
-        self, experience_id: str
-    ) -> list[MarketExperiencePromotionModel]:
-        """读取经验卡全部成熟度事件。"""
-        return (
-            self._db.query(MarketExperiencePromotionModel)
-            .filter(MarketExperiencePromotionModel.experience_id == experience_id)
-            .order_by(MarketExperiencePromotionModel.created_at)
-            .all()
-        )
-
-    def list_cases(
-        self,
-        experience_id: str,
-        version_no: int | None = None,
-        limit: int = 100,
-    ) -> list[MarketExperienceCaseModel]:
-        """读取经验卡案例。"""
-        query = self._db.query(MarketExperienceCaseModel).filter(
-            MarketExperienceCaseModel.experience_id == experience_id
-        )
-        if version_no is not None:
-            query = query.filter(MarketExperienceCaseModel.version_no == version_no)
-        return query.order_by(
-            MarketExperienceCaseModel.occurrence_date.desc(),
-            MarketExperienceCaseModel.horizon_key,
-        ).limit(limit).all()
-
-    def add_card(self, card: MarketExperienceCardModel) -> None:
-        """加入经验卡。"""
-        self._db.add(card)
-
-    def add_version(self, version: MarketExperienceVersionModel) -> None:
-        """加入经验版本。"""
-        self._db.add(version)
-
-    def add_case(self, case: MarketExperienceCaseModel) -> None:
-        """加入经验案例。"""
-        self._db.add(case)
-
-    def add_promotion(self, promotion: MarketExperiencePromotionModel) -> None:
-        """加入成熟度变化事件。"""
-        self._db.add(promotion)
-
-    def next_version_no(self, experience_id: str) -> int:
-        """返回经验卡下一版本号。"""
-        current = (
-            self._db.query(func.max(MarketExperienceVersionModel.version_no))
-            .filter(MarketExperienceVersionModel.experience_id == experience_id)
-            .scalar()
-        )
-        return int(current or 0) + 1
-
-    def commit(self) -> None:
-        """提交事务。"""
-        self._db.commit()
-
-    def rollback(self) -> None:
-        """回滚事务。"""
-        self._db.rollback()
-
-    def flush(self) -> None:
-        """刷新事务。"""
-        self._db.flush()
 
 
 class MarketForecastRepository:

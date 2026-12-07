@@ -26,16 +26,13 @@ description: >
    `market-daily-report`。
 5. **纯技术**：概率与路径只依据价格、成交、均线、技术指标和形态结构。日报里的新闻、政策、
    资金叙事和估值不进入概率，也不写进技术理由。
-6. **经验卡不参与调整**：全部未退休经验卡都要写进 `experience_snapshots`，`triggered` 与
-   `trigger_values` 原样照抄 context 中 `next_month` 的评估（没有该周期评估的卡写 `triggered=false`、
-   空触发值），`note` 只记录观察，不改变任何概率。
-7. 每次生成前先运行 `personal-forecast resolve` 结算到期预测，再读取新的 context。
-8. `generated_at` 使用实际生成时刻；内容只使用截至 `L` 收盘可见的信息。
-9. 情景 3–5 个、互斥、概率合计 100%；情景键跨日保持稳定（例如 `breakout / range / breakdown`），
+6. 每次生成前先运行 `personal-forecast resolve` 结算到期预测，再读取新的 context。
+7. `generated_at` 使用实际生成时刻；内容只使用截至 `L` 收盘可见的信息。
+8. 情景 3–5 个、互斥、概率合计 100%；情景键跨日保持稳定（例如 `breakout / range / breakdown`），
    新增或移除情景要在 `probability_changes` 中写明。
-10. 判断必须可证伪：每个情景写确认与失效条件，整体写推翻条件和确定性结算规则。不允许
-    “可能涨也可能跌”式回避；基准情景必须明确。
-11. 只研究 A 股指数。不得输出个股名单、买卖动作、目标仓位比例或收益承诺。
+9. 判断必须可证伪：每个情景写确认与失效条件，整体写推翻条件和确定性结算规则。不允许
+   “可能涨也可能跌”式回避；基准情景必须明确。
+10. 只研究 A 股指数。不得输出个股名单、买卖动作、目标仓位比例或收益承诺。
 
 ## 每日工作流
 
@@ -49,7 +46,7 @@ description: >
 2. 确认 `L` 有已发布日报：`python -m quant_etf_api.cli daily-report show --date <L>`。
 3. 结算到期预测：`python -m quant_etf_api.cli personal-forecast resolve --date <L>`。
    `waiting` 表示行情尚未覆盖完整，向用户说明缺哪几天，不要自行同步数据。
-4. 生成只读上下文（经验卡评估较慢，通常需要数分钟，放后台运行）：
+4. 生成只读上下文（计算较慢，通常需要数分钟，放后台运行）：
 
    ```bash
    python -m quant_etf_api.cli personal-forecast context --date <L> --output <临时目录>/forecast-context.json
@@ -60,7 +57,7 @@ description: >
    趋势线、支撑阻力区、摆动高低点、形态事件、跳空缺口与 TD 序列，`errors` 非空时说明哪部分缺失）、
    `features["000001"]`（RSI、MACD、KDJ、
    量比、波动率等）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
-   经验评估与 warnings，以及 `style_pairs`（规模轴 上证50/中证1000、风险轴 红利低波/创业板50 的比值
+   warnings，以及 `style_pairs`（规模轴 上证50/中证1000、风险轴 红利低波/创业板50 的比值
    `recent_ratio_bars`、比值技术结构 `ratio_structure`、阶段变化、250 日高低点距离、`base_rates`、上一版该轴判断
    `prior_view`，以及四条腿各自的 `legs[]`：与上证同口径的 120 根日线、60 根周线和 `technical_structure`）。
 6. 技术分析，顺序固定：

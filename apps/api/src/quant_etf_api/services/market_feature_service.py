@@ -1,4 +1,4 @@
-"""个人预测与经验卡共用的确定性市场特征。"""
+"""个人预测与日报结构化规则共用的确定性市场特征。"""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from quant_etf_api.domain.research.daily_report import (
     build_sentiment_observations,
     calculate_sentiment,
 )
-from quant_etf_api.domain.research.market_experience import (
-    ExperienceCondition,
+from quant_etf_api.domain.research.conditions import (
+    FeatureCondition,
     match_conditions,
 )
 from quant_etf_api.factors.catalog import get_factor_template_registry
@@ -88,10 +88,10 @@ class MarketFeatureService:
         feature_refs: list[dict[str, Any]],
         include_market_features: bool = True,
     ) -> tuple[list[date], list[dict[str, float | None]], list[float]]:
-        """构建经验规则所需的有序特征序列。
+        """构建结构化规则与基率计算所需的有序特征序列。
 
         Args:
-            index_code: 预测或经验结果对应指数。
+            index_code: 特征序列对应指数。
             start_date: 目标开始日期（含）。
             end_date: 目标结束日期（含）。
             feature_refs: 条件使用的特征引用，每项包含 source/key/params。
@@ -194,7 +194,7 @@ class MarketFeatureService:
         """
         refs = [item.feature.model_dump(mode="json") for item in rule.conditions]
         conditions = [
-            ExperienceCondition(
+            FeatureCondition(
                 feature=self.feature_key(ref),
                 operator=item.operator,
                 threshold=item.threshold,
@@ -360,7 +360,7 @@ class MarketFeatureService:
         dates: list[date],
         feature_refs: list[dict[str, Any]],
     ) -> dict[str, dict[date, float | None]]:
-        """现算经验规则引用的系统因子。"""
+        """现算结构化规则引用的系统因子。"""
         factor_refs = [item for item in feature_refs if str(item.get("source")) == "factor"]
         if not factor_refs or not dates:
             return {}

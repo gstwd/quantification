@@ -14,7 +14,6 @@ from quant_etf_api.api.routers import (
     backtests,
     daily_reports,
     data_management,
-    experience_cards,
     factors,
     health,
     indexes,
@@ -120,7 +119,6 @@ app.include_router(research.router, prefix=settings.api_prefix)
 app.include_router(alerts.router, prefix=settings.api_prefix)
 app.include_router(daily_reports.router, prefix=settings.api_prefix)
 app.include_router(market_forecasts.router, prefix=settings.api_prefix)
-app.include_router(experience_cards.router, prefix=settings.api_prefix)
 
 
 @app.get("/")

@@ -1,4 +1,4 @@
-"""个人市场预测的周期定义、经验权重约束与连续判断规则。"""
+"""个人市场预测的周期定义、结算规则与连续判断规则。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
-from quant_etf_api.domain.research.market_experience import (
+from quant_etf_api.domain.research.conditions import (
     ComparisonOperator,
     compare,
     wilson_interval,
@@ -40,13 +40,6 @@ HORIZON_LABELS: dict[str, str] = {
     "next_year": "未来一年",
 }
 
-MAX_EXPERIENCE_ADJUSTMENT_BY_MATURITY: dict[str, float] = {
-    "observing": 0.0,
-    "candidate": 5.0,
-    "validated": 10.0,
-}
-MAX_TOTAL_EXPERIENCE_ADJUSTMENT = 20.0
-
 RESOLUTION_CALIBER = "forecast_resolution_v2"
 """结算口径版本；存量结算的 ``metrics_json`` 不带该键，按 ``forecast_resolution_v1`` 解释。"""
 
@@ -56,7 +49,7 @@ PATH_RESOLUTION_CALIBER = "scenario_path_v1"
 """情景路径预测（``market_forecast_v2``）的结算口径：方向与规则沿用 v2 判定，另记路径误差。"""
 
 PATH_FORECAST_HORIZON = "next_month"
-"""情景路径预测在周期表中使用的周期键，经验卡按该周期的结果定义结算。"""
+"""情景路径预测在周期表中使用的周期键。"""
 
 PATH_FORECAST_DAYS = 20
 """情景路径预测覆盖的未来交易日数。"""
@@ -88,18 +81,6 @@ CALIBRATION_BUCKETS: tuple[tuple[float, float], ...] = (
 )
 
 RulesHit = Literal["all", "partial", "none"]
-
-
-@dataclass(frozen=True)
-class ExperienceAdjustment:
-    """经验卡对单个预测周期的影响。"""
-
-    experience_id: str
-    maturity: str
-    triggered: bool
-    horizon_matches: bool
-    adjustment_pct: float
-    applicable: bool = True
 
 
 @dataclass(frozen=True)
@@ -194,48 +175,6 @@ def validate_horizon_scenarios(probabilities: list[float]) -> None:
         raise ValueError("情景概率必须位于0到100之间")
     if not math.isclose(sum(probabilities), 100.0, abs_tol=0.01):
         raise ValueError("同一周期的情景概率必须合计100%")
-
-
-def validate_experience_adjustments(adjustments: list[ExperienceAdjustment]) -> float:
-    """校验经验影响并返回净调整值。
-
-    Args:
-        adjustments: 同一周期内的全部经验调整。
-
-    Returns:
-        净调整百分点。
-
-    Raises:
-        ValueError: 观察中经验被使用、周期/触发不满足或单卡/总调整越界。
-    """
-    total = 0.0
-    for item in adjustments:
-        cap = MAX_EXPERIENCE_ADJUSTMENT_BY_MATURITY.get(item.maturity)
-        if cap is None:
-            raise ValueError(f"未知经验成熟度：{item.maturity}")
-        if item.maturity == "observing" and not math.isclose(item.adjustment_pct, 0.0):
-            raise ValueError(f"观察中经验 {item.experience_id} 的权重必须为0")
-        if item.adjustment_pct and (
-            not item.applicable or not item.triggered or not item.horizon_matches
-        ):
-            raise ValueError(f"经验 {item.experience_id} 未触发或不适用于当前周期")
-        if abs(item.adjustment_pct) > cap + 1e-9:
-            raise ValueError(
-                f"经验 {item.experience_id} 调整 {item.adjustment_pct:+.1f}pp "
-                f"超过 {item.maturity} 上限 {cap:.1f}pp"
-            )
-        total += item.adjustment_pct
-    if abs(total) > MAX_TOTAL_EXPERIENCE_ADJUSTMENT + 1e-9:
-        raise ValueError(
-            f"经验净调整 {total:+.1f}pp 超过总上限 "
-            f"±{MAX_TOTAL_EXPERIENCE_ADJUSTMENT:.1f}pp"
-        )
-    return round(total, 2)
-
-
-def clamp_probability(value: float) -> float:
-    """把方向概率限制在0到100之间。"""
-    return round(max(0.0, min(100.0, value)), 2)
 
 
 def return_metrics(
@@ -442,8 +381,8 @@ def resolve_forecast_outcome(
     Args:
         horizon_key: 预测周期。
         direction: 预测方向。
-        direction_probability_pct: 含经验调整的最终方向概率。
-        base_probability_pct: 经验调整前的技术基础概率。
+        direction_probability_pct: 最终方向概率。
+        base_probability_pct: 技术基础方向概率（存量四周期预测可能与最终概率不同）。
         expected_return_low_pct: 预期期末收益下限。
         expected_return_high_pct: 预期期末收益上限。
         metrics: ``return_metrics`` 输出。
@@ -572,9 +511,6 @@ def _mean(values: Iterable[float | None]) -> float | None:
 def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]]:
     """按周期 × 结算口径汇总预测成绩。
 
-    经验增益 = 基础概率 Brier − 最终概率 Brier（正值表示经验调整让概率更准），
-    只在两者都存在的样本上计算。
-
     Args:
         rows: 已结算周期。
 
@@ -592,11 +528,6 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
         scored = [item for item in items if item.direction_hit is not None]
         hits = sum(1 for item in scored if item.direction_hit)
         ruled = [item for item in scored if item.rules_hit is not None]
-        paired = [
-            item
-            for item in scored
-            if item.base_brier_score is not None and item.brier_score is not None
-        ]
         calibration = []
         for low, high in CALIBRATION_BUCKETS:
             bucket = [
@@ -638,15 +569,6 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
                 "mean_multiclass_brier": _mean(item.multiclass_brier_score for item in scored),
                 "mean_climatology_brier": _mean(
                     item.climatology_brier_score for item in scored
-                ),
-                "experience_gain": (
-                    round(
-                        sum(item.base_brier_score - item.brier_score for item in paired)  # type: ignore[operator]
-                        / len(paired),
-                        6,
-                    )
-                    if paired
-                    else None
                 ),
                 "calibration": calibration,
             }

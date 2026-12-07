@@ -2177,11 +2177,25 @@ export interface DailyReportWatchItem {
   invalidate_rule?: StructuredRule | null
 }
 
-/** 可确定性判定的条件组，复用经验卡的特征条件。 */
+/** 结构化条件引用的系统特征或因子。 */
+export interface FeatureRef {
+  source: 'market' | 'index' | 'factor'
+  key: string
+  params: Record<string, unknown>
+}
+
+/** 结构化规则的特征条件。 */
+export interface FeatureCondition {
+  feature: FeatureRef
+  operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
+  threshold: number
+}
+
+/** 可确定性判定的特征条件组。 */
 export interface StructuredRule {
   index_code: string
   logic: 'all' | 'any'
-  conditions: ExperienceRuleCondition[]
+  conditions: FeatureCondition[]
 }
 
 /** 上一份日报观察项在本报告日的兑现情况。 */
@@ -2360,7 +2374,7 @@ export interface DailyReportListResponse {
 }
 
 // =============================================================================
-// 个人预测与经验卡
+// 个人预测
 // =============================================================================
 
 /** 个人预测的方向倾向。 */
@@ -2380,12 +2394,6 @@ export type BroadIndexPreference = 'favored' | 'neutral' | 'watch'
 
 /** 技术指标对当前判断的支持方向。 */
 export type ForecastIndicatorStance = 'positive' | 'negative' | 'mixed'
-
-/** 经验卡成熟度。 */
-export type ExperienceMaturity = 'observing' | 'candidate' | 'validated'
-
-/** 经验卡在当前预测中的适用状态。 */
-export type ExperienceApplicability = 'active' | 'watch' | 'inactive'
 
 /** 一个互斥的市场情景。 */
 export interface ForecastScenario {
@@ -2410,19 +2418,16 @@ export interface ForecastHorizonView {
   lookback_label: string
   direction: PersonalForecastDirection
   base_probability_pct: number
-  experience_adjustment_pct: number
   direction_probability_pct: number
   /** 主指数同方向的历史无条件频率；存量预测为空。 */
   reference_base_rate_pct: number | null
   /** 技术基础概率偏离历史基率超过阈值时的理由。 */
   base_rate_deviation_note: string | null
-  conflict_flag: boolean
   headline: string
   detail: string
   confirmation: string
   scenarios: ForecastScenario[]
   indicators: ForecastIndicator[]
-  experience_snapshots: ForecastExperienceSnapshot[]
   invalidations: string[]
   /** 可自动判定的推翻条件；存量预测没有该字段。 */
   invalidation_rules?: StructuredRule[]
@@ -2493,23 +2498,6 @@ export interface ResearchAllocationView {
   risk_note: string
 }
 
-/** 预测周期内单张经验卡的快照。 */
-export interface ForecastExperienceSnapshot {
-  experience_id: string
-  title: string
-  version: number
-  maturity: ExperienceMaturity
-  horizons: ForecastHorizonKey[]
-  applicable: boolean
-  triggered: boolean
-  used_in_prediction: boolean
-  adjustment_pct: number
-  note: string
-  trigger_values: Record<string, number | null>
-  latest_promotion: ExperienceMaturityEvent | null
-  promotion_this_run: boolean
-}
-
 /** 指数在预测窗口内的关键区间。 */
 export interface ForecastIndexRange {
   code: string
@@ -2539,7 +2527,6 @@ export interface PersonalMarketForecast {
   daily_report_id: string
   fact_snapshot_hash: string
   feature_snapshot_hash: string
-  experience_library_hash: string
   verdict_title: string
   verdict: string
   horizons: ForecastHorizonView[]
@@ -2582,7 +2569,7 @@ export interface PersonalForecastOutcome {
   realized_direction: PersonalForecastDirection | null
   rules_hit: 'all' | 'partial' | 'none' | null
   rule_results: ForecastRuleResult[]
-  /** 经验调整前技术基础概率的 Brier 分数。 */
+  /** 技术基础概率的 Brier 分数；存量四周期预测可能与最终概率不同。 */
   base_brier_score: number | null
   /** 情景三分类分布的 Brier 分数（0 最好，2 最差）。 */
   multiclass_brier_score: number | null
@@ -2659,8 +2646,6 @@ export interface ForecastScorecardRow {
   mean_base_brier: number | null
   mean_multiclass_brier: number | null
   mean_climatology_brier: number | null
-  /** 基础 Brier − 最终 Brier；正值表示经验调整让概率更准。 */
-  experience_gain: number | null
   calibration: ForecastCalibrationBucket[]
 }
 
@@ -2764,18 +2749,6 @@ export interface ProbabilityChange {
   reason: string
 }
 
-/** 经验卡触发快照：只积累数据，不参与概率调整。 */
-export interface PathExperienceSnapshot {
-  experience_id: string
-  title: string
-  version: number
-  maturity: ExperienceMaturity
-  applicable: boolean
-  triggered: boolean
-  trigger_values: Record<string, number | null>
-  note: string
-}
-
 /** 风格对比值（分子收盘 / 分母收盘）上的关键位。 */
 export interface StyleKeyLevel {
   ratio: number
@@ -2834,7 +2807,6 @@ export interface ScenarioPathForecast {
   daily_report_id: string
   fact_snapshot_hash: string
   feature_snapshot_hash: string
-  experience_library_hash: string
   verdict_title: string
   verdict: string
   primary_index_code: string
@@ -2856,7 +2828,6 @@ export interface ScenarioPathForecast {
   invalidation_rules: StructuredRule[]
   resolution_rules: ForecastResolutionRule[]
   probability_changes: ProbabilityChange[]
-  experience_snapshots: PathExperienceSnapshot[]
   revision_action: ForecastRevisionAction
   revision_title: string
   revision_reason: string
@@ -2910,136 +2881,6 @@ export interface ForecastInvalidation {
 /** 个人预测列表响应。 */
 export interface PersonalMarketForecastListResponse {
   items: PersonalMarketForecastSummary[]
-}
-
-/** 经验卡的历史证据摘要。 */
-export interface ExperienceEvidence {
-  independent_cases: number
-  discovery_cases?: number
-  holdout_cases?: number
-  prospective_cases?: number
-  hits: number
-  partial_hits: number
-  misses: number
-  unscorable?: number
-  hit_rate_pct: number
-  baseline_rate_pct: number
-  lift_pp: number
-  wilson_low_pct?: number
-  wilson_high_pct?: number
-  evaluation_period: string
-  note: string
-}
-
-/** 经验卡的一个版本摘要。 */
-export interface ExperienceVersion {
-  version: number
-  date: string
-  summary: string
-  content_hash?: string
-}
-
-/** 经验卡成熟度发生变化的事件。 */
-export interface ExperienceMaturityEvent {
-  date: string
-  from_maturity?: ExperienceMaturity
-  to_maturity?: ExperienceMaturity
-  from?: ExperienceMaturity
-  to?: ExperienceMaturity
-  reason: string
-  approved_by?: string
-}
-
-/** 经验规则引用的系统特征或因子。 */
-export interface ExperienceFeatureRef {
-  source: 'market' | 'index' | 'factor'
-  key: string
-  params: Record<string, unknown>
-}
-
-/** 经验规则条件。 */
-export interface ExperienceRuleCondition {
-  feature: ExperienceFeatureRef
-  operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
-  threshold: number
-}
-
-/** 经验规则完整定义。 */
-export interface ExperienceRule {
-  schema_version: 'experience_rule_v1'
-  index_code: string
-  trigger: {
-    logic: 'all' | 'any'
-    lookback_days: number
-    minimum_days: number
-    conditions: ExperienceRuleCondition[]
-  }
-  outcomes: Array<{
-    horizon_key: ForecastHorizonKey
-    horizon_days: 1 | 5 | 20 | 252
-    metric:
-      | 'end_return_pct'
-      | 'max_return_pct'
-      | 'min_return_pct'
-      | 'max_drawdown_pct'
-      | 'relative_end_return_pct'
-    operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
-    threshold: number
-    benchmark_index_code: string | null
-  }>
-  cooldown_days: number
-}
-
-/** 单次经验案例。 */
-export interface ExperienceCase {
-  case_id: string
-  version_no: number
-  horizon_key: ForecastHorizonKey
-  occurrence_date: string
-  case_kind: 'history' | 'prospective'
-  trigger_state: 'triggered' | 'not_triggered' | 'partial' | 'unexpressed'
-  used_in_prediction: boolean
-  adjustment_pct: number
-  outcome_status:
-    | 'pending'
-    | 'hit'
-    | 'partial'
-    | 'miss'
-    | 'unscorable'
-    | 'not_triggered'
-  trigger_values: Record<string, number | null>
-  outcome_values: Record<string, unknown>
-}
-
-/** 个人经验卡，展示规则从模糊直觉到可测研究的演化。 */
-export interface MarketExperienceCard {
-  experience_id: string
-  title: string
-  version: number
-  maturity: ExperienceMaturity
-  applicability: ExperienceApplicability
-  horizons: ForecastHorizonKey[]
-  scope: string[]
-  horizon: string
-  raw_insight: string
-  current_rule: string
-  rule?: ExperienceRule | null
-  trigger_conditions: string[]
-  outcome_definition: string
-  historical_logic: string
-  evidence: ExperienceEvidence
-  counterexamples: string[]
-  future_factor_candidates: string[]
-  tags: string[]
-  updated_at: string
-  versions?: ExperienceVersion[]
-  maturity_events?: ExperienceMaturityEvent[]
-  recent_cases?: ExperienceCase[]
-}
-
-/** 经验卡列表响应。 */
-export interface MarketExperienceCardListResponse {
-  items: MarketExperienceCard[]
 }
 
 /** 成分权重口径：指数权重 / 流通市值 / 等权 */

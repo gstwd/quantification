@@ -25,10 +25,7 @@
         <em :class="`direction-${selectedHorizon.direction}`">
           {{ directionLabel(selectedHorizon.direction) }}
         </em>
-        <p>
-          技术基础 {{ selectedHorizon.base_probability_pct.toFixed(0) }}% ·
-          经验调整 {{ signed(selectedHorizon.experience_adjustment_pct) }}pp
-        </p>
+        <p>技术基础 {{ selectedHorizon.base_probability_pct.toFixed(0) }}%</p>
         <p v-if="selectedHorizon.reference_base_rate_pct != null" class="base-rate-line">
           历史基率 {{ selectedHorizon.reference_base_rate_pct.toFixed(0) }}%
           <span v-if="selectedHorizon.base_rate_deviation_note">
@@ -80,16 +77,6 @@
               <div>
                 <dt>主指数</dt>
                 <dd>{{ selectedHorizon.primary_index_code }}</dd>
-              </div>
-              <div>
-                <dt>经验调整</dt>
-                <dd :class="selectedHorizon.conflict_flag ? 'text-warning' : ''">
-                  {{ signed(selectedHorizon.experience_adjustment_pct) }}pp
-                </dd>
-              </div>
-              <div>
-                <dt>经验冲突</dt>
-                <dd>{{ selectedHorizon.conflict_flag ? '存在' : '无' }}</dd>
               </div>
             </dl>
           </div>
@@ -150,69 +137,6 @@
               <strong>{{ indicator.display_value }}</strong>
               <p>{{ indicator.note }}</p>
               <small>{{ indicator.source }}</small>
-            </article>
-          </div>
-        </section>
-
-        <section class="forecast-panel">
-          <div class="panel-heading">
-            <div>
-              <span class="section-index">D</span>
-              <h3>经验快照</h3>
-            </div>
-            <p>{{ selectedHorizon.experience_snapshots.length }} 张全部记录 · 仅符合条件者参与</p>
-          </div>
-          <div class="experience-coverage">
-            <div>
-              <span>本期快照</span>
-              <strong>{{ selectedHorizon.experience_snapshots.length }}</strong>
-            </div>
-            <div>
-              <span>参与判断</span>
-              <strong>{{ usedSnapshots.length }}</strong>
-            </div>
-            <div>
-              <span>观察中</span>
-              <strong>{{ observingSnapshots.length }}</strong>
-            </div>
-            <div>
-              <span>晋升信号</span>
-              <strong>{{ promotedSnapshots.length }}</strong>
-            </div>
-          </div>
-          <div class="experience-list">
-            <article
-              v-for="experience in selectedHorizon.experience_snapshots"
-              :key="experience.experience_id"
-              class="experience-reference"
-              :class="{ muted: !experience.used_in_prediction }"
-            >
-              <div class="experience-id">
-                <span>{{ experience.experience_id }}</span>
-                <small>v{{ experience.version }}</small>
-              </div>
-              <div>
-                <div class="experience-title-row">
-                  <h4>{{ experience.title }}</h4>
-                  <span :class="`maturity-${experience.maturity}`">{{ maturityLabel(experience.maturity) }}</span>
-                  <span :class="experience.triggered ? 'applicable' : 'not-applicable'">
-                    {{ experience.triggered ? '触发' : '未触发' }}
-                  </span>
-                  <span v-for="horizon in experience.horizons" :key="horizon" class="horizon-tag">
-                    {{ horizonShortLabel(horizon) }}
-                  </span>
-                </div>
-                <p>{{ experience.note }}</p>
-                <div v-if="experience.latest_promotion" class="promotion-signal">
-                  <span>{{ experience.promotion_this_run ? '本轮晋升' : '历史晋升' }}</span>
-                  <strong>{{ promotionLabel(experience.latest_promotion) }}</strong>
-                  <small>{{ experience.latest_promotion.date }}</small>
-                </div>
-              </div>
-              <div class="experience-weight">
-                <strong>{{ experience.used_in_prediction ? signed(experience.adjustment_pct) : '—' }}</strong>
-                <span>{{ experience.used_in_prediction ? 'pp 调整' : '不介入' }}</span>
-              </div>
             </article>
           </div>
         </section>
@@ -328,7 +252,7 @@
 /**
  * 四周期存量个人预测（market_forecast_v1）只读视图。
  *
- * 以日、周、月、年四个独立周期展示情景、指标、经验快照、结算与判断链；
+ * 以日、周、月、年四个独立周期展示情景、指标、结算与判断链；
  * 当前版本的情景路径预测由 ScenarioPathForecastView 展示。
  */
 
@@ -339,8 +263,6 @@ import ForecastScorecard from './ForecastScorecard.vue'
 import type {
   BroadIndexPreference,
   ForecastInvalidation,
-  ExperienceMaturity,
-  ExperienceMaturityEvent,
   ForecastHorizonContent,
   ForecastHorizonKey,
   ForecastIndicatorStance,
@@ -380,15 +302,6 @@ const selectedInvalidation = computed(() =>
 const selectedRevisions = computed(() =>
   props.forecast.revisions.filter(item => item.horizon === selectedHorizon.value.key),
 )
-const usedSnapshots = computed(() =>
-  selectedHorizon.value.experience_snapshots.filter(item => item.used_in_prediction),
-)
-const observingSnapshots = computed(() =>
-  selectedHorizon.value.experience_snapshots.filter(item => item.maturity === 'observing'),
-)
-const promotedSnapshots = computed(() =>
-  selectedHorizon.value.experience_snapshots.filter(item => item.promotion_this_run),
-)
 
 function monthDay(value: string): string {
   const [, month, day] = value.split('-')
@@ -403,20 +316,8 @@ function stanceLabel(stance: ForecastIndicatorStance): string {
   return { positive: '支持', negative: '反向', mixed: '约束' }[stance]
 }
 
-function maturityLabel(maturity: ExperienceMaturity): string {
-  return { observing: '观察中', candidate: '候选', validated: '已验证' }[maturity]
-}
-
-function horizonShortLabel(horizon: ForecastHorizonKey): string {
-  return { next_day: '日', next_week: '周', next_month: '月', next_year: '年' }[horizon]
-}
-
 function revisionActionLabel(action: ForecastRevisionAction): string {
   return { initiated: '重建', continued: '延续', adjusted: '调整', invalidated: '推翻' }[action]
-}
-
-function promotionLabel(event: ExperienceMaturityEvent): string {
-  return `${maturityLabel(event.from_maturity ?? event.from ?? 'observing')} → ${maturityLabel(event.to_maturity ?? event.to ?? 'observing')}`
 }
 
 function preferenceLabel(preference: BroadIndexPreference): string {
@@ -519,7 +420,6 @@ function resolutionLabel(rule: ForecastResolutionRule): string {
 .horizon-card,
 .forecast-panel,
 .rail-panel,
-.experience-coverage,
 .indicator-cell {
   background: var(--forecast-panel);
 }
@@ -832,10 +732,6 @@ function resolutionLabel(rule: ForecastResolutionRule): string {
   font-size: 10px;
 }
 
-.text-warning {
-  color: var(--report-gold);
-}
-
 .scenario-stack {
   border-top: 1px solid var(--report-line);
 }
@@ -967,160 +863,6 @@ function resolutionLabel(rule: ForecastResolutionRule): string {
   display: block;
   margin-top: 7px;
   color: #6f7c8f;
-  font-size: 8px;
-}
-
-.experience-coverage {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-top: 1px solid var(--report-line);
-  border-left: 1px solid var(--report-line);
-}
-
-.experience-coverage > div {
-  padding: 12px;
-  border-right: 1px solid var(--report-line);
-  border-bottom: 1px solid var(--report-line);
-}
-
-.experience-coverage span,
-.experience-coverage strong {
-  display: block;
-}
-
-.experience-coverage span {
-  color: var(--report-muted);
-  font-size: 8px;
-}
-
-.experience-coverage strong {
-  margin-top: 5px;
-  color: var(--forecast-ice);
-  font-family: var(--font-mono);
-  font-size: 18px;
-}
-
-.experience-list {
-  border-top: 1px solid var(--report-line);
-}
-
-.experience-reference {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr) 68px;
-  gap: 16px;
-  padding: 17px 0;
-  border-bottom: 1px solid var(--report-line-soft);
-}
-
-.experience-reference.muted {
-  opacity: 0.58;
-}
-
-.experience-id span,
-.experience-id small {
-  display: block;
-  font-family: var(--font-mono);
-}
-
-.experience-id span {
-  color: var(--forecast-ice);
-  font-size: 9px;
-}
-
-.experience-id small {
-  margin-top: 3px;
-  color: var(--report-muted);
-  font-size: 8px;
-}
-
-.experience-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.experience-title-row h4 {
-  font-family: var(--report-display);
-  font-size: 14px;
-}
-
-.experience-title-row > span {
-  padding: 1px 6px;
-  border: 1px solid var(--report-line);
-  font-size: 8px;
-}
-
-.maturity-validated,
-.applicable {
-  color: var(--rise);
-}
-
-.maturity-candidate {
-  color: var(--report-gold);
-}
-
-.maturity-observing {
-  color: var(--forecast-ice);
-}
-
-.not-applicable {
-  color: var(--report-muted);
-}
-
-.horizon-tag {
-  color: #8ebcff !important;
-  font-family: var(--font-mono);
-}
-
-.experience-reference > div:nth-child(2) > p {
-  margin-top: 7px;
-  color: #aeb8c6;
-  font-size: 9px;
-  line-height: 1.6;
-}
-
-.promotion-signal {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 7px;
-  padding: 5px 7px;
-  border-left: 2px solid var(--report-gold);
-  background: rgba(213, 166, 74, 0.045);
-  font-size: 8px;
-}
-
-.promotion-signal > span {
-  color: var(--report-gold);
-}
-
-.promotion-signal > strong {
-  color: #d9c28e;
-}
-
-.promotion-signal > small {
-  margin-left: auto;
-  color: var(--report-muted);
-  font-family: var(--font-mono);
-}
-
-.experience-weight {
-  text-align: right;
-}
-
-.experience-weight strong,
-.experience-weight span {
-  display: block;
-}
-
-.experience-weight strong {
-  font-family: var(--font-mono);
-  font-size: 17px;
-}
-
-.experience-weight span {
-  color: var(--report-muted);
   font-size: 8px;
 }
 
@@ -1401,8 +1143,7 @@ function resolutionLabel(rule: ForecastResolutionRule): string {
   }
 
   .horizon-board,
-  .indicator-grid,
-  .experience-coverage {
+  .indicator-grid {
     grid-template-columns: 1fr;
   }
 
@@ -1440,14 +1181,6 @@ function resolutionLabel(rule: ForecastResolutionRule): string {
 
   .scenario-bar {
     left: 68px;
-  }
-
-  .experience-reference {
-    grid-template-columns: 1fr 56px;
-  }
-
-  .experience-id {
-    grid-column: 1 / -1;
   }
 }
 
