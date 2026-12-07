@@ -2380,79 +2380,14 @@ export interface DailyReportListResponse {
 /** 个人预测的方向倾向。 */
 export type PersonalForecastDirection = 'bullish' | 'neutral' | 'bearish'
 
-/** 个人预测覆盖的时间窗口。 */
-export type ForecastHorizonKey = 'next_day' | 'next_week' | 'next_month' | 'next_year'
+/** 个人预测周期：只有未来一个月（20 个交易日）。 */
+export type ForecastHorizonKey = 'next_month'
 
 /** 判断链动作。 */
 export type ForecastRevisionAction = 'initiated' | 'continued' | 'adjusted' | 'invalidated'
 
-/** 个人研究中使用的持仓姿态；不等于实盘仓位建议。 */
-export type ResearchPositionStance = 'empty' | 'light' | 'balanced' | 'constructive'
-
-/** 宽基指数的研究偏好。 */
-export type BroadIndexPreference = 'favored' | 'neutral' | 'watch'
-
 /** 技术指标对当前判断的支持方向。 */
 export type ForecastIndicatorStance = 'positive' | 'negative' | 'mixed'
-
-/** 一个互斥的市场情景。 */
-export interface ForecastScenario {
-  key: string
-  label: string
-  probability_pct: number
-  direction: PersonalForecastDirection
-  summary: string
-  expected_path: string
-}
-
-/** 单一时窗内的核心判断。 */
-export interface ForecastHorizonView {
-  key: ForecastHorizonKey
-  label: string
-  target_start_date: string
-  target_end_date: string
-  primary_index_code: string
-  benchmark_index_code: string | null
-  expected_return_low_pct: number | null
-  expected_return_high_pct: number | null
-  lookback_label: string
-  direction: PersonalForecastDirection
-  base_probability_pct: number
-  direction_probability_pct: number
-  /** 主指数同方向的历史无条件频率；存量预测为空。 */
-  reference_base_rate_pct: number | null
-  /** 技术基础概率偏离历史基率超过阈值时的理由。 */
-  base_rate_deviation_note: string | null
-  headline: string
-  detail: string
-  confirmation: string
-  scenarios: ForecastScenario[]
-  indicators: ForecastIndicator[]
-  invalidations: string[]
-  /** 可自动判定的推翻条件；存量预测没有该字段。 */
-  invalidation_rules?: StructuredRule[]
-  resolution_rules: ForecastResolutionRule[]
-  revision_action: ForecastRevisionAction
-  chain_id: string
-  previous_horizon_id: string | null
-}
-
-/** 与后端周期内容契约保持一致的类型别名。 */
-export type ForecastHorizonContent = ForecastHorizonView
-
-/** 单个周期内的预测延续、调整或推翻记录。 */
-export interface ForecastRevision {
-  revision_id: string
-  forecast_id: string
-  horizon: ForecastHorizonKey
-  trade_date: string
-  target_date: string
-  action: ForecastRevisionAction
-  title: string
-  reason: string
-  previous_revision_id: string | null
-  is_branch_start: boolean
-}
 
 /** 个人预测使用的一项固定技术指标。 */
 export interface ForecastIndicator {
@@ -2475,67 +2410,6 @@ export interface ForecastResolutionRule {
   operator: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'
   threshold: number
   benchmark_index_code: string | null
-}
-
-/** 宽基指数之间的研究强弱排序。 */
-export interface BroadIndexAssessment {
-  code: string
-  name: string
-  rank: number
-  preference: BroadIndexPreference
-  valuation_note: string
-  trend_note: string
-  attention_condition: string
-}
-
-/** 个人研究中的配置姿态，不构成实盘仓位建议。 */
-export interface ResearchAllocationView {
-  stance: ResearchPositionStance
-  stance_label: string
-  explanation: string
-  preferred_asset: 'broad_index' | 'stock' | 'balanced'
-  asset_note: string
-  risk_note: string
-}
-
-/** 指数在预测窗口内的关键区间。 */
-export interface ForecastIndexRange {
-  code: string
-  name: string
-  support: number
-  resistance: number
-  expectation: string
-}
-
-/** 对上一交易日预测的复盘摘要。 */
-export interface ForecastReview {
-  forecast_id: string
-  as_of_trade_date: string
-  target_trade_date: string
-  result: 'hit' | 'partial' | 'miss' | 'pending'
-  summary: string
-}
-
-/** 个人市场预测的完整展示契约。 */
-export interface PersonalMarketForecast {
-  schema_version: 'market_forecast_v1'
-  forecast_id: string
-  as_of_trade_date: string
-  generated_at: string
-  data_cutoff: string
-  readiness_status: 'ready' | 'partial'
-  daily_report_id: string
-  fact_snapshot_hash: string
-  feature_snapshot_hash: string
-  verdict_title: string
-  verdict: string
-  horizons: ForecastHorizonView[]
-  revisions: ForecastRevision[]
-  expected_ranges: ForecastIndexRange[]
-  allocation_view: ResearchAllocationView
-  index_assessments: BroadIndexAssessment[]
-  stock_research_boundary: string
-  warnings: string[]
 }
 
 /** 个人预测列表摘要。 */
@@ -2561,24 +2435,21 @@ export interface PersonalForecastOutcome {
   max_drawdown_pct: number | null
   relative_return_pct: number | null
   direction_hit: boolean | null
-  range_hit: boolean | null
   brier_score: number | null
   resolved_at: string
-  /** 结算口径；存量结算为 forecast_resolution_v1，v2 字段为空。 */
+  /** 结算口径（scenario_path_v1）。 */
   caliber: string
   realized_direction: PersonalForecastDirection | null
   rules_hit: 'all' | 'partial' | 'none' | null
   rule_results: ForecastRuleResult[]
-  /** 技术基础概率的 Brier 分数；存量四周期预测可能与最终概率不同。 */
-  base_brier_score: number | null
   /** 情景三分类分布的 Brier 分数（0 最好，2 最差）。 */
   multiclass_brier_score: number | null
   /** 以历史基率为预测时的 Brier 分数，作对照基线。 */
   climatology_brier_score: number | null
-  /** 情景路径误差（scenario_path_v1）；四周期存量为空。 */
+  /** 情景路径误差；行情缺失不可计分时为空。 */
   path_scores: ForecastPathScores | null
-  /** 风格对结算（style_pair_v1）；没有风格判断时为空。 */
-  style_scores?: StyleScore[] | null
+  /** 风格对结算（style_pair_v1）。 */
+  style_scores: StyleScore[] | null
 }
 
 /** 风格对三分类：分子（大盘 / 防御）占优 / 中性 / 分母（小盘 / 成长）占优。 */
@@ -2632,9 +2503,8 @@ export interface ForecastCalibrationBucket {
   hit_rate_pct: number
 }
 
-/** 单个周期 × 结算口径的成绩汇总。 */
+/** 单个结算口径的成绩汇总。 */
 export interface ForecastScorecardRow {
-  horizon_key: ForecastHorizonKey
   caliber: string
   resolved: number
   scored: number
@@ -2643,7 +2513,6 @@ export interface ForecastScorecardRow {
   direction_hit_rate_pct: number | null
   rules_all_hit_rate_pct: number | null
   mean_brier: number | null
-  mean_base_brier: number | null
   mean_multiclass_brier: number | null
   mean_climatology_brier: number | null
   calibration: ForecastCalibrationBucket[]
@@ -2668,7 +2537,8 @@ export interface StyleScorecardRow {
 /** 个人预测成绩单。 */
 export interface ForecastScorecardResponse {
   rows: ForecastScorecardRow[]
-  neutral_band_pct: Record<ForecastHorizonKey, number>
+  /** 期末收益落在 ±该值（%）内视为中性 */
+  neutral_band_pct: number
   current_caliber: string
   /** 风格对判断成绩（style_pair_v1） */
   style_rows?: StyleScorecardRow[]
@@ -2695,8 +2565,8 @@ export interface PatternState {
   status: 'forming' | 'confirmed' | 'failed' | 'none'
   structure: string
   description: string
-  /** 主导形态在 patterns 中的键；存量预测为空 */
-  primary_pattern_key?: string | null
+  /** 主导形态在 patterns 中的键；status 为 none 时为空 */
+  primary_pattern_key: string | null
 }
 
 /** 形态类别：反转 / 持续 / 方向待突破。 */
@@ -2779,10 +2649,10 @@ export interface StyleView {
   invalidation: string
   key_levels: StyleKeyLevel[]
   change_reason: string | null
-  /** 比值本身的结构化形态（价位按比值写）；存量预测可能缺失 */
-  ratio_patterns?: ChartPattern[]
-  /** 两条腿各自的形态判断；存量预测可能缺失 */
-  legs?: StyleLegView[]
+  /** 比值本身的结构化形态（价位按比值写）；没有成形结构时为空 */
+  ratio_patterns: ChartPattern[]
+  /** 两条腿（分子、分母）各自的形态判断 */
+  legs: StyleLegView[]
 }
 
 /** 风格对中一条腿（指数本身）的纯技术形态判断。 */
@@ -2813,7 +2683,7 @@ export interface ScenarioPathForecast {
   last_close: number
   path_dates: string[]
   pattern_state: PatternState
-  /** 按级别识别的形态；存量预测为空列表 */
+  /** 按级别识别的形态；没有成形结构时为空列表 */
   patterns: ChartPattern[]
   key_levels: ScenarioKeyLevel[]
   scenarios: PathScenario[]
@@ -2834,8 +2704,8 @@ export interface ScenarioPathForecast {
   chain_id: string
   previous_horizon_id: string | null
   warnings: string[]
-  /** 规模轴与风险轴判断；存量预测没有该字段或为空列表 */
-  style_views?: StyleView[]
+  /** 规模轴与风险轴判断 */
+  style_views: StyleView[]
 }
 
 /** 历史情景路径预测中的单个情景。 */
@@ -2862,10 +2732,9 @@ export interface ForecastPathHistoryResponse {
   items: ForecastPathHistoryItem[]
 }
 
-/** 个人预测详情；content 按 schema_version 区分四周期存量与情景路径。 */
+/** 个人预测详情。 */
 export interface PersonalMarketForecastDetail extends PersonalMarketForecastSummary {
-  content: PersonalMarketForecast | ScenarioPathForecast
-  revisions: ForecastRevision[]
+  content: ScenarioPathForecast
   outcomes: PersonalForecastOutcome[]
   invalidations: ForecastInvalidation[]
 }

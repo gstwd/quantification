@@ -273,8 +273,8 @@ const sortedPatterns = computed<ChartPattern[]>(() => {
   return [...props.forecast.patterns].sort((a, b) => order[a.timeframe] - order[b.timeframe])
 })
 const outcome = computed(() => props.outcomes[0] ?? null)
-/** 风格对判断；存量预测没有该字段 */
-const styleViews = computed(() => props.forecast.style_views ?? [])
+/** 风格对判断（规模轴与风险轴） */
+const styleViews = computed(() => props.forecast.style_views)
 const invalidation = computed(() => props.invalidations[0] ?? null)
 /** 概率趋势：历史版本加当前版本（当前版本可能尚未出现在历史接口结果里） */
 const trendHistory = computed<ForecastPathHistoryItem[]>(() => {

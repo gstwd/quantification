@@ -159,7 +159,6 @@ class MarketForecastRepository:
 
     def list_scored_outcomes(
         self,
-        horizon_key: str | None = None,
     ) -> list[tuple[MarketForecastOutcomeModel, MarketForecastHorizonModel]]:
         """读取已发布预测的全部结算结果及其周期，供成绩单统计。"""
         query = (
@@ -174,33 +173,7 @@ class MarketForecastRepository:
             )
             .filter(MarketForecastRunModel.status == "published")
         )
-        if horizon_key is not None:
-            query = query.filter(MarketForecastHorizonModel.horizon_key == horizon_key)
         return query.order_by(MarketForecastHorizonModel.target_end_date).all()
-
-    def get_horizon(self, horizon_id: str) -> MarketForecastHorizonModel | None:
-        """按 ID 读取预测周期。"""
-        return (
-            self._db.query(MarketForecastHorizonModel)
-            .filter(MarketForecastHorizonModel.horizon_id == horizon_id)
-            .one_or_none()
-        )
-
-    def list_chain_horizons(
-        self, chain_id: str, limit: int = 30
-    ) -> list[MarketForecastHorizonModel]:
-        """按时间倒序读取一条判断链。"""
-        return (
-            self._db.query(MarketForecastHorizonModel)
-            .join(
-                MarketForecastRunModel,
-                MarketForecastRunModel.forecast_id == MarketForecastHorizonModel.forecast_id,
-            )
-            .filter(MarketForecastHorizonModel.chain_id == chain_id)
-            .order_by(MarketForecastRunModel.as_of_trade_date.desc())
-            .limit(limit)
-            .all()
-        )
 
     def list_outcomes(self, forecast_id: str) -> list[MarketForecastOutcomeModel]:
         """读取一次预测的全部结算结果。"""
@@ -214,33 +187,6 @@ class MarketForecastRepository:
             .filter(MarketForecastHorizonModel.forecast_id == forecast_id)
             .order_by(MarketForecastOutcomeModel.resolved_at)
             .all()
-        )
-
-    def list_revisions(
-        self,
-        forecast_id: str,
-        horizon_key: str | None = None,
-    ) -> list[MarketForecastRevisionModel]:
-        """读取预测判断链事件。"""
-        query = self._db.query(MarketForecastRevisionModel).filter(
-            MarketForecastRevisionModel.forecast_id == forecast_id
-        )
-        if horizon_key:
-            query = query.join(
-                MarketForecastHorizonModel,
-                MarketForecastHorizonModel.horizon_id
-                == MarketForecastRevisionModel.horizon_id,
-            ).filter(MarketForecastHorizonModel.horizon_key == horizon_key)
-        return query.order_by(MarketForecastRevisionModel.created_at).all()
-
-    def get_revision_for_horizon(
-        self, horizon_id: str
-    ) -> MarketForecastRevisionModel | None:
-        """读取某个预测周期对应的判断链事件。"""
-        return (
-            self._db.query(MarketForecastRevisionModel)
-            .filter(MarketForecastRevisionModel.horizon_id == horizon_id)
-            .one_or_none()
         )
 
     def next_revision(self, as_of_trade_date: date) -> int:

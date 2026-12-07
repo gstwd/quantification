@@ -924,10 +924,7 @@ def _build_personal_forecast_group(subparsers: argparse._SubParsersAction) -> No
     p = sub.add_parser("resolve", help="确定性结算已到期预测")
     p.add_argument("--date", type=date.fromisoformat, required=True)
 
-    p = sub.add_parser("scorecard", help="只读查看预测成绩单（按周期与结算口径汇总）")
-    p.add_argument(
-        "--horizon", choices=["next_day", "next_week", "next_month", "next_year"]
-    )
+    sub.add_parser("scorecard", help="只读查看预测成绩单（按结算口径汇总）")
 
     p = sub.add_parser("validate", help="校验情景路径预测（market_forecast_v2）与当前上下文")
     p.add_argument("--file", required=True)
@@ -2780,7 +2777,7 @@ def _run_personal_forecast(args: argparse.Namespace) -> None:
             _emit(service.resolve(args.date).model_dump(mode="json"), True)
             return
         if args.subcommand == "scorecard":
-            _emit(service.scorecard(args.horizon).model_dump(mode="json"), True)
+            _emit(service.scorecard().model_dump(mode="json"), True)
             return
         if args.subcommand == "validate":
             content = ScenarioPathForecastContent.model_validate(_read_json_file(args.file))

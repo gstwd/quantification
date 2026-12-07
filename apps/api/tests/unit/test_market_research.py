@@ -1,8 +1,8 @@
-"""个人市场预测的纯规则和接口契约测试。"""
+"""个人市场预测（未来一个月情景路径）的纯规则和接口契约测试。"""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -34,98 +34,15 @@ from quant_etf_api.domain.research.market_forecast import (
     style_ratio_change_pct,
     summarize_scorecard,
     summarize_style_scorecard,
-    validate_horizon_scenarios,
 )
 from quant_etf_api.main import app
 from quant_etf_api.schemas.market_research import (
     BaseRateCellView,
     HorizonBaseRates,
     MarketForecastContext,
-    MarketForecastContent,
     ScenarioPathForecastContent,
 )
 from quant_etf_api.services.market_forecast_service import MarketForecastService
-
-
-def _forecast_content_payload() -> dict:
-    """构造可通过上下文校验的最小四周期预测。"""
-    horizon_dates = {
-        "next_day": ("2026-11-30", "2026-11-30"),
-        "next_week": ("2026-11-30", "2026-12-04"),
-        "next_month": ("2026-11-30", "2026-12-25"),
-        "next_year": ("2026-11-30", "2027-11-26"),
-    }
-    horizons = []
-    for key, (_start, end) in horizon_dates.items():
-        horizons.append(
-            {
-                "key": key,
-                "label": key,
-                "target_start_date": "2026-11-27",
-                "target_end_date": end,
-                "primary_index_code": "000300",
-                "benchmark_index_code": "000300",
-                "expected_return_low_pct": -1,
-                "expected_return_high_pct": 2,
-                "lookback_label": "回看",
-                "direction": "bullish",
-                "base_probability_pct": 60,
-                "direction_probability_pct": 60,
-                "headline": "偏多",
-                "detail": "测试",
-                "confirmation": "成交不缩",
-                "scenarios": [
-                    {
-                        "key": "base",
-                        "label": "基准",
-                        "probability_pct": 100,
-                        "direction": "bullish",
-                        "summary": "测试",
-                        "expected_path": "测试",
-                    }
-                ],
-                "indicators": [],
-                "invalidations": ["跌破支撑"],
-                "resolution_rules": [
-                    {
-                        "metric": "end_return_pct",
-                        "operator": "gt",
-                        "threshold": 0,
-                        "benchmark_index_code": None,
-                    }
-                ],
-                "revision_action": "initiated",
-                "chain_id": f"chain-{key}",
-                "previous_horizon_id": None,
-            }
-        )
-    return {
-        "schema_version": "market_forecast_v1",
-        "forecast_id": "mf_test",
-        "as_of_trade_date": "2026-11-27",
-        "generated_at": "2026-11-27T10:00:00+00:00",
-        "data_cutoff": "2026-11-27 收盘",
-        "readiness_status": "ready",
-        "daily_report_id": "report-1",
-        "fact_snapshot_hash": "fact-1",
-        "feature_snapshot_hash": "feature-1",
-        "verdict_title": "测试",
-        "verdict": "测试",
-        "horizons": horizons,
-        "revisions": [],
-        "expected_ranges": [],
-        "allocation_view": {
-            "stance": "light",
-            "stance_label": "轻仓",
-            "explanation": "测试",
-            "preferred_asset": "broad_index",
-            "asset_note": "宽基",
-            "risk_note": "测试",
-        },
-        "index_assessments": [],
-        "stock_research_boundary": "不研究个股",
-        "warnings": [],
-    }
 
 
 class TestFeatureConditions:
@@ -147,12 +64,6 @@ class TestFeatureConditions:
 class TestForecastRules:
     """预测概率与判断链规则。"""
 
-    def test_scenario_probability_sum(self) -> None:
-        """互斥情景必须合计100%。"""
-        validate_horizon_scenarios([50, 30, 20])
-        with pytest.raises(ValueError, match="合计100"):
-            validate_horizon_scenarios([50, 30])
-
     def test_revision_action(self) -> None:
         """首条判断重建，推翻后也重建。"""
         assert (
@@ -171,7 +82,7 @@ class TestForecastRules:
     def test_resolve_direction_and_brier(self) -> None:
         """方向、规则与各类 Brier 分数可复现。"""
         metrics = return_metrics(
-            [100.0, 101.0, 102.0],
+            [100.0, 101.0, 103.0],
             start_index=0,
             horizon_days=2,
         )
@@ -179,12 +90,8 @@ class TestForecastRules:
             [ResolutionRule("end_return_pct", "gt", 0.0)], metrics, {}, None
         )
         outcome = resolve_forecast_outcome(
-            horizon_key="next_week",
             direction="bullish",
             direction_probability_pct=70,
-            base_probability_pct=60,
-            expected_return_low_pct=0,
-            expected_return_high_pct=3,
             metrics=metrics,
             rule_results=rules,
             scenarios=[("bullish", 70), ("neutral", 20), ("bearish", 10)],
@@ -195,24 +102,20 @@ class TestForecastRules:
         assert outcome.realized_direction == "bullish"
         assert outcome.direction_hit is True
         assert outcome.rules_hit == "all"
-        assert outcome.range_hit is True
         assert outcome.brier_score == pytest.approx(0.09)
-        assert outcome.base_brier_score == pytest.approx(0.16)
         assert outcome.climatology_brier_score == pytest.approx(0.2025)
         assert outcome.multiclass_brier_score == pytest.approx(0.09 + 0.04 + 0.01)
 
-    def test_neutral_band_scales_with_horizon(self) -> None:
-        """同样 +1% 的期末收益，次日判为上涨，一个月仍判为中性。"""
-        assert realized_direction(1.0, "next_day") == "bullish"
-        assert realized_direction(1.0, "next_month") == "neutral"
-        assert realized_direction(-9.0, "next_year") == "bearish"
-        assert realized_direction(1.2, "next_week") == "bullish"
-        assert realized_direction(-0.4, "next_day") == "neutral"
-        assert realized_direction(2.5, "next_month") == "bullish"
+    def test_neutral_band(self) -> None:
+        """期末收益落在 ±2% 内判为中性，超出则按正负判方向。"""
+        assert realized_direction(1.0) == "neutral"
+        assert realized_direction(-1.9) == "neutral"
+        assert realized_direction(2.5) == "bullish"
+        assert realized_direction(-9.0) == "bearish"
 
     def test_partial_when_rules_disagree_with_direction(self) -> None:
         """方向命中但结算规则未全中记 partial。"""
-        metrics = {"end_return_pct": 2.0, "max_drawdown_pct": -4.0}
+        metrics = {"end_return_pct": 3.0, "max_drawdown_pct": -4.0}
         rules = evaluate_resolution_rules(
             [
                 ResolutionRule("end_return_pct", "gt", 0.0),
@@ -223,12 +126,8 @@ class TestForecastRules:
             None,
         )
         outcome = resolve_forecast_outcome(
-            horizon_key="next_week",
             direction="bullish",
             direction_probability_pct=60,
-            base_probability_pct=60,
-            expected_return_low_pct=None,
-            expected_return_high_pct=None,
             metrics=metrics,
             rule_results=rules,
             scenarios=[],
@@ -256,12 +155,8 @@ class TestForecastRules:
     def test_invalidated_horizon_still_scored(self) -> None:
         """被推翻的周期状态记 invalidated，但方向与分数照常计算。"""
         outcome = resolve_forecast_outcome(
-            horizon_key="next_day",
             direction="bullish",
             direction_probability_pct=65,
-            base_probability_pct=65,
-            expected_return_low_pct=None,
-            expected_return_high_pct=None,
             metrics={"end_return_pct": -1.2},
             rule_results=[],
             scenarios=[],
@@ -275,12 +170,8 @@ class TestForecastRules:
     def test_missing_return_is_unscorable(self) -> None:
         """没有期末收益时记 unscorable，不计分。"""
         outcome = resolve_forecast_outcome(
-            horizon_key="next_day",
             direction="bearish",
             direction_probability_pct=60,
-            base_probability_pct=60,
-            expected_return_low_pct=None,
-            expected_return_high_pct=None,
             metrics={"end_return_pct": None},
             rule_results=[],
             scenarios=[],
@@ -291,19 +182,17 @@ class TestForecastRules:
         assert outcome.brier_score is None
 
     def test_scorecard_groups_by_caliber(self) -> None:
-        """成绩单按口径分组统计命中率与校准，不含经验增益。"""
+        """成绩单按口径分组统计命中率与校准，不含周期与基础 Brier。"""
         rows = [
-            ScoredOutcome("next_day", "forecast_resolution_v1", "hit", True, None, 60, 0.16, None, None, None),
-            ScoredOutcome("next_day", "forecast_resolution_v2", "hit", True, "all", 70, 0.09, 0.16, None, None),
-            ScoredOutcome("next_day", "forecast_resolution_v2", "miss", False, "none", 70, 0.49, 0.36, None, None),
-            ScoredOutcome("next_day", "forecast_resolution_v2", "unscorable", None, None, 70, None, None, None, None),
+            ScoredOutcome("scenario_path_v1", "hit", True, "all", 70, 0.09, None, None),
+            ScoredOutcome("scenario_path_v1", "miss", False, "none", 70, 0.49, None, None),
+            ScoredOutcome("scenario_path_v1", "unscorable", None, None, 70, None, None, None),
         ]
         result = summarize_scorecard(rows)
-        assert [item["caliber"] for item in result] == [
-            "forecast_resolution_v1",
-            "forecast_resolution_v2",
-        ]
-        v2 = result[1]
+        assert [item["caliber"] for item in result] == ["scenario_path_v1"]
+        v2 = result[0]
+        assert "horizon_key" not in v2
+        assert "mean_base_brier" not in v2
         assert v2["resolved"] == 3
         assert v2["scored"] == 2
         assert v2["unscorable"] == 1
@@ -331,16 +220,14 @@ class TestForecastResolveService:
         service._bars = MagicMock()
         horizon = MagicMock()
         horizon.horizon_id = "h1"
-        horizon.horizon_key = "next_week"
+        horizon.horizon_key = "next_month"
         horizon.target_start_date = date(2026, 11, 23)
         horizon.target_end_date = date(2026, 11, 30)
         horizon.direction = "bullish"
         horizon.direction_probability_pct = 60.0
-        horizon.base_probability_pct = 60.0
         horizon.status = "pending"
         horizon.content_json = {
             "primary_index_code": "000300",
-            "benchmark_index_code": None,
             "resolution_rules": [
                 {"metric": "end_return_pct", "operator": "gt", "threshold": 0}
             ],
@@ -378,10 +265,10 @@ class TestForecastResolveService:
         service = self._service(closes, as_of_after=after)
         result = service.resolve(date(2026, 12, 10))
         assert result.resolved[0].result_status == "unscorable"
-        assert result.resolved[0].caliber == "forecast_resolution_v2"
+        assert result.resolved[0].caliber == "scenario_path_v1"
 
     def test_resolves_with_complete_bars(self) -> None:
-        """行情完整时按 v2 口径结算并写入口径标记。"""
+        """行情完整时结算并写入口径标记。"""
         closes = {date(2026, 11, d): 100.0 + d for d in (23, 24, 25, 26, 27, 30)}
         service = self._service(closes, as_of_after=[date(2026, 12, 1)])
         result = service.resolve(date(2026, 12, 1))
@@ -389,24 +276,21 @@ class TestForecastResolveService:
         assert view.result_status == "hit"
         assert view.rules_hit == "all"
         written = service._repo.add_outcome.call_args.args[0]
-        assert written.metrics_json["resolution_caliber"] == "forecast_resolution_v2"
+        assert written.metrics_json["resolution_caliber"] == "scenario_path_v1"
+        assert "range_hit" not in written.__table__.columns
 
 
 class TestSchemasAndApi:
     """预测 schema 与只读 API 契约。"""
-
-    def test_forecast_requires_exactly_four_horizons(self) -> None:
-        """完整预测必须覆盖日周月年。"""
-        with pytest.raises((ValidationError, ValueError)):
-            MarketForecastContent.model_validate({"horizons": []})
 
     def test_readonly_routes_registered(self) -> None:
         """新接口只暴露GET。"""
         paths = app.openapi()["paths"]
         assert set(paths["/api/market-forecasts"]) == {"get"}
         assert set(paths["/api/market-forecasts/{as_of_trade_date}"]) == {"get"}
-        assert set(paths["/api/market-forecasts/{as_of_trade_date}/history"]) == {"get"}
+        assert "/api/market-forecasts/{as_of_trade_date}/history" not in paths
         assert set(paths["/api/market-forecasts/scorecard"]) == {"get"}
+        assert paths["/api/market-forecasts/scorecard"]["get"].get("parameters", []) == []
         assert not any(path.startswith("/api/experience-cards") for path in paths)
 
     def test_no_experience_card_cli(self) -> None:
@@ -421,74 +305,24 @@ class TestSchemasAndApi:
         assert check_command_allowed("personal-forecast", "publish", {}) is not None
         assert check_command_allowed("personal-forecast", "scorecard", {}) is not None
 
-    def test_service_rejects_stale_feature_hash(self) -> None:
-        """发布校验必须拒绝过期特征快照。"""
-        content = MarketForecastContent.model_validate(_forecast_content_payload())
-        service = MarketForecastService(MagicMock())
-        service.context = MagicMock(  # type: ignore[method-assign]
-            return_value=MarketForecastContext(
-                as_of_trade_date=date(2026, 11, 27),
-                next_trade_date=date(2026, 11, 30),
-                target_end_dates={
-                    "next_day": date(2026, 11, 30),
-                    "next_week": date(2026, 12, 4),
-                    "next_month": date(2026, 12, 25),
-                    "next_year": date(2027, 11, 26),
-                },
-                daily_report_id="report-1",
-                daily_report_revision_no=1,
-                fact_snapshot_hash="fact-1",
-                readiness_status="ready",
-                data_cutoff="2026-11-27 收盘",
-                feature_snapshot_hash="stale-feature",
-                features={},
-                prior_horizons=[],
-                warnings=[],
-            )
-        )
-        with pytest.raises(ValueError, match="特征快照已过期"):
-            service.validate_content(content)
-
-    def test_publish_flushes_run_before_horizons(self) -> None:
-        """预测运行必须先于周期记录写入数据库。"""
-        content = MarketForecastContent.model_validate(_forecast_content_payload())
-        events: list[str] = []
-        repo = MagicMock()
-        repo.latest_published.return_value = None
-        repo.next_revision.return_value = 1
-        repo.add_run.side_effect = lambda _row: events.append("run")
-        repo.flush.side_effect = lambda: events.append("flush")
-        repo.add_horizon.side_effect = lambda _row: events.append("horizon")
-
-        service = MarketForecastService(MagicMock())
-        service.validate_content = MagicMock()  # type: ignore[method-assign]
-        service.get_forecast = MagicMock(return_value=object())  # type: ignore[method-assign]
-        service._repo = repo
-        service.publish(content)
-
-        assert events[:2] == ["run", "flush"]
-        assert events.count("horizon") == 4
-
 class TestBaseRates:
     """历史基率的无前视与分桶。"""
 
     def test_only_completed_windows_are_counted(self) -> None:
-        """基准日前最后 h 天没有完整结果窗口，不进入样本。"""
-        days = [date(2026, 1, d) for d in range(1, 11)]
-        closes = [100.0, 101.0, 102.0, 103.0, 104.0, 103.0, 102.0, 101.0, 100.0, 120.0]
-        rows = [{"f": float(i)} for i in range(10)]
-        result = compute_base_rates(
-            days, closes, rows, horizon_key="next_day", current_row=rows[-1], dimensions=[]
-        )
+        """基准日前最后 20 个交易日没有完整结果窗口，不进入样本。"""
+        days = [date(2026, 1, 1) + timedelta(days=i) for i in range(30)]
+        closes = [100.0] * 29 + [120.0]
+        rows = [{"f": float(i)} for i in range(30)]
+        result = compute_base_rates(days, closes, rows, current_row=rows[-1], dimensions=[])
         assert result is not None
-        assert result.unconditional.samples == 9
-        assert result.sample_end == days[8]
-        # 最后一天的 +20% 跳升只出现在第 9 个样本的结果中，没有更晚的样本
-        assert result.unconditional.rates_pct["bullish"] == pytest.approx(5 / 9 * 100, abs=0.01)
+        assert result.unconditional.samples == 10
+        assert result.sample_end == days[9]
+        # 最后一天的 +20% 跳升只出现在第 10 个样本的结果中，没有更晚的样本
+        assert result.unconditional.rates_pct["bullish"] == pytest.approx(10.0, abs=0.01)
 
     def test_conditional_bucket_uses_current_state(self) -> None:
         """条件频率只返回当前状态所在的三分位桶。"""
-        days = [date(2025, m, d) for m in range(1, 4) for d in range(1, 11)]
+        days = [date(2025, 1, 1) + timedelta(days=i) for i in range(60)]
         closes = [100.0 + (i % 2) for i in range(len(days))]
         rows = [{"f": float(i)} for i in range(len(days))]
         dimension = BaseRateDimension(name="f", label="F", feature_key="f")
@@ -496,7 +330,6 @@ class TestBaseRates:
             days,
             closes,
             rows,
-            horizon_key="next_day",
             current_row={"f": 100.0},
             dimensions=[dimension],
         )
@@ -520,8 +353,7 @@ def _base_rates_context(rate: float) -> MarketForecastContext:
         base_rates=[
             HorizonBaseRates(
                 index_code="000300",
-                horizon_key="next_day",
-                neutral_band_pct=0.5,
+                neutral_band_pct=2.0,
                 sample_start=date(2016, 1, 4),
                 sample_end=date(2026, 11, 26),
                 unconditional=cell,
@@ -536,11 +368,10 @@ class TestBaseRateValidation:
 
     def _horizon(self, **updates: object) -> MagicMock:
         horizon = MagicMock(
-            key="next_day",
-            label="下一交易日",
+            label="情景路径预测",
             primary_index_code="000300",
             direction="bullish",
-            base_probability_pct=55.0,
+            direction_probability_pct=55.0,
             reference_base_rate_pct=52.0,
             base_rate_deviation_note=None,
         )
@@ -554,9 +385,8 @@ class TestBaseRateValidation:
             context,
             label=horizon.label,
             index_code=horizon.primary_index_code,
-            horizon_key=horizon.key,
             direction=horizon.direction,
-            probability_pct=horizon.base_probability_pct,
+            probability_pct=horizon.direction_probability_pct,
             reference_pct=horizon.reference_base_rate_pct,
             deviation_note=horizon.base_rate_deviation_note,
         )
@@ -573,10 +403,10 @@ class TestBaseRateValidation:
         context = _base_rates_context(52.0)
         with pytest.raises(ValueError, match="base_rate_deviation_note"):
             self._check(
-                self._horizon(base_probability_pct=70.0), context
+                self._horizon(direction_probability_pct=70.0), context
             )
         self._check(
-            self._horizon(base_probability_pct=70.0, base_rate_deviation_note="放量突破"),
+            self._horizon(direction_probability_pct=70.0, base_rate_deviation_note="放量突破"),
             context,
         )
 
@@ -872,13 +702,6 @@ def _style_fact(pair_key: str, **updates: object) -> dict:
 def _path_context(**updates: object) -> MarketForecastContext:
     fields: dict = {
         "as_of_trade_date": date(2026, 12, 4),
-        "next_trade_date": date(2026, 12, 7),
-        "target_end_dates": {
-            "next_day": date(2026, 12, 7),
-            "next_week": date(2026, 12, 11),
-            "next_month": date(2027, 1, 1),
-            "next_year": date(2027, 12, 3),
-        },
         "daily_report_id": "report-1",
         "daily_report_revision_no": 1,
         "fact_snapshot_hash": "fact-1",
@@ -886,7 +709,6 @@ def _path_context(**updates: object) -> MarketForecastContext:
         "data_cutoff": "2026-12-04 收盘",
         "feature_snapshot_hash": "feature-1",
         "features": {},
-        "prior_horizons": [],
         "warnings": [],
         "path_dates": _path_dates(),
         "recent_bars": [{"trade_date": "2026-12-04", "close": 3618.69}],
@@ -946,13 +768,16 @@ class TestScenarioPathSchema:
             with pytest.raises(ValidationError):
                 ScenarioPathForecastContent.model_validate(payload)
 
-    def test_legacy_v2_without_patterns_still_parses(self) -> None:
+    def test_primary_pattern_key_is_required_field(self) -> None:
+        """``primary_pattern_key`` 必须显式给出；识别到形态时不能为空。"""
         payload = _path_content_payload()
-        payload.pop("patterns")
         payload["pattern_state"].pop("primary_pattern_key")
+        with pytest.raises(ValidationError, match="primary_pattern_key"):
+            ScenarioPathForecastContent.model_validate(payload)
+        payload = _path_content_payload(patterns=[])
+        payload["pattern_state"].update(status="none", primary_pattern_key=None)
         content = ScenarioPathForecastContent.model_validate(payload)
         assert content.patterns == []
-        assert content.scenarios[0].pattern_keys == []
 
     @pytest.mark.parametrize(
         ("updates", "message"),
@@ -1009,14 +834,12 @@ class TestScenarioPathSchema:
                 _path_content_payload(patterns=[_pattern_payload(start_date="2026-12-07")])
             )
 
-    def test_detail_union_reads_both_versions(self) -> None:
-        from pydantic import TypeAdapter
-
-        from quant_etf_api.schemas.market_research import ForecastContent
-
-        adapter: TypeAdapter = TypeAdapter(ForecastContent)
-        assert isinstance(adapter.validate_python(_path_content_payload()), ScenarioPathForecastContent)
-        assert isinstance(adapter.validate_python(_forecast_content_payload()), MarketForecastContent)
+    def test_v1_payload_rejected(self) -> None:
+        """四周期 ``market_forecast_v1`` 内容不再被接受。"""
+        with pytest.raises(ValidationError):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(schema_version="market_forecast_v1")
+            )
 
 
 class TestScenarioPathScoring:
@@ -1034,12 +857,11 @@ class TestScenarioPathScoring:
         assert mape["up"] == 0.0
         assert result["probability_weighted_mape"] == pytest.approx(mape["down"] * 0.6, abs=1e-3)
 
-    def test_service_scores_only_v2_content(self) -> None:
+    def test_service_path_scores_skip_missing_bars(self) -> None:
         payload = _path_content_payload()
         closes: list[float | None] = [3618.69] + [3620.0] * 20
         scores = MarketForecastService._path_scores(payload, closes, [])
         assert scores is not None and scores["closest_scenario"] == "range"
-        assert MarketForecastService._path_scores(_forecast_content_payload(), closes, []) is None
         assert MarketForecastService._path_scores(payload, closes, [date(2026, 12, 7)]) is None
 
 
@@ -1244,7 +1066,8 @@ class TestScenarioPathService:
         assert repo.add_horizon.call_count == 1
         horizon = repo.add_horizon.call_args.args[0]
         assert horizon.horizon_key == "next_month"
-        assert horizon.base_probability_pct == horizon.direction_probability_pct == 40
+        assert horizon.direction_probability_pct == 40
+        assert "base_probability_pct" not in horizon.__table__.columns
         assert repo.add_revision.call_args.args[0].is_branch_start is True
 
     def test_path_history_route_registered(self) -> None:
@@ -1255,10 +1078,15 @@ class TestScenarioPathService:
 class TestStyleViewSchema:
     """风格对判断（style_views）的内容契约。"""
 
-    def test_legacy_v2_without_style_views_still_parses(self) -> None:
+    def test_style_views_required_for_both_axes(self) -> None:
         payload = _path_content_payload()
         payload.pop("style_views")
-        assert ScenarioPathForecastContent.model_validate(payload).style_views == []
+        with pytest.raises(ValidationError, match="style_views"):
+            ScenarioPathForecastContent.model_validate(payload)
+        with pytest.raises(ValidationError, match="缺少：risk"):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(style_views=[_style_view("size")])
+            )
 
     @pytest.mark.parametrize(
         ("updates", "message"),
@@ -1281,13 +1109,28 @@ class TestStyleViewSchema:
         with pytest.raises(ValidationError, match="只能判断一次"):
             ScenarioPathForecastContent.model_validate(payload)
 
-    def test_view_without_legs_still_parses(self) -> None:
+    def test_legs_required(self) -> None:
+        """每个风格对必须恰好给出两条腿；比值形态可为空。"""
         view = _style_view("size")
         view.pop("legs")
+        with pytest.raises(ValidationError, match="legs"):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(style_views=[view, _style_view("risk")])
+            )
+        with pytest.raises(ValidationError, match="at least 2"):
+            ScenarioPathForecastContent.model_validate(
+                _path_content_payload(
+                    style_views=[
+                        _style_view("size", legs=[_style_leg("000016", "numerator")]),
+                        _style_view("risk"),
+                    ]
+                )
+            )
+        view = _style_view("size")
         view.pop("ratio_patterns")
-        payload = _path_content_payload(style_views=[view, _style_view("risk")])
-        parsed = ScenarioPathForecastContent.model_validate(payload)
-        assert parsed.style_views[0].legs == []
+        parsed = ScenarioPathForecastContent.model_validate(
+            _path_content_payload(style_views=[view, _style_view("risk")])
+        )
         assert parsed.style_views[0].ratio_patterns == []
 
     @pytest.mark.parametrize(
@@ -1504,17 +1347,6 @@ class TestStyleViewService:
         assert facts["base_rates"]["sample_end"] == dates[-21].isoformat()
         assert "extra" not in facts["prior_view"]
 
-    def test_both_legs_required(self) -> None:
-        with pytest.raises(ValueError, match="必须分析两条腿 000016、000852"):
-            self._validate(
-                _path_content_payload(
-                    style_views=[
-                        _style_view("size", legs=[_style_leg("000016", "numerator")]),
-                        _style_view("risk"),
-                    ]
-                )
-            )
-
     def test_leg_and_ratio_pattern_timeframes_follow_their_bars(self) -> None:
         good = _style_leg("000852", "denominator", patterns=[_pattern_payload()])
         self._validate(
@@ -1619,12 +1451,11 @@ class TestStyleViewService:
         service._bars = MagicMock()
         horizon = MagicMock()
         horizon.horizon_id = "h1"
-        horizon.horizon_key = "next_week"
+        horizon.horizon_key = "next_month"
         horizon.target_start_date = date(2026, 11, 23)
         horizon.target_end_date = date(2026, 11, 30)
         horizon.direction = "bullish"
         horizon.direction_probability_pct = 60.0
-        horizon.base_probability_pct = 60.0
         horizon.status = "pending"
         horizon.content_json = {
             "primary_index_code": "000001",

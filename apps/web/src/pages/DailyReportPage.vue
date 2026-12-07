@@ -1038,13 +1038,6 @@
       <span>加载个人预测...</span>
     </div>
     <ScenarioPathForecastView
-      v-else-if="personalForecast?.schema_version === 'market_forecast_v2'"
-      :forecast="personalForecast"
-      :outcomes="forecastOutcomes"
-      :invalidations="forecastInvalidations"
-      :demo="isDemoMode"
-    />
-    <LegacyForecastView
       v-else-if="personalForecast"
       :forecast="personalForecast"
       :outcomes="forecastOutcomes"
@@ -1076,7 +1069,6 @@ import { fetchDailyReport, fetchDailyReports } from '../api/dailyReports'
 import { getErrorMessage } from '../api/client'
 import { fetchOptionalMarketForecast } from '../api/marketForecasts'
 import DailyReportTrendsView from '../components/dailyReport/DailyReportTrendsView.vue'
-import LegacyForecastView from '../components/dailyReport/LegacyForecastView.vue'
 import ScenarioPathForecastView from '../components/dailyReport/ScenarioPathForecastView.vue'
 import {
   demoDailyReport,
@@ -1097,7 +1089,6 @@ import type {
   DailyReportTimelinePoint,
   DailyReportVerificationStatus,
   PersonalForecastOutcome,
-  PersonalMarketForecast,
   ScenarioPathForecast,
 } from '../types/api'
 import { formatCnTime, parseDateCn } from '../utils/date'
@@ -1129,7 +1120,7 @@ const availableDates = computed(() => reports.value.map(item => item.report_date
 const selectedDate = ref('')
 const detail = ref<DailyReportDetail | null>(null)
 const report = computed(() => detail.value?.content ?? null)
-const personalForecast = ref<PersonalMarketForecast | ScenarioPathForecast | null>(null)
+const personalForecast = ref<ScenarioPathForecast | null>(null)
 const forecastOutcomes = ref<PersonalForecastOutcome[]>([])
 const forecastInvalidations = ref<ForecastInvalidation[]>([])
 const forecastLoading = ref(false)

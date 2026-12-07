@@ -1,9 +1,9 @@
-"""个人市场预测的严格内容契约。"""
+"""个人市场预测（未来一个月情景路径）的严格内容契约。"""
 
 from __future__ import annotations
 
 from datetime import date
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -58,17 +58,6 @@ class StructuredRule(_StrictModel):
     conditions: list[FeatureCondition] = Field(min_length=1, max_length=10)
 
 
-class ForecastScenario(_StrictModel):
-    """一个互斥预测情景。"""
-
-    key: str
-    label: str
-    probability_pct: float = Field(ge=0, le=100)
-    direction: ForecastDirection
-    summary: str
-    expected_path: str
-
-
 class ForecastIndicator(_StrictModel):
     """预测使用的技术指标。"""
 
@@ -95,128 +84,6 @@ class ForecastResolutionRule(_StrictModel):
     benchmark_index_code: str | None = None
 
 
-class ForecastHorizonContent(_StrictModel):
-    """单个预测周期的完整判断。"""
-
-    key: ForecastHorizon
-    label: str
-    target_start_date: date
-    target_end_date: date
-    primary_index_code: str
-    benchmark_index_code: str | None = None
-    expected_return_low_pct: float | None = None
-    expected_return_high_pct: float | None = None
-    lookback_label: str
-    direction: ForecastDirection
-    base_probability_pct: float = Field(ge=0, le=100)
-    direction_probability_pct: float = Field(ge=0, le=100)
-    reference_base_rate_pct: float | None = Field(default=None, ge=0, le=100)
-    """context 中主指数同方向的历史无条件频率，原样照抄；存量预测为空。"""
-    base_rate_deviation_note: str | None = None
-    """技术基础概率偏离历史基率超过阈值时的理由。"""
-    headline: str
-    detail: str
-    confirmation: str
-    scenarios: list[ForecastScenario] = Field(min_length=1)
-    indicators: list[ForecastIndicator]
-    invalidations: list[str] = Field(min_length=1)
-    invalidation_rules: list[StructuredRule] = Field(default_factory=list)
-    """可自动判定的推翻条件；任一条件组在周期内某日成立即判为推翻。"""
-    resolution_rules: list[ForecastResolutionRule] = Field(min_length=1)
-    revision_action: RevisionAction
-    chain_id: str
-    previous_horizon_id: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_content(self) -> "ForecastHorizonContent":
-        if self.target_end_date < self.target_start_date:
-            raise ValueError("预测结束日期不能早于开始日期")
-        total = sum(item.probability_pct for item in self.scenarios)
-        if abs(total - 100.0) > 0.01:
-            raise ValueError("同一周期的情景概率必须合计100%")
-        return self
-
-
-class ForecastIndexRange(_StrictModel):
-    """指数关键区间。"""
-
-    code: str
-    name: str
-    support: float
-    resistance: float
-    expectation: str
-
-
-class BroadIndexAssessment(_StrictModel):
-    """宽基相对偏好。"""
-
-    code: str
-    name: str
-    rank: int = Field(ge=1)
-    preference: Literal["favored", "neutral", "watch"]
-    valuation_note: str
-    trend_note: str
-    attention_condition: str
-
-
-class ResearchAllocationView(_StrictModel):
-    """不可执行的个人研究姿态。"""
-
-    stance: Literal["empty", "light", "balanced", "constructive"]
-    stance_label: str
-    explanation: str
-    preferred_asset: Literal["broad_index", "stock", "balanced"]
-    asset_note: str
-    risk_note: str
-
-
-class ForecastRevision(_StrictModel):
-    """判断链事件。"""
-
-    revision_id: str
-    forecast_id: str
-    horizon: ForecastHorizon
-    trade_date: date
-    target_date: date
-    action: RevisionAction
-    title: str
-    reason: str
-    previous_revision_id: str | None
-    is_branch_start: bool
-
-
-class MarketForecastContent(_StrictModel):
-    """可发布预测内容。"""
-
-    schema_version: Literal["market_forecast_v1"] = "market_forecast_v1"
-    forecast_id: str
-    as_of_trade_date: date
-    generated_at: UtcDatetime
-    data_cutoff: str
-    readiness_status: Literal["ready", "partial"]
-    daily_report_id: str
-    fact_snapshot_hash: str
-    feature_snapshot_hash: str
-    verdict_title: str
-    verdict: str
-    horizons: list[ForecastHorizonContent] = Field(min_length=4, max_length=4)
-    revisions: list[ForecastRevision]
-    expected_ranges: list[ForecastIndexRange]
-    allocation_view: ResearchAllocationView
-    index_assessments: list[BroadIndexAssessment]
-    stock_research_boundary: str
-    warnings: list[str]
-
-    @model_validator(mode="after")
-    def _validate_horizons(self) -> "MarketForecastContent":
-        keys = [item.key for item in self.horizons]
-        if set(keys) != {"next_day", "next_week", "next_month", "next_year"}:
-            raise ValueError("预测必须且只能覆盖日、周、月、年四个周期")
-        if len(keys) != len(set(keys)):
-            raise ValueError("预测周期不能重复")
-        return self
-
-
 class ScenarioPathPoint(_StrictModel):
     """情景模拟路径上的一个交易日点位。"""
 
@@ -240,8 +107,8 @@ class PatternState(_StrictModel):
     structure: str
     """结构点描述，例如“左肩 3575 / 头 3455 / 颈线 3700”。"""
     description: str
-    primary_pattern_key: str | None = None
-    """主导形态在 ``patterns`` 中的键；存量预测没有结构化形态时为空。"""
+    primary_pattern_key: str | None
+    """主导形态在 ``patterns`` 中的键；``status`` 为 none 时为空，否则必填。"""
 
 
 # 形态级别按形成期 K 线根数划分：短期 ≤20 根（约一个月内），中期 21–120 根，大级别 >120 根
@@ -400,8 +267,8 @@ class StyleView(_StrictModel):
     """相对上一版该轴概率有变化时的技术理由。"""
     ratio_patterns: list[ChartPattern] = Field(default_factory=list)
     """比值本身的结构化形态（比值先于两条腿转向，是最早的切换信号）；价位按比值写。"""
-    legs: list[StyleLegView] = Field(default_factory=list)
-    """两条腿各自的形态判断；存量预测没有这部分时为空，新发布由服务层要求两条腿齐全。"""
+    legs: list[StyleLegView] = Field(min_length=2, max_length=2)
+    """两条腿（分子、分母各一）各自的形态判断。"""
 
     @model_validator(mode="after")
     def _validate_view(self) -> "StyleView":
@@ -462,7 +329,7 @@ class ScenarioPathForecastContent(_StrictModel):
     path_dates: list[date]
     pattern_state: PatternState
     patterns: list[ChartPattern] = Field(default_factory=list, max_length=6)
-    """按级别识别的形态（可同时含中期与短期结构）；存量预测为空列表。"""
+    """按级别识别的形态（可同时含中期与短期结构）；没有成形结构时为空列表。"""
     key_levels: list[ScenarioKeyLevel] = Field(min_length=1)
     scenarios: list[PathScenario] = Field(min_length=3, max_length=5)
     base_scenario_key: str
@@ -484,8 +351,8 @@ class ScenarioPathForecastContent(_StrictModel):
     chain_id: str
     previous_horizon_id: str | None = None
     warnings: list[str]
-    style_views: list[StyleView] = Field(default_factory=list)
-    """规模轴与风险轴判断；发布时两轴必填，存量预测为空列表。"""
+    style_views: list[StyleView]
+    """规模轴与风险轴判断，两轴都必须给出。"""
 
     @property
     def target_end_date(self) -> date:
@@ -536,6 +403,11 @@ class ScenarioPathForecastContent(_StrictModel):
             if pattern.start_date > self.as_of_trade_date:
                 raise ValueError(f"形态 {pattern.key} 的起点不能晚于基准日")
         primary = self.pattern_state.primary_pattern_key
+        if self.pattern_state.status != "none":
+            if not self.patterns:
+                raise ValueError("识别到形态时必须在 patterns 中结构化写出形态")
+            if primary is None:
+                raise ValueError("识别到形态时必须用 primary_pattern_key 指定主导形态")
         if primary is not None and primary not in pattern_keys:
             raise ValueError(f"主导形态 {primary} 不在 patterns 中")
         for scenario in self.scenarios:
@@ -556,14 +428,10 @@ class ScenarioPathForecastContent(_StrictModel):
         style_keys = [item.pair_key for item in self.style_views]
         if len(style_keys) != len(set(style_keys)):
             raise ValueError("同一风格对只能判断一次")
+        if set(style_keys) != set(STYLE_PAIRS):
+            missing = "、".join(sorted(set(STYLE_PAIRS) - set(style_keys))) or "无"
+            raise ValueError(f"style_views 必须同时判断 {'、'.join(STYLE_PAIRS)}，缺少：{missing}")
         return self
-
-
-ForecastContent = Annotated[
-    MarketForecastContent | ScenarioPathForecastContent,
-    Field(discriminator="schema_version"),
-]
-"""按 ``schema_version`` 区分的预测内容：v1 四周期存量只读，v2 情景路径为当前版本。"""
 
 
 class ForecastRuleResultView(_StrictModel):
@@ -578,11 +446,7 @@ class ForecastRuleResultView(_StrictModel):
 
 
 class ForecastOutcomeView(_StrictModel):
-    """预测周期结算响应。
-
-    ``caliber`` 为 ``forecast_resolution_v1`` 的存量结算只有方向、区间与方向 Brier，
-    v2 字段为空。
-    """
+    """预测周期结算响应。"""
 
     horizon_id: str
     horizon_key: ForecastHorizon
@@ -593,20 +457,18 @@ class ForecastOutcomeView(_StrictModel):
     max_drawdown_pct: float | None
     relative_return_pct: float | None
     direction_hit: bool | None
-    range_hit: bool | None
     brier_score: float | None
     resolved_at: UtcDatetime
-    caliber: str = "forecast_resolution_v1"
+    caliber: str
     realized_direction: ForecastDirection | None = None
     rules_hit: Literal["all", "partial", "none"] | None = None
     rule_results: list[ForecastRuleResultView] = Field(default_factory=list)
-    base_brier_score: float | None = None
     multiclass_brier_score: float | None = None
     climatology_brier_score: float | None = None
     path_scores: dict[str, Any] | None = None
-    """情景路径误差（``scenario_path_v1``）：各情景 MAPE、最接近情景及其概率。"""
+    """情景路径误差：各情景 MAPE、最接近情景及其概率；行情缺失不可计分时为空。"""
     style_scores: list[dict[str, Any]] | None = None
-    """风格对结算（``style_pair_v1``）：比值变化、实际类别、命中与 Brier；没有风格判断时为空。"""
+    """风格对结算（``style_pair_v1``）：比值变化、实际类别、命中与 Brier。"""
 
 
 class ForecastWaitingItem(_StrictModel):
@@ -636,9 +498,8 @@ class ForecastCalibrationBucket(_StrictModel):
 
 
 class ForecastScorecardRow(_StrictModel):
-    """单个周期 × 结算口径的成绩汇总。"""
+    """单个结算口径的成绩汇总。"""
 
-    horizon_key: ForecastHorizon
     caliber: str
     resolved: int
     scored: int
@@ -647,7 +508,6 @@ class ForecastScorecardRow(_StrictModel):
     direction_hit_rate_pct: float | None
     rules_all_hit_rate_pct: float | None
     mean_brier: float | None
-    mean_base_brier: float | None
     mean_multiclass_brier: float | None
     mean_climatology_brier: float | None
     calibration: list[ForecastCalibrationBucket]
@@ -674,7 +534,7 @@ class ForecastScorecardResponse(_StrictModel):
     """个人预测成绩单。"""
 
     rows: list[ForecastScorecardRow]
-    neutral_band_pct: dict[ForecastHorizon, float]
+    neutral_band_pct: float
     current_caliber: str
     style_rows: list[StyleScorecardRow] = Field(default_factory=list)
     """风格对判断成绩（口径 ``style_pair_v1``）。"""
@@ -707,8 +567,7 @@ class ForecastInvalidationView(_StrictModel):
 class MarketForecastDetail(MarketForecastSummary):
     """预测详情。"""
 
-    content: ForecastContent
-    revisions: list[ForecastRevision]
+    content: ScenarioPathForecastContent
     outcomes: list[ForecastOutcomeView]
     invalidations: list[ForecastInvalidationView] = Field(default_factory=list)
 
@@ -717,26 +576,6 @@ class MarketForecastListResponse(_StrictModel):
     """预测列表响应。"""
 
     items: list[MarketForecastSummary]
-
-
-class MarketForecastHistoryItem(_StrictModel):
-    """单周期判断链历史项。"""
-
-    horizon_id: str
-    forecast_id: str
-    as_of_trade_date: date
-    target_end_date: date
-    direction: ForecastDirection
-    direction_probability_pct: float
-    revision_action: RevisionAction
-    result_status: str
-    headline: str
-
-
-class MarketForecastHistoryResponse(_StrictModel):
-    """单周期判断链历史响应。"""
-
-    items: list[MarketForecastHistoryItem]
 
 
 class ForecastPathHistoryScenario(_StrictModel):
@@ -767,7 +606,7 @@ class ForecastPathHistoryResponse(_StrictModel):
 
 
 class BaseRateCellView(_StrictModel):
-    """一组历史样本在给定周期后的方向频率（%），区间按有效样本计算。"""
+    """一组历史样本 20 个交易日后的方向频率（%），区间按有效样本计算。"""
 
     dimension: str
     bucket: str
@@ -779,10 +618,9 @@ class BaseRateCellView(_StrictModel):
 
 
 class HorizonBaseRates(_StrictModel):
-    """单指数单周期的历史基率：无条件频率与当前状态所在桶的条件频率。"""
+    """单指数未来一个月的历史基率：无条件频率与当前状态所在桶的条件频率。"""
 
     index_code: str
-    horizon_key: ForecastHorizon
     neutral_band_pct: float
     sample_start: date
     sample_end: date
@@ -794,8 +632,6 @@ class MarketForecastContext(_StrictModel):
     """CLI 输出的只读预测上下文。"""
 
     as_of_trade_date: date
-    next_trade_date: date
-    target_end_dates: dict[ForecastHorizon, date]
     daily_report_id: str
     daily_report_revision_no: int
     fact_snapshot_hash: str
@@ -803,7 +639,6 @@ class MarketForecastContext(_StrictModel):
     data_cutoff: str
     feature_snapshot_hash: str
     features: dict[str, Any]
-    prior_horizons: list[dict[str, Any]]
     warnings: list[str]
     base_rates: list[HorizonBaseRates] = Field(default_factory=list)
     feature_catalog: list[FeatureRef] = Field(default_factory=list)

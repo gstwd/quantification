@@ -6,7 +6,7 @@
         <h3 id="forecast-scorecard-title">预测成绩单</h3>
       </div>
       <p>
-        方向按周期中性带判定（{{ bandText }}）；Brier 越小越准。
+        方向按 20 日期末收益判定（±{{ bandText }} 内为中性）；Brier 越小越准。
       </p>
     </div>
 
@@ -18,38 +18,34 @@
     <template v-else>
       <div class="scorecard-table" role="table">
         <div class="scorecard-row head" role="row">
-          <span role="columnheader">周期</span>
+          <span role="columnheader">口径</span>
           <span role="columnheader">已结算 / 计分</span>
           <span role="columnheader">方向命中</span>
           <span role="columnheader">规则全中</span>
-          <span role="columnheader">Brier 最终</span>
-          <span role="columnheader">Brier 基础</span>
+          <span role="columnheader">Brier</span>
+          <span role="columnheader">三分类 Brier</span>
           <span role="columnheader">Brier 基率</span>
           <span role="columnheader">推翻</span>
         </div>
         <div
           v-for="row in data.rows"
-          :key="`${row.horizon_key}-${row.caliber}`"
+          :key="row.caliber"
           class="scorecard-row"
-          :class="{ legacy: row.caliber !== data.current_caliber }"
           role="row"
         >
-          <span role="cell">
-            <strong>{{ horizonLabel(row.horizon_key) }}</strong>
-            <small v-if="row.caliber !== data.current_caliber">存量口径 {{ row.caliber }}</small>
-          </span>
+          <span role="cell"><strong>{{ row.caliber }}</strong></span>
           <span role="cell">{{ row.resolved }} / {{ row.scored }}</span>
           <span role="cell">{{ pct(row.direction_hit_rate_pct) }}</span>
           <span role="cell">{{ pct(row.rules_all_hit_rate_pct) }}</span>
           <span role="cell">{{ num(row.mean_brier) }}</span>
-          <span role="cell">{{ num(row.mean_base_brier) }}</span>
+          <span role="cell">{{ num(row.mean_multiclass_brier) }}</span>
           <span role="cell">{{ num(row.mean_climatology_brier) }}</span>
           <span role="cell">{{ row.invalidated }}</span>
         </div>
       </div>
 
       <div v-if="calibrationRows.length" class="calibration">
-        <span class="calibration-title">校准：预测概率 vs 实际命中率（当前口径）</span>
+        <span class="calibration-title">校准：预测概率 vs 实际命中率</span>
         <div v-for="item in calibrationRows" :key="item.key" class="calibration-row">
           <span>{{ item.label }}</span>
           <span>预测 {{ item.bucket.mean_probability_pct.toFixed(0) }}%</span>
@@ -59,7 +55,7 @@
       </div>
 
       <p v-if="thinSample" class="scorecard-note">
-        每个周期计分样本不足 {{ minSample }} 次，统计只作参考。
+        计分样本不足 {{ minSample }} 次，统计只作参考。
       </p>
 
       <div v-if="styleRows.length" class="style-scores">
@@ -95,7 +91,7 @@
 
 <script setup lang="ts">
 /**
- * 个人预测成绩单：按周期与结算口径展示命中率、Brier 与校准；
+ * 个人预测成绩单：按结算口径展示命中率、Brier 与校准；
  * 另按风格对展示风格判断成绩，并分两轴一致 / 背离统计命中率。
  *
  * 只读 `/api/market-forecasts/scorecard`；演示模式下不请求。
@@ -105,11 +101,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import { getErrorMessage } from '../../api/client'
 import { fetchForecastScorecard } from '../../api/marketForecasts'
-import type {
-  ForecastCalibrationBucket,
-  ForecastHorizonKey,
-  ForecastScorecardResponse,
-} from '../../types/api'
+import type { ForecastCalibrationBucket, ForecastScorecardResponse } from '../../types/api'
 
 const props = withDefaults(defineProps<{ demo?: boolean }>(), { demo: false })
 
@@ -118,21 +110,16 @@ const data = ref<ForecastScorecardResponse | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
-const bandText = computed(() => {
-  const band = data.value?.neutral_band_pct
-  if (!band) return '日 ±0.4%、周 ±1%、月 ±2%、年 ±8%'
-  return `日 ±${band.next_day}%、周 ±${band.next_week}%、月 ±${band.next_month}%、年 ±${band.next_year}%`
-})
+const bandText = computed(() => `${data.value?.neutral_band_pct ?? 2}%`)
 
 const calibrationRows = computed(() => {
   if (!data.value) return []
   const result: Array<{ key: string; label: string; bucket: ForecastCalibrationBucket }> = []
   for (const row of data.value.rows) {
-    if (row.caliber !== data.value.current_caliber) continue
     for (const bucket of row.calibration) {
       result.push({
-        key: `${row.horizon_key}-${bucket.low_pct}`,
-        label: `${horizonLabel(row.horizon_key)} ${bucket.low_pct.toFixed(0)}–${bucket.high_pct.toFixed(0)}%`,
+        key: `${row.caliber}-${bucket.low_pct}`,
+        label: `${bucket.low_pct.toFixed(0)}–${bucket.high_pct.toFixed(0)}%`,
         bucket,
       })
     }
@@ -153,10 +140,6 @@ const styleBandText = computed(() => {
 const thinSample = computed(
   () => data.value?.rows.some(row => row.scored < minSample) ?? false,
 )
-
-function horizonLabel(key: ForecastHorizonKey): string {
-  return { next_day: '次日', next_week: '一周', next_month: '一月', next_year: '一年' }[key]
-}
 
 function pct(value: number | null): string {
   return value == null ? '—' : `${value.toFixed(0)}%`
@@ -243,10 +226,6 @@ onMounted(async () => {
   border-bottom: 1px solid var(--report-line);
   color: var(--report-muted);
   font-size: 9px;
-}
-
-.scorecard-row.legacy {
-  color: var(--report-muted);
 }
 
 .scorecard-row strong {

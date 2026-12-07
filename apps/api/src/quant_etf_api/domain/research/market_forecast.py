@@ -1,4 +1,4 @@
-"""个人市场预测的周期定义、结算规则与连续判断规则。"""
+"""个人市场预测（未来一个月情景路径）的结算规则、历史基率与连续判断规则。"""
 
 from __future__ import annotations
 
@@ -15,40 +15,15 @@ from quant_etf_api.domain.research.conditions import (
 )
 from quant_etf_api.domain.technical.series import PriceSeries
 
-ForecastHorizon = Literal["next_day", "next_week", "next_month", "next_year"]
+ForecastHorizon = Literal["next_month"]
+"""预测周期键：个人预测只有未来一个月（20 个交易日）一个周期。"""
 ForecastDirection = Literal["bullish", "neutral", "bearish"]
 RevisionAction = Literal["initiated", "continued", "adjusted", "invalidated"]
 
-HORIZON_DAYS: dict[str, int] = {
-    "next_day": 1,
-    "next_week": 5,
-    "next_month": 20,
-    "next_year": 252,
-}
-
-HORIZON_REVIEW_LOOKBACKS: dict[str, int] = {
-    "next_day": 5,
-    "next_week": 20,
-    "next_month": 120,
-    "next_year": 756,
-}
-
-HORIZON_LABELS: dict[str, str] = {
-    "next_day": "下一交易日",
-    "next_week": "未来一周",
-    "next_month": "未来一个月",
-    "next_year": "未来一年",
-}
-
-RESOLUTION_CALIBER = "forecast_resolution_v2"
-"""结算口径版本；存量结算的 ``metrics_json`` 不带该键，按 ``forecast_resolution_v1`` 解释。"""
-
-LEGACY_RESOLUTION_CALIBER = "forecast_resolution_v1"
-
 PATH_RESOLUTION_CALIBER = "scenario_path_v1"
-"""情景路径预测（``market_forecast_v2``）的结算口径：方向与规则沿用 v2 判定，另记路径误差。"""
+"""结算口径：方向按中性带判定、结算规则逐条判定，另记各情景路径误差。"""
 
-PATH_FORECAST_HORIZON = "next_month"
+PATH_FORECAST_HORIZON: ForecastHorizon = "next_month"
 """情景路径预测在周期表中使用的周期键。"""
 
 PATH_FORECAST_DAYS = 20
@@ -57,16 +32,10 @@ PATH_FORECAST_DAYS = 20
 PATH_FIRST_POINT_MAX_GAP_PCT = 6.0
 """情景路径首日点位相对基准日收盘的最大偏离（%），防止路径与当前价格脱节。"""
 
-NEUTRAL_BAND_PCT: dict[str, float] = {
-    "next_day": 0.4,
-    "next_week": 1.0,
-    "next_month": 2.0,
-    "next_year": 8.0,
-}
-"""各周期期末收益落在 ±带宽内视为中性；带宽随周期变长而放宽。
+NEUTRAL_BAND_PCT = 2.0
+"""周期期末收益落在 ±带宽内视为中性。
 
-沪深300 2016 年以来日、周、月、年分别约 35%、34%、34%、23% 的样本落在带内，
-中性不成为多数结果，方向判断才有区分度。
+沪深300 2016 年以来约 34% 的 20 日样本落在带内，中性不成为多数结果，方向判断才有区分度。
 """
 
 DATA_GRACE_TRADE_DAYS = 10
@@ -116,31 +85,12 @@ class ForecastOutcomeMetrics:
     max_drawdown_pct: float | None
     relative_return_pct: float | None
     direction_hit: bool | None
-    range_hit: bool | None
     brier_score: float | None
     realized_direction: ForecastDirection | None = None
     rules_hit: RulesHit | None = None
     rule_results: list[RuleResult] = field(default_factory=list)
-    base_brier_score: float | None = None
     multiclass_brier_score: float | None = None
     climatology_brier_score: float | None = None
-
-
-def validate_horizon(horizon: str) -> str:
-    """校验预测周期。
-
-    Args:
-        horizon: 周期代码。
-
-    Returns:
-        原样返回合法代码。
-
-    Raises:
-        ValueError: 周期未知。
-    """
-    if horizon not in HORIZON_DAYS:
-        raise ValueError(f"未知预测周期：{horizon}")
-    return horizon
 
 
 def validate_revision_action(action: str) -> str:
@@ -158,23 +108,6 @@ def validate_revision_action(action: str) -> str:
     if action not in {"initiated", "continued", "adjusted", "invalidated"}:
         raise ValueError(f"未知判断链动作：{action}")
     return action
-
-
-def validate_horizon_scenarios(probabilities: list[float]) -> None:
-    """校验每个周期的互斥情景概率。
-
-    Args:
-        probabilities: 各情景概率（百分比）。
-
-    Raises:
-        ValueError: 概率为空、越界或合计不为100%。
-    """
-    if not probabilities:
-        raise ValueError("每个预测周期至少需要一个情景")
-    if any(value < 0 or value > 100 for value in probabilities):
-        raise ValueError("情景概率必须位于0到100之间")
-    if not math.isclose(sum(probabilities), 100.0, abs_tol=0.01):
-        raise ValueError("同一周期的情景概率必须合计100%")
 
 
 def return_metrics(
@@ -239,20 +172,18 @@ def return_metrics(
     }
 
 
-def realized_direction(actual_return_pct: float, horizon_key: str) -> ForecastDirection:
-    """按周期中性带把期末收益映射为实际方向。
+def realized_direction(actual_return_pct: float) -> ForecastDirection:
+    """按中性带把期末收益映射为实际方向。
 
     Args:
         actual_return_pct: 期末收益（%）。
-        horizon_key: 预测周期。
 
     Returns:
         bullish / neutral / bearish。
     """
-    band = NEUTRAL_BAND_PCT[validate_horizon(horizon_key)]
-    if actual_return_pct > band:
+    if actual_return_pct > NEUTRAL_BAND_PCT:
         return "bullish"
-    if actual_return_pct < -band:
+    if actual_return_pct < -NEUTRAL_BAND_PCT:
         return "bearish"
     return "neutral"
 
@@ -269,7 +200,7 @@ def evaluate_resolution_rules(
         rules: 预测周期写明的结算规则。
         metrics: ``return_metrics`` 输出（不含相对收益）。
         relative_by_benchmark: 基准代码 → 相对该基准的期末超额收益。
-        default_benchmark: 规则未写基准时使用的周期基准。
+        default_benchmark: 规则未写基准时使用的基准；为空时相对收益规则按缺数据处理。
 
     Returns:
         与 ``rules`` 顺序一致的判定结果。
@@ -361,30 +292,22 @@ def multiclass_brier(
 
 def resolve_forecast_outcome(
     *,
-    horizon_key: str,
     direction: str,
     direction_probability_pct: float,
-    base_probability_pct: float | None,
-    expected_return_low_pct: float | None,
-    expected_return_high_pct: float | None,
     metrics: Mapping[str, float | None],
     rule_results: Sequence[RuleResult],
     scenarios: Iterable[tuple[str, float]],
     reference_probability_pct: float | None,
     invalidated: bool,
 ) -> ForecastOutcomeMetrics:
-    """按 ``forecast_resolution_v2`` 口径结算一个周期预测。
+    """结算一个到期的情景路径预测（路径误差另由 ``score_scenario_paths`` 计算）。
 
-    方向按周期中性带判定；结算规则逐条判定。方向与规则都命中记 hit，只中其一记 partial，
+    方向按中性带判定；结算规则逐条判定。方向与规则都命中记 hit，只中其一记 partial，
     都未命中记 miss。被推翻的周期状态记 invalidated，但指标和分数照常计算，避免推翻成为回避计分的出口。
 
     Args:
-        horizon_key: 预测周期。
         direction: 预测方向。
-        direction_probability_pct: 最终方向概率。
-        base_probability_pct: 技术基础方向概率（存量四周期预测可能与最终概率不同）。
-        expected_return_low_pct: 预期期末收益下限。
-        expected_return_high_pct: 预期期末收益上限。
+        direction_probability_pct: 方向概率。
         metrics: ``return_metrics`` 输出。
         rule_results: ``evaluate_resolution_rules`` 输出。
         scenarios: (方向, 概率百分比) 情景序列。
@@ -409,15 +332,11 @@ def resolve_forecast_outcome(
         return ForecastOutcomeMetrics(
             result_status="unscorable",
             direction_hit=None,
-            range_hit=None,
             brier_score=None,
             **common,
         )
-    realized = realized_direction(actual, horizon_key)
+    realized = realized_direction(actual)
     direction_hit = realized == direction
-    range_hit = None
-    if expected_return_low_pct is not None and expected_return_high_pct is not None:
-        range_hit = expected_return_low_pct <= actual <= expected_return_high_pct
     if invalidated:
         result_status = "invalidated"
     else:
@@ -429,10 +348,8 @@ def resolve_forecast_outcome(
     return ForecastOutcomeMetrics(
         result_status=result_status,
         direction_hit=direction_hit,
-        range_hit=range_hit,
         brier_score=_binary_brier(direction_probability_pct, direction_hit),
         realized_direction=realized,
-        base_brier_score=_binary_brier(base_probability_pct, direction_hit),
         multiclass_brier_score=multiclass_brier(scenario_distribution(scenarios), realized),
         climatology_brier_score=_binary_brier(reference_probability_pct, direction_hit),
         **common,
@@ -490,14 +407,12 @@ def score_scenario_paths(
 class ScoredOutcome:
     """成绩单统计用的单条已结算周期。"""
 
-    horizon_key: str
     caliber: str
     result_status: str
     direction_hit: bool | None
     rules_hit: str | None
     direction_probability_pct: float
     brier_score: float | None
-    base_brier_score: float | None
     multiclass_brier_score: float | None
     climatology_brier_score: float | None
 
@@ -509,22 +424,19 @@ def _mean(values: Iterable[float | None]) -> float | None:
 
 
 def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]]:
-    """按周期 × 结算口径汇总预测成绩。
+    """按结算口径汇总预测成绩。
 
     Args:
         rows: 已结算周期。
 
     Returns:
-        每个 (周期, 口径) 一项的统计字典，按周期固定顺序排列。
+        每个口径一项的统计字典，按口径名排序。
     """
-    groups: dict[tuple[str, str], list[ScoredOutcome]] = {}
+    groups: dict[str, list[ScoredOutcome]] = {}
     for row in rows:
-        groups.setdefault((row.horizon_key, row.caliber), []).append(row)
-    order = {key: index for index, key in enumerate(HORIZON_DAYS)}
+        groups.setdefault(row.caliber, []).append(row)
     result: list[dict[str, object]] = []
-    for (horizon_key, caliber), items in sorted(
-        groups.items(), key=lambda pair: (order.get(pair[0][0], 99), pair[0][1])
-    ):
+    for caliber, items in sorted(groups.items()):
         scored = [item for item in items if item.direction_hit is not None]
         hits = sum(1 for item in scored if item.direction_hit)
         ruled = [item for item in scored if item.rules_hit is not None]
@@ -550,7 +462,6 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
             )
         result.append(
             {
-                "horizon_key": horizon_key,
                 "caliber": caliber,
                 "resolved": len(items),
                 "scored": len(scored),
@@ -565,7 +476,6 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
                     else None
                 ),
                 "mean_brier": _mean(item.brier_score for item in scored),
-                "mean_base_brier": _mean(item.base_brier_score for item in scored),
                 "mean_multiclass_brier": _mean(item.multiclass_brier_score for item in scored),
                 "mean_climatology_brier": _mean(
                     item.climatology_brier_score for item in scored
@@ -577,7 +487,7 @@ def summarize_scorecard(rows: Iterable[ScoredOutcome]) -> list[dict[str, object]
 
 
 BASE_RATE_DEVIATION_LIMIT_PCT = 15.0
-"""技术基础概率偏离历史无条件基率超过该百分点时，必须写明偏离理由。"""
+"""技术概率偏离历史无条件基率超过该百分点时，必须写明偏离理由。"""
 
 
 @dataclass(frozen=True)
@@ -609,9 +519,8 @@ class BaseRateCell:
 
 @dataclass(frozen=True)
 class BaseRateResult:
-    """单指数单周期的历史基率。"""
+    """单指数一个月周期的历史基率。"""
 
-    horizon_key: str
     sample_start: date
     sample_end: date
     unconditional: BaseRateCell
@@ -669,11 +578,10 @@ def compute_base_rates(
     closes: Sequence[float],
     rows: Sequence[Mapping[str, float | None]],
     *,
-    horizon_key: str,
     current_row: Mapping[str, float | None],
     dimensions: Sequence[BaseRateDimension],
 ) -> BaseRateResult | None:
-    """计算主指数在给定周期后的历史方向频率（无条件与按当前状态分桶）。
+    """计算指数在 20 个交易日后的历史方向频率（无条件与按当前状态分桶）。
 
     只使用结果窗口已在序列内完整走完的样本，因此序列截止到基准日即无前视。
     各维度单独分桶，只返回当前状态所在的桶；窗口重叠，有效样本数按样本数 / 周期天数折算。
@@ -682,14 +590,13 @@ def compute_base_rates(
         dates: 升序交易日，最后一个为基准日。
         closes: 与 ``dates`` 对齐的收盘价。
         rows: 与 ``dates`` 对齐的特征行。
-        horizon_key: 预测周期。
         current_row: 基准日特征。
         dimensions: 条件维度。
 
     Returns:
         基率结果；可用样本为空时返回 None。
     """
-    horizon_days = HORIZON_DAYS[validate_horizon(horizon_key)]
+    horizon_days = PATH_FORECAST_DAYS
     usable = len(closes) - horizon_days
     if usable <= 0:
         return None
@@ -700,7 +607,7 @@ def compute_base_rates(
             outcomes.append("")
             continue
         change = (float(closes[index + horizon_days]) / base - 1.0) * 100.0
-        outcomes.append(realized_direction(change, horizon_key))
+        outcomes.append(realized_direction(change))
     valid = [index for index in range(usable) if outcomes[index]]
     if not valid:
         return None
@@ -727,7 +634,6 @@ def compute_base_rates(
             _rate_cell(f"{dimension.name}", f"{dimension.label}{label}", members, horizon_days)
         )
     return BaseRateResult(
-        horizon_key=horizon_key,
         sample_start=dates[valid[0]],
         sample_end=dates[valid[-1]],
         unconditional=_rate_cell(

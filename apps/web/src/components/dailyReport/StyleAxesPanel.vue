@@ -58,12 +58,12 @@
           <dt>本版调整</dt><dd>{{ view.change_reason }}</dd>
         </template>
       </dl>
-      <div v-if="view.ratio_patterns?.length || view.legs?.length" class="structure-block">
+      <div class="structure-block">
         <div class="ratio-patterns">
           <h4>比值形态 <small>比值先于两条腿转向，是最早的切换信号</small></h4>
-          <StylePatternList :patterns="view.ratio_patterns ?? []" :digits="4" empty-text="比值暂无成形结构" />
+          <StylePatternList :patterns="view.ratio_patterns" :digits="4" empty-text="比值暂无成形结构" />
         </div>
-        <div v-if="view.legs?.length" class="legs">
+        <div class="legs">
           <div v-for="leg in sortedLegs(view)" :key="leg.index_code" class="leg-card">
             <div class="leg-head">
               <strong>{{ legName(view.pair_key, leg) }}</strong>
@@ -227,7 +227,7 @@ const TREND_LABELS: Record<StyleLegView['trend'], string> = {
 
 /** 两条腿按分子在前排列 */
 function sortedLegs(view: StyleView): StyleLegView[] {
-  return [...(view.legs ?? [])].sort((a, b) => (a.role === b.role ? 0 : a.role === 'numerator' ? -1 : 1))
+  return [...view.legs].sort((a, b) => (a.role === b.role ? 0 : a.role === 'numerator' ? -1 : 1))
 }
 
 /** 腿的中文名 */

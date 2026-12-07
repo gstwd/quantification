@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
@@ -93,6 +94,7 @@ class MarketForecastHorizonModel(Base):
         ),
         Index("ix_market_forecast_horizon_chain", "chain_id"),
         Index("ix_market_forecast_horizon_period", "horizon_key", "target_end_date"),
+        CheckConstraint("horizon_key = 'next_month'", name="ck_market_forecast_horizon_key"),
     )
 
     horizon_id: Mapped[str] = mapped_column(String(64), primary_key=True, comment="周期记录 ID")
@@ -112,9 +114,6 @@ class MarketForecastHorizonModel(Base):
     target_start_date: Mapped[date] = mapped_column(Date, nullable=False, comment="目标开始日期")
     target_end_date: Mapped[date] = mapped_column(Date, nullable=False, comment="目标结束日期")
     direction: Mapped[str] = mapped_column(String(16), nullable=False, comment="方向")
-    base_probability_pct: Mapped[float] = mapped_column(
-        Float, nullable=False, comment="技术基础方向概率"
-    )
     direction_probability_pct: Mapped[float] = mapped_column(
         Float, nullable=False, comment="最终方向概率"
     )
@@ -196,7 +195,6 @@ class MarketForecastOutcomeModel(Base):
     max_drawdown_pct: Mapped[float | None] = mapped_column(Float, comment="期间最大回撤")
     relative_return_pct: Mapped[float | None] = mapped_column(Float, comment="相对基准收益")
     direction_hit: Mapped[bool | None] = mapped_column(Boolean, comment="方向是否命中")
-    range_hit: Mapped[bool | None] = mapped_column(Boolean, comment="区间是否命中")
     brier_score: Mapped[float | None] = mapped_column(Float, comment="方向概率 Brier 分数")
     metrics_json: Mapped[dict] = mapped_column(JSONB, nullable=False, comment="扩展结果")
     resolved_at: Mapped[datetime] = mapped_column(

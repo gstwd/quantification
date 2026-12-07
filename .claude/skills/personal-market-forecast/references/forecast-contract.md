@@ -22,7 +22,7 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `primary_index_code` | 等于 context `primary_index_code`（000001） |
 | `last_close` | 等于 context `recent_bars` 最后一根的 `close` |
 | `path_dates` | 原样照抄 context `path_dates`（20 个交易日） |
-| `pattern_state` | `{name, status: forming/confirmed/failed/none, structure, description, primary_pattern_key}`；识别到形态时 `primary_pattern_key` 必填并指向 `patterns` 中的主导形态 |
+| `pattern_state` | `{name, status: forming/confirmed/failed/none, structure, description, primary_pattern_key}`；`primary_pattern_key` 键必须写出：识别到形态时指向 `patterns` 中的主导形态（`patterns` 不得为空），`status=none` 时为 null |
 | `patterns` | 按级别识别的形态，最多 6 个，见下；`pattern_state.status` 不是 none 时至少一个 |
 | `key_levels` | `[{price, label, kind: resistance/support/neckline/target}]`，至少一项 |
 | `scenarios` | 3–5 个情景，见下 |
@@ -135,8 +135,7 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
   `recent_ratio_bars` 的根数校验。
 - `legs` 每轴必须恰好两条：分子腿 `role=numerator`、分母腿 `role=denominator`，代码与 `STYLE_PAIRS` 一致；
   `trend` 取 `up / down / sideways`；`patterns` 结构与上证 `patterns[]` 相同（含全部逻辑校验），级别按 context
-  该腿 `legs[].recent_bars` 的根数校验，可空；`summary` 写量价、均线与关键结构。存量预测没有
-  `ratio_patterns` / `legs` 时按空读取。
+  该腿 `legs[].recent_bars` 的根数校验，可空；`summary` 写量价、均线与关键结构。
 - 所有形态的 `start_date` 不得晚于基准日。
 
 ## 概率调整 `probability_changes[]`
@@ -165,4 +164,4 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 - 风格对口径 `style_pair_v1`：20 日比值变化 `(比值末 / 比值初 − 1) × 100` 落在中性带（规模轴 ±2.5%、风险轴 ±3.5%）
   内为 neutral，否则按符号记 numerator / denominator；记判断命中、判断概率 Brier、三分类 Brier 与基率 Brier，并标注
   两轴一致 / 背离（任一轴中性时不归类）。四条腿任一缺行情时整条预测等待，宽限期过后缺失的轴不计分。
-- 存量 `market_forecast_v1` 预测按原口径解释，成绩单按口径分开统计。
+- 成绩单按结算口径汇总（当前只有 `scenario_path_v1`）。
