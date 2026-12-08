@@ -14,7 +14,9 @@
 - ``fx``：离岸人民币与美元指数（Tushare fx_daily 的 FXCM 报价；美元指数按 ICE 公式由六个
   货币对合成）；
 - ``overseas_equity``：标普 500、纳斯达克综合、纳斯达克中国金龙（AkShare 新浪美股指数）与
-  VIX（CBOE 官方历史文件）。
+  VIX（CBOE 官方历史文件）；
+- ``etf_flow``：一篮子宽基 ETF 按指数分组的单日净申购与份额市值（Tushare fund_share +
+  fund_daily，亿元），作为国家队动向的市场级资金代理，篮子与口径见 ``etf_flow`` 模块。
 
 海外分组（``OVERSEAS_GROUPS``）的原始日期是美国 / 纽约日期，收盘发生在北京时间夜间至凌晨。
 入库前由服务层按 ``domain/market_data/overseas.py`` 对齐：A 股交易日 D 取原始日期严格早于 D
@@ -40,6 +42,20 @@ OPTION_PRODUCTS: dict[str, str] = {
     "mo": "OP000852.SH",
     "ho": "OP000016.SH",
 }
+
+#: 宽基 ETF 资金指标分组 → 中文名（篮子成员与计算见 ``domain/market_data/etf_flow``）
+ETF_FLOW_BUCKETS: dict[str, str] = {
+    "hs300": "沪深300",
+    "sz50": "上证50",
+    "zz500": "中证500",
+    "zz1000": "中证1000",
+    "kc50": "科创50",
+    "cyb": "创业板",
+    "a500": "中证A500",
+}
+
+#: 宽基 ETF 资金指标的合计分组代码
+ETF_FLOW_TOTAL = "total"
 
 #: 指标代码 → (中文名, 单位, 分组)
 MARKET_INDICATORS: dict[str, tuple[str, str, str]] = {
@@ -87,6 +103,16 @@ MARKET_INDICATORS: dict[str, tuple[str, str, str]] = {
     "ixic": ("纳斯达克综合指数", "点", "overseas_equity"),
     "hxc": ("纳斯达克中国金龙指数", "点", "overseas_equity"),
     "vix": ("VIX 波动率指数", "点", "overseas_equity"),
+    "etf_flow_total": ("宽基 ETF 合计净申购", "亿元", "etf_flow"),
+    "etf_mv_total": ("宽基 ETF 合计份额市值", "亿元", "etf_flow"),
+    **{
+        f"etf_flow_{bucket}": (f"{name} ETF 净申购", "亿元", "etf_flow")
+        for bucket, name in ETF_FLOW_BUCKETS.items()
+    },
+    **{
+        f"etf_mv_{bucket}": (f"{name} ETF 份额市值", "亿元", "etf_flow")
+        for bucket, name in ETF_FLOW_BUCKETS.items()
+    },
 }
 
 #: 分组 → 历史起点（回补 / 重建时从这里拉起；早于上市的部分上游返回空）
@@ -99,6 +125,7 @@ GROUP_EPOCH: dict[str, date] = {
     "us_rates": date(2013, 1, 1),
     "fx": date(2013, 1, 1),
     "overseas_equity": date(2013, 1, 1),
+    "etf_flow": date(2015, 1, 1),
 }
 
 #: 原始日期为海外日期、入库前需对齐到 A 股可见交易日的分组

@@ -890,6 +890,79 @@ export interface MacroDashboardSeries {
   points: MacroDashboardPoint[]
 }
 
+/** 宽基 ETF 资金指标的一个分组（total 为宽基合计） */
+export interface EtfFlowBucket {
+  key: string
+  label: string
+}
+
+/** 国家队动向逐日观测（亿元） */
+export interface NationalTeamSeriesPoint {
+  trade_date: string
+  /** 单日净申购 */
+  flow: number
+  /** 自区间首日起的累计净申购 */
+  cumulative: number
+  /** 篮子份额市值 */
+  mv: number
+  /** 半年度锚点校准的机构持有市值估算；首个锚点之前为空 */
+  est_inst: number | null
+  /** 沪深300 收盘点位 */
+  benchmark_close: number | null
+  /** 合计视图下各分组单日净申购；单分组视图为空对象 */
+  bucket_flows: Record<string, number>
+}
+
+/** 半年度披露锚点（机构持有市值，亿元） */
+export interface NationalTeamAnchor {
+  period_end: string
+  trade_date: string
+  inst_mv: number
+  mv: number
+  inst_ratio: number | null
+}
+
+/** 累计净申购的一个加减仓波段（亿元）；最后一段为进行中 */
+export interface NationalTeamWave {
+  start_date: string
+  end_date: string
+  start_value: number
+  end_value: number
+  change: number
+  benchmark_start: number | null
+  benchmark_end: number | null
+  bucket_changes: Record<string, number>
+}
+
+/** 国家队动向区间摘要（亿元） */
+export interface NationalTeamSummary {
+  latest_date: string
+  flow_1d: number
+  flow_5d: number | null
+  flow_20d: number | null
+  cumulative: number
+  cumulative_peak: number
+  cumulative_peak_date: string
+  from_peak: number
+  mv_latest: number | null
+  est_inst_latest: number | null
+  est_inst_peak: number | null
+  est_inst_peak_date: string | null
+  latest_anchor_period: string | null
+  latest_anchor_inst_mv: number | null
+}
+
+/** 国家队动向（宽基 ETF 资金代理）分析结果；未同步时 summary 为空 */
+export interface NationalTeamHoldings {
+  bucket: string
+  bucket_label: string
+  buckets: EtfFlowBucket[]
+  series: NationalTeamSeriesPoint[]
+  anchors: NationalTeamAnchor[]
+  waves: NationalTeamWave[]
+  summary: NationalTeamSummary | null
+}
+
 /** 日频市场指标观测（国债与资金利率、两融、股指期货基差、期权 PCR、美债、汇率、美股等） */
 export interface MarketIndicatorPoint {
   indicator_code: string
@@ -2292,6 +2365,32 @@ export interface DailyReportContent {
   extreme_indicators?: DailyReportExtremeIndicator[]
   /** 隔夜外盘与利率汇率；存量日报没有该字段或为空。 */
   overseas_markets?: DailyReportOverseasItem[]
+  /** 宽基 ETF 净申购（国家队动向代理）；存量日报或份额未同步时为空。 */
+  etf_flows?: DailyReportEtfFlows | null
+}
+
+/** 宽基 ETF 单个分组的净申购（亿元）。 */
+export interface DailyReportEtfFlowItem {
+  /** total 为宽基合计，其余为指数分组。 */
+  key: string
+  label: string
+  flow_1d: number
+  /** 不足 5 / 20 个交易日时为空。 */
+  flow_5d?: number | null
+  flow_20d?: number | null
+}
+
+/** 宽基 ETF 资金块：净申购 + 半年度披露锚点推算的机构持有量。 */
+export interface DailyReportEtfFlows {
+  basis: string
+  items: DailyReportEtfFlowItem[]
+  /** 合计单日净申购在历史中的百分位（0–100）。 */
+  total_1d_percentile: number
+  /** 机构持有市值估算（亿元）；只用报告日前已到披露期限的锚点。 */
+  est_inst?: number | null
+  est_inst_peak?: number | null
+  est_inst_peak_date?: string | null
+  latest_anchor_period?: string | null
 }
 
 /** 已发布日报摘要。 */

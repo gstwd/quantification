@@ -301,6 +301,32 @@ class DailyReportOverseasItem(_StrictModel):
     tone: Literal["risk_on", "risk_off", "neutral"]
 
 
+class DailyReportEtfFlowItem(_StrictModel):
+    """一个分组的宽基 ETF 净申购（亿元）。"""
+
+    key: str
+    label: str
+    flow_1d: float
+    flow_5d: float | None = None
+    flow_20d: float | None = None
+
+
+class DailyReportEtfFlows(_StrictModel):
+    """宽基 ETF 资金（国家队动向代理，亿元）。
+
+    机构持有量估算只使用报告日已过披露期限的半年度锚点；ETF 申赎里也有非国家队资金，
+    这里是代理指标，不是确认的国家队买卖。
+    """
+
+    basis: str
+    items: list[DailyReportEtfFlowItem] = Field(min_length=1)
+    total_1d_percentile: float = Field(ge=0, le=100)
+    est_inst: float | None = None
+    est_inst_peak: float | None = None
+    est_inst_peak_date: date | None = None
+    latest_anchor_period: date | None = None
+
+
 class DailyReportFacts(_StrictModel):
     """由数据库确定性生成、skill 不允许改写的报告事实。"""
 
@@ -324,6 +350,7 @@ class DailyReportFacts(_StrictModel):
     anomaly_clusters: list[DailyReportAnomalyCluster] = Field(default_factory=list)
     extreme_indicators: list[DailyReportExtremeIndicator] = Field(default_factory=list)
     overseas_markets: list[DailyReportOverseasItem] = Field(default_factory=list)
+    etf_flows: DailyReportEtfFlows | None = None
 
 
 class DailyReportContent(DailyReportFacts):

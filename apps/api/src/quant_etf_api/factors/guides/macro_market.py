@@ -114,7 +114,9 @@ GUIDES: dict[str, FactorGuide] = {
                     "opt_{io,mo,ho}_pcr_vol / pcr_oi 期权成交量 / 持仓量认沽认购比；cgb2y 2 年国债；"
                     "shibor_on / 1w / 3m、dr001 / dr007 资金面利率；us2y / us10y / us_real10y 美债名义与"
                     "实际收益率；us_fed_upper 联邦基金目标利率上限；usdcnh 离岸人民币；dxy 美元指数；"
-                    "spx / ixic / hxc 标普 500 / 纳指 / 中国金龙；vix 波动率指数。"
+                    "spx / ixic / hxc 标普 500 / 纳指 / 中国金龙；vix 波动率指数；"
+                    "etf_flow_{total,hs300,sz50,zz500,zz1000,kc50,cyb,a500} 宽基 ETF 净申购（亿元，"
+                    "国家队动向代理）与 etf_mv_* 份额市值。"
                 ),
                 tuning=(
                     "情绪看 PCR 与基差，杠杆资金看两融，无风险利率看 cgb10y，短端资金面看 dr007。"

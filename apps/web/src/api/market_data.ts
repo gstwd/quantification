@@ -12,6 +12,7 @@ import type {
   MacroDashboardSeries,
   MacroIndicator,
   MarketIndicatorPoint,
+  NationalTeamHoldings,
   TechnicalOverlay,
   TechnicalOverlayQuery,
 } from '../types/api'
@@ -142,6 +143,30 @@ export async function fetchPreviousTradingDay(): Promise<string | null> {
 export async function fetchMacroDashboard(codes: string[], start: string): Promise<MacroDashboardSeries[]> {
   const { data } = await apiClient.get<MacroDashboardSeries[]>('/market-data/macro-dashboard', {
     params: { codes: codes.join(','), start },
+  })
+  return data
+}
+
+/** 国家队动向查询参数 */
+export interface NationalTeamQuery {
+  /** 区间起点（含，YYYY-MM-DD）；缺省为数据起点 */
+  start?: string
+  /** 区间终点（含）；缺省为最新数据 */
+  end?: string
+  /** 分组：total 或 hs300 / sz50 / zz500 / zz1000 / kc50 / cyb / a500 */
+  bucket?: string
+  /** 波段摆动阈值（亿元，正数） */
+  threshold?: number
+}
+
+/**
+ * 国家队动向（宽基 ETF 资金代理）：累计净申购、加减仓波段与机构持有量估算。
+ *
+ * @param query 区间、分组与波段阈值
+ */
+export async function fetchNationalTeamHoldings(query: NationalTeamQuery = {}): Promise<NationalTeamHoldings> {
+  const { data } = await apiClient.get<NationalTeamHoldings>('/market-data/national-team/holdings', {
+    params: query,
   })
   return data
 }

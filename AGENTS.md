@@ -10,7 +10,7 @@
 
 ## 项目边界
 
-- 系统研究 **A 股指数**，仅支持日频；不研究 ETF，不做个股选股、交易执行、账户管理或实盘风控。
+- 系统研究 **A 股指数**，仅支持日频；不研究 ETF，不做个股选股、交易执行、账户管理或实盘风控。宽基 ETF 份额只作为市场级资金指标（国家队动向代理，见决策记录），不做 ETF 标的、行情或产品研究。
 - 策略资产只能是用户维护、且有实际 ETF 对应物的 `benchmark_index` 指数。申万行业和个股只可作为研究及指数级因子的内部输入，不能进入 `index_codes` 或作为回测标的。
 - `quant_etf_api` 包名、环境变量和部分数据库历史名称是兼容遗留，不能据此恢复 ETF 功能。
 - 本系统只输出研究与配置结果；不得把回测描述为投资建议、实盘信号或自动交易决策。
@@ -122,7 +122,7 @@ HTTP → api/routers → services → engine
 - 交易日历必须是真实上游日历或本地 `trading_calendar` 快照。不可用时抛 `TradingCalendarUnavailableError`，HTTP 返回 503；禁止按周末近似。
 - 数据质量唯一口径为 `data_health_snapshot`。外部数据同步、检查、补缺口和重拉统一从 `POST /api/data-management/operations` 发起；不新增平行质量规则或同步入口，GET 查询未命中只返回空，不得入队补数。
 - 外部客户端只负责拉取、归一化和幂等写入；编排放在 `DataManagementService`。上游失败不得覆盖已有有效数据。
-- 日频市场指标（国债与资金利率、两融、股指期货主力与基差、股指期权 PCR、美债、汇率、美股与 VIX）入 `market_indicator`（数据集键同名，交易日新鲜度），因子计算时与宏观指标并入同一时点映射（交易日当日可见）；月度宏观新指标须登记 `factors/macro_period._MONTHLY_RELEASE_DAY` 发布滞后与 `domain/market_data/indicators.MACRO_INDICATORS`，否则实时路径不加载或产生前视。海外日频分组（美债、汇率、美股）入库前按 `domain/market_data/overseas` 对齐到 A 股交易日（交易日 D 取原始日期严格早于 D 的最新一条），不得按美国日期直接入库。
+- 日频市场指标（国债与资金利率、两融、股指期货主力与基差、股指期权 PCR、宽基 ETF 净申购与份额市值、美债、汇率、美股与 VIX）入 `market_indicator`（数据集键同名，交易日新鲜度），因子计算时与宏观指标并入同一时点映射（交易日当日可见）；月度宏观新指标须登记 `factors/macro_period._MONTHLY_RELEASE_DAY` 发布滞后与 `domain/market_data/indicators.MACRO_INDICATORS`，否则实时路径不加载或产生前视。海外日频分组（美债、汇率、美股）入库前按 `domain/market_data/overseas` 对齐到 A 股交易日（交易日 D 取原始日期严格早于 D 的最新一条），不得按美国日期直接入库。
 
 ### 策略、因子与回测
 

@@ -51,7 +51,7 @@ CLI `snapshot` 输出：
 - 事实块：`market_snapshot`、`timeline`、`sentiment`、`market_signals`、
   `stock_anomalies`、`index_anomalies`、`anomaly_clusters`、`structure_basis`、
   `industry_leaders`、`industry_laggards`、`style_pairs`、`macro_items`、`warnings`、
-  `watch_review`、`extreme_indicators`、`overseas_markets`。
+  `watch_review`、`extreme_indicators`、`overseas_markets`、`etf_flows`。
 - `schema_version` 为 `daily_report_v2`（snapshot 草稿已填好）；存量 `daily_report_v1` 日报只读。
 - 异动口径：个股需单日 ≥5% 或五日 ≥15% 才入选，取前 6；指数从启用的基准指数池中筛选，
   单日 ≥2%、相对沪深300 ≥1.5pp 或五日 ≥5% 即入选，取前 5，可以为空。
@@ -71,6 +71,12 @@ CLI `snapshot` 输出：
   （股指与汇率为 %，利率与利差为 bp，VIX 为点）。`tone` 按“上行偏暖 / 偏冷”方向与阈值判定
   （股 0.3%、利率 3bp、汇率 0.15%、VIX 1 点、DR007 5bp，阈值内为 `neutral`）。报告日没有任何
   读数时为空并带 warning。
+- 宽基 ETF 资金 `etf_flows`（国家队动向代理，亿元）：沪深300、上证50、中证500、中证1000、
+  科创50、创业板、中证A500 的代表 ETF 份额变动 × 当日收盘价，`items` 首项为宽基合计，各项给出
+  1 日 / 5 日 / 20 日净申购（不足样本时为 null）；`total_1d_percentile` 为合计单日净申购在历史中的
+  百分位。`est_inst` 为机构持有市值估算：只用报告日已过披露期限（年报 3 月 31 日、中报 8 月 31 日）
+  的半年度持有人结构锚点，锚点之后按净申购与净值涨跌推算；没有锚点时为 null。报告日缺少份额数据时
+  整块为 null 并带 warning（不影响 `readiness_status`）。
 - 编辑块：`news_items`、`claim_checks`、`interpretation`、`risks`、
   `watch_items`、`calendar_items`。
 

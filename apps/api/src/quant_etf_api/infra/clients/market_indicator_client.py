@@ -1,5 +1,5 @@
-"""日频市场指标客户端：Tushare（两融 / 股指期货 / 股指期权 / SHIBOR / 美债 / 外汇）与
-AkShare（中国国债收益率、存款类机构质押式回购利率）。
+"""日频市场指标客户端：Tushare（两融 / 股指期货 / 股指期权 / SHIBOR / 美债 / 外汇 /
+宽基 ETF 份额与收盘）与 AkShare（中国国债收益率、存款类机构质押式回购利率）。
 
 客户端只负责拉取与归一化，返回 :class:`MarketIndicatorPoint`；增量区间、写库、海外日期
 对齐与失败处理由服务层编排。Tushare 中债收益率曲线（yc_cb）需要单独权限，中国国债
@@ -69,7 +69,7 @@ def _ymd(day: date) -> str:
 
 
 class TushareMarketIndicatorClient(_TushareBaseMixin, BaseDataClient):
-    """Tushare 日频市场指标客户端（margin / fut_daily / fut_mapping / fut_basic / opt_*）。"""
+    """Tushare 日频市场指标客户端（margin / fut_* / opt_* / fund_share / fund_daily / fund_basic）。"""
 
     source_name = "tushare_market_indicator"
 
@@ -302,6 +302,84 @@ class TushareMarketIndicatorClient(_TushareBaseMixin, BaseDataClient):
                 value *= closes[pair][day] ** weight
             points.append(MarketIndicatorPoint("dxy", day, value, "tushare"))
         return points
+
+    def fetch_etf_shares(self, ts_code: str, start: date, end: date) -> dict[date, float]:
+        """宽基 ETF 逐日份额（万份，Tushare fund_share）。
+
+        Args:
+            ts_code: ETF 的 Tushare 代码，如 510300.SH。
+            start: 起始日（含）。
+            end: 截止日（含）。
+
+        Returns:
+            {交易日: 份额}；份额缺失或非正的行跳过。
+        """
+        shares: dict[date, float] = {}
+        # 单次调用返回行数有上限，按自然年切片
+        for chunk_start, chunk_end in _year_chunks(start, end):
+            df = self._fetch_retry(
+                "fund_share",
+                ts_code=ts_code,
+                start_date=_ymd(chunk_start),
+                end_date=_ymd(chunk_end),
+            )
+            if df is None or df.empty:
+                continue
+            for _, row in df.iterrows():
+                day = _to_date(row.get("trade_date"))
+                value = _to_float(row.get("fd_share"))
+                if day is not None and value is not None and value > 0:
+                    shares[day] = value
+        return shares
+
+    def fetch_etf_closes(self, ts_code: str, start: date, end: date) -> dict[date, float]:
+        """宽基 ETF 逐日收盘价（元，Tushare fund_daily，未复权）。
+
+        Args:
+            ts_code: ETF 的 Tushare 代码。
+            start: 起始日（含）。
+            end: 截止日（含）。
+
+        Returns:
+            {交易日: 收盘价}；收盘缺失或非正的行跳过。
+        """
+        closes: dict[date, float] = {}
+        for chunk_start, chunk_end in _year_chunks(start, end):
+            df = self._fetch_retry(
+                "fund_daily",
+                ts_code=ts_code,
+                start_date=_ymd(chunk_start),
+                end_date=_ymd(chunk_end),
+            )
+            if df is None or df.empty:
+                continue
+            for _, row in df.iterrows():
+                day = _to_date(row.get("trade_date"))
+                value = _to_float(row.get("close"))
+                if day is not None and value is not None and value > 0:
+                    closes[day] = value
+        return closes
+
+    def fetch_etf_list_dates(self, ts_codes: Iterable[str]) -> dict[str, date]:
+        """ETF 上市日（Tushare fund_basic，场内基金）。
+
+        Args:
+            ts_codes: 需要的 ETF 代码。
+
+        Returns:
+            {代码: 上市日}；上游没有上市日的代码不出现。
+        """
+        wanted = set(ts_codes)
+        df = self._fetch_retry("fund_basic", market="E", fields="ts_code,list_date")
+        out: dict[str, date] = {}
+        if df is None or df.empty:
+            return out
+        for _, row in df.iterrows():
+            code = str(row.get("ts_code") or "")
+            day = _to_date(row.get("list_date"))
+            if code in wanted and day is not None:
+                out[code] = day
+        return out
 
     def _fetch_retry(self, endpoint: str, **params: Any) -> Any:
         """带重试的 Tushare 调用：偶发超时不应让整段分组回补作废。

@@ -24,6 +24,7 @@ from quant_etf_api.schemas.market_data import (
     MacroDashboardSeries,
     MacroIndicatorSchema,
     MarketIndicatorPointSchema,
+    NationalTeamHoldingsResponse,
     TechnicalOverlay,
 )
 from quant_etf_api.schemas.pagination import PaginatedResponse
@@ -38,6 +39,10 @@ from quant_etf_api.services.constituent_compare_service import (
     ConstituentTargetNotFound,
 )
 from quant_etf_api.services.index_service import IndexService
+from quant_etf_api.services.national_team_service import (
+    DEFAULT_WAVE_THRESHOLD,
+    NationalTeamService,
+)
 from quant_etf_api.services.ingest_service import IngestService
 from quant_etf_api.services.macro_dashboard_service import (
     MacroDashboardService,
@@ -350,6 +355,32 @@ def market_indicator_series(
         )
         for trade_date, value in MarketIndicatorRepository(db).find_latest(indicator_code, limit)
     ]
+
+
+@router.get(
+    "/market-data/national-team/holdings",
+    response_model=NationalTeamHoldingsResponse,
+)
+def national_team_holdings(
+    start: date | None = Query(default=None, description="区间起点（含），缺省为数据起点"),
+    end: date | None = Query(default=None, description="区间终点（含），缺省为最新数据"),
+    bucket: str = Query(default="total", description="分组：total / hs300 / sz50 / ..."),
+    threshold: float = Query(
+        default=DEFAULT_WAVE_THRESHOLD, gt=0, description="波段摆动阈值（亿元）"
+    ),
+    db: Session = Depends(get_db),
+) -> NationalTeamHoldingsResponse:
+    """国家队动向（宽基 ETF 资金代理）：累计净申购、加减仓波段与机构持有量估算。
+
+    只读：数据未同步时返回空序列，不触发拉取。
+    """
+    try:
+        result = NationalTeamService(db).holdings(
+            start=start, end=end, bucket=bucket, threshold=threshold
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return NationalTeamHoldingsResponse(**result)
 
 
 # --- 日期范围元数据端点 ---

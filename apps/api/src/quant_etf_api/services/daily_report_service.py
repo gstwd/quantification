@@ -48,6 +48,7 @@ from quant_etf_api.schemas.daily_report import (
 )
 from quant_etf_api.services.data_management_service import DataManagementService
 from quant_etf_api.services.market_feature_service import MarketFeatureService
+from quant_etf_api.services.national_team_service import NationalTeamService
 
 logger = logging.getLogger(__name__)
 
@@ -332,6 +333,10 @@ class DailyReportService:
         if extreme_warnings:
             warnings.extend(extreme_warnings)
             readiness_status = "partial"
+        etf_flows = NationalTeamService(self._db).daily_snapshot(report_date)
+        if etf_flows is None:
+            # 宽基 ETF 资金是补充信息，缺失只提示、不降级日报
+            warnings.append(f"{report_date} 缺少宽基 ETF 份额数据，宽基 ETF 资金块为空")
         facts_payload = {
             "report_date": report_date.isoformat(),
             "next_trade_date": next_trade_date.isoformat(),
@@ -359,6 +364,7 @@ class DailyReportService:
             "anomaly_clusters": anomaly_clusters,
             "extreme_indicators": extreme_indicators,
             "overseas_markets": overseas_markets,
+            "etf_flows": etf_flows,
         }
         facts = DailyReportFacts.model_validate(facts_payload)
         facts_json = facts.model_dump(mode="json")

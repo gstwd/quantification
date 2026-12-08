@@ -7,7 +7,9 @@
 - ``money_market``：SHIBOR 取 Tushare，DR001 / DR007 取 AkShare；
 - ``us_rates``：美债收益率取 Tushare，联邦基金目标利率上限取 FRED；
 - ``fx``：Tushare（FXCM）；
-- ``overseas_equity``：美股指数取 AkShare 新浪，VIX 取 CBOE。
+- ``overseas_equity``：美股指数取 AkShare 新浪，VIX 取 CBOE；
+- ``etf_flow``：Tushare 篮子宽基 ETF 份额与收盘价，按 ``domain/market_data/etf_flow`` 计算
+  各分组净申购与份额市值（最近几个交易日篮子份额不齐时暂不出值，等下次同步补齐）。
 
 海外分组（``OVERSEAS_GROUPS``）拉到的是美国日期，写库前按本地 ``trading_calendar`` 快照
 对齐到 A 股交易日（每个交易日取原始日期严格早于它的最新一条，见
@@ -29,6 +31,12 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.common.errors import describe_exception
 from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
+from quant_etf_api.domain.market_data.etf_flow import (
+    BROAD_ETFS,
+    RECENT_COMPLETE_DAYS,
+    compute_flow_points,
+    coverage_gaps,
+)
 from quant_etf_api.domain.market_data.indicators import (
     FUTURES_PRODUCTS,
     GROUP_EPOCH,
@@ -59,10 +67,13 @@ GROUP_ORDER: tuple[str, ...] = (
     "overseas_equity",
     "margin",
     "futures",
+    "etf_flow",
     "options",
 )
 # 海外分组增量拉取时按原始日期多回看的自然日（覆盖 A 股最长休市）
 _OVERSEAS_LOOKBACK_DAYS = 14
+# 宽基 ETF 份额在本次起点前多拉的交易日数，作为首个输出日净申购的份额基准
+_ETF_BASE_LOOKBACK_DAYS = 10
 
 
 class MarketIndicatorService:
@@ -238,7 +249,58 @@ class MarketIndicatorService:
         if group == "options":
             calendar = IndexDailyBarRepository(self._db).find_all_trading_dates(start, end)
             return self._tushare.fetch_option_pcr(option_trade_dates(calendar, start, end))
+        if group == "etf_flow":
+            return self._etf_flow_points(start, end)
         raise ValueError(f"未知的市场指标分组: {group}")
+
+    def _etf_flow_points(self, start: date, end: date) -> list[MarketIndicatorPoint]:
+        """拉取篮子 ETF 份额与收盘价，计算各分组净申购与份额市值。
+
+        在起点前多拉 ``_ETF_BASE_LOOKBACK_DAYS`` 个交易日的份额作基准；窗口内上市的 ETF
+        （上市日晚于窗口首日）首日份额计为流入。
+
+        Args:
+            start: 输出起点（含）。
+            end: 截止交易日（含）。
+
+        Returns:
+            ``etf_flow_*`` / ``etf_mv_*`` 观测点。
+
+        Raises:
+            TradingCalendarUnavailableError: 本地交易日历快照为空。
+            RuntimeError: 某只 ETF 在窗口内某个自然年的份额或收盘覆盖率不足（上游缺数），
+                按上一份额结转会把缺口期申赎错记到恢复日，整组本次不写入。
+        """
+        trading_days = load_db_trading_days(self._db)
+        if not trading_days:
+            raise TradingCalendarUnavailableError("本地交易日历快照为空，无法计算 ETF 净申购")
+        calendar = sorted(day for day in trading_days if day <= end)
+        before = [day for day in calendar if day < start][-_ETF_BASE_LOOKBACK_DAYS:]
+        window = before + [day for day in calendar if day >= start]
+        if not window:
+            return []
+        window_start = window[0]
+        list_dates = self._tushare.fetch_etf_list_dates(BROAD_ETFS)
+        shares: dict[str, dict[date, float]] = {}
+        closes: dict[str, dict[date, float]] = {}
+        # 最近几个交易日由 compute_flow_points 的“份额齐全才出值”规则处理，不参与覆盖率检查
+        checked_days = window[:-RECENT_COMPLETE_DAYS]
+        gaps: list[str] = []
+        for code in BROAD_ETFS:
+            shares[code] = self._tushare.fetch_etf_shares(code, window_start, end)
+            closes[code] = self._tushare.fetch_etf_closes(code, window_start, end)
+            since = max(list_dates.get(code, window_start), window_start)
+            for kind, series in (("份额", shares[code]), ("收盘", closes[code])):
+                gaps.extend(
+                    f"{code} {year} 年{kind} {got}/{expected}"
+                    for year, expected, got in coverage_gaps(series, checked_days, since)
+                )
+        if gaps:
+            raise RuntimeError(
+                "宽基 ETF 上游数据不完整，本次不写入（可稍后重试）：" + "；".join(gaps)
+            )
+        listed = frozenset(code for code, day in list_dates.items() if day > window_start)
+        return compute_flow_points(shares, closes, window, start, listed_in_window=listed)
 
     def _fetch_overseas(self, group: str, start: date, end: date) -> list[MarketIndicatorPoint]:
         """按分组调用海外上游（返回美国日期，未对齐）。"""

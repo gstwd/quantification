@@ -57,6 +57,88 @@ class MarketIndicatorPointSchema(BaseModel):
     value: float
 
 
+class EtfFlowBucket(BaseModel):
+    """宽基 ETF 资金指标的一个分组。"""
+
+    key: str
+    label: str
+
+
+class NationalTeamSeriesPoint(BaseModel):
+    """国家队动向逐日观测（金额单位亿元）。
+
+    Attributes:
+        flow: 单日净申购。
+        cumulative: 自区间首日起的累计净申购。
+        mv: 篮子份额市值。
+        est_inst: 半年度锚点校准的机构持有市值估算；首个锚点之前为 None。
+        benchmark_close: 沪深300 收盘点位。
+        bucket_flows: 合计视图下各分组单日净申购；单分组视图为空。
+    """
+
+    trade_date: date
+    flow: float
+    cumulative: float
+    mv: float
+    est_inst: float | None = None
+    benchmark_close: float | None = None
+    bucket_flows: dict[str, float] = {}
+
+
+class NationalTeamAnchor(BaseModel):
+    """半年度披露锚点（机构持有市值，亿元）。"""
+
+    period_end: date
+    trade_date: date
+    inst_mv: float
+    mv: float
+    inst_ratio: float | None = None
+
+
+class NationalTeamWave(BaseModel):
+    """累计净申购的一个加减仓波段（亿元）。"""
+
+    start_date: date
+    end_date: date
+    start_value: float
+    end_value: float
+    change: float
+    benchmark_start: float | None = None
+    benchmark_end: float | None = None
+    bucket_changes: dict[str, float] = {}
+
+
+class NationalTeamSummary(BaseModel):
+    """区间摘要（亿元）。"""
+
+    latest_date: date
+    flow_1d: float
+    flow_5d: float | None = None
+    flow_20d: float | None = None
+    cumulative: float
+    cumulative_peak: float
+    cumulative_peak_date: date
+    from_peak: float
+    mv_latest: float | None = None
+    est_inst_latest: float | None = None
+    est_inst_peak: float | None = None
+    est_inst_peak_date: date | None = None
+    latest_anchor_period: date | None = None
+    latest_anchor_inst_mv: float | None = None
+
+
+class NationalTeamHoldingsResponse(BaseModel):
+    """国家队动向（宽基 ETF 资金代理）分析结果。"""
+
+    bucket: str
+    bucket_label: str
+    buckets: list[EtfFlowBucket]
+    series: list[NationalTeamSeriesPoint]
+    anchors: list[NationalTeamAnchor]
+    waves: list[NationalTeamWave]
+    summary: NationalTeamSummary | None = None
+
+
 class MacroDashboardPoint(BaseModel):
     """宏观看板序列的一个观测。
 

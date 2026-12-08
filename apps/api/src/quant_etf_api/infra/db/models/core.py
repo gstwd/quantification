@@ -838,6 +838,40 @@ class MarketIndicatorModel(Base):
     )
 
 
+class EtfHolderStructureModel(Base):
+    """宽基 ETF 持有人结构（基金半年报 / 年报披露），按 ETF + 报告期唯一。
+
+    只服务于国家队持仓量估算的半年度锚点：机构持有比例 × 期末总份额 × 期末收盘价。
+    篮子成员见 ``domain.market_data.etf_flow.BROAD_ETFS``；ETF 不是研究对象或策略资产。
+    """
+
+    __tablename__ = "etf_holder_structure"
+    __table_args__ = (UniqueConstraint("ts_code", "period_end", name="uq_etf_holder_structure"),)
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=True, comment="自增主键"
+    )
+    ts_code: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="ETF 的 Tushare 代码，如 510300.SH"
+    )
+    period_end: Mapped[date] = mapped_column(
+        Date, nullable=False, comment="报告期末（6 月 30 日或 12 月 31 日）"
+    )
+    inst_ratio: Mapped[float] = mapped_column(Float, nullable=False, comment="机构持有比例，0–1")
+    total_share: Mapped[float] = mapped_column(
+        Float, nullable=False, comment="期末总份额，单位 亿份"
+    )
+    period_close: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="不晚于报告期末的最近交易日收盘价，单位 元"
+    )
+    source: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="eastmoney", comment="数据来源：eastmoney"
+    )
+    ingested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow_aware, comment="数据入库时间（UTC）"
+    )
+
+
 class MacroIndicatorModel(Base):
     """宏观经济指标数据，按指标代码 + 周期唯一。
 

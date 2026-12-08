@@ -28,7 +28,8 @@ description: >
    不自行执行 `POST /api/data-management/operations`。
 5. **不修改事实块。** `market_snapshot`、`timeline`、`sentiment`、`market_signals`、
    异动（含 `anomaly_clusters` 聚集）、行业、风格、宏观、`watch_review`（上一交易日观察项回顾）、
-   `extreme_indicators`（极端技术指标）与 `overseas_markets`（隔夜外盘与利率汇率）
+   `extreme_indicators`（极端技术指标）、`overseas_markets`（隔夜外盘与利率汇率）与
+   `etf_flows`（宽基 ETF 资金）
    由 CLI 生成。只填写标题、新闻、核验、解读、风险和观察事项。
 6. **新闻必须可审计并按窗口使用。** 每条新闻必须有 http/https URL、发布方、发布时间、
    核验状态、影响方向、强度、影响时间窗和受影响市场/行业/主题。上一交易日 15:00 至
@@ -82,6 +83,9 @@ description: >
    - 可用 `overseas_markets` 解释开盘与风格（如金龙指数、美债收益率、美元与离岸人民币），
      但它是报告日 A 股开盘前最近一个美国收盘，须如实写成“前一晚美股 / 美债”；报告日当晚的
      美股与美国数据发生在截止时点之后，不得引用；`macro_items` 的 `mixed` 项需结合语境说明方向；
+   - `etf_flows` 是宽基 ETF 申赎的代理指标，ETF 申购里也有保险、券商自营、套利盘与散户；可写
+     “宽基 ETF 单日净申购 N 亿元、处在历史前 x%”或“与国家队托底时的特征一致”，不得写成确认的
+     国家队买入 / 卖出；`est_inst` 是推算值，引用时注明“估算”；
    - 保留事实块的数值、排序、基准、时间窗和 warnings。
 6. 校验：
 

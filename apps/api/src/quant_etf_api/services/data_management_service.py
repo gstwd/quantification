@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.common.errors import compact_error_text, describe_exception
 from quant_etf_api.domain.common.trading_calendar import TradingCalendarUnavailableError
+from quant_etf_api.domain.market_data.etf_flow import BROAD_ETFS, latest_due_period
 from quant_etf_api.domain.market_data.indicators import MACRO_INDICATOR_CODES, MARKET_INDICATORS
 from quant_etf_api.infra.clients.akshare_index import AkShareIndexClient
 from quant_etf_api.infra.clients.tushare_market import TushareIndexValuationClient
@@ -28,6 +29,7 @@ from quant_etf_api.infra.db.base import utcnow
 from quant_etf_api.infra.db.models.core import (
     BenchmarkIndexModel,
     DataHealthSnapshotModel,
+    EtfHolderStructureModel,
     IndexDailyBarModel,
     IndexMemberEventModel,
     IndexValuationModel,
@@ -192,6 +194,15 @@ DATASETS: tuple[DataSetDefinition, ...] = (
         "指标",
         ("sync_latest", "check", "repair_gaps", "rebuild"),
         ("交易日新鲜度", "数值字段完整性"),
+    ),
+    DataSetDefinition(
+        "etf_holder_structure",
+        "宽基 ETF 持有人结构",
+        "半年度",
+        "东方财富基金 F10（持有人结构）· Tushare（期末收盘）",
+        "ETF",
+        ("sync_latest", "check", "repair_gaps", "rebuild"),
+        ("披露期新鲜度", "比例与份额合法性", "期末收盘价完整性"),
     ),
     DataSetDefinition(
         "index_membership",
@@ -735,6 +746,26 @@ class DataManagementService:
                 )
             except Exception as exc:  # noqa: BLE001
                 _fail(partition_key or "market_indicator", exc)
+            else:
+                _add_records(int(result["records"]))
+                for error in result["errors"]:
+                    errors.append(error)
+                    stats["failed_partitions"].append(error.split(":", 1)[0])
+                for source, count in result["sources"].items():
+                    stats["source_usage"][source] = stats["source_usage"].get(source, 0) + count
+                stats["requested_ranges"] = result["ranges"]
+                stats["requested_ranges_total"] = len(result["ranges"])
+        elif dataset_key == "etf_holder_structure":
+            from quant_etf_api.services.etf_holder_service import EtfHolderService
+
+            try:
+                result = EtfHolderService(self._db).sync(
+                    today_cn(),
+                    partition_key=partition_key,
+                    overwrite=operation == "rebuild",
+                )
+            except Exception as exc:  # noqa: BLE001
+                _fail(partition_key or "etf_holder_structure", exc)
             else:
                 _add_records(int(result["records"]))
                 for error in result["errors"]:
@@ -1418,6 +1449,8 @@ class DataManagementService:
             return list(dict.fromkeys([*stored, *MACRO_INDICATOR_CODES]))
         if dataset_key == "market_indicator":
             return list(MARKET_INDICATORS)
+        if dataset_key == "etf_holder_structure":
+            return list(BROAD_ETFS)
         if dataset_key == "industry_daily_bar":
             return [
                 r[0]
@@ -2707,6 +2740,12 @@ class DataManagementService:
                 MarketIndicatorModel.trade_date,
                 MarketIndicatorModel.source,
             ),
+            "etf_holder_structure": (
+                EtfHolderStructureModel,
+                EtfHolderStructureModel.ts_code,
+                EtfHolderStructureModel.period_end,
+                EtfHolderStructureModel.source,
+            ),
             "index_membership": (
                 IndexMemberEventModel,
                 IndexMemberEventModel.index_code,
@@ -2790,6 +2829,8 @@ class DataManagementService:
             return today_cn() - timedelta(days=90)
         if dataset_key == "macro_indicator":
             return today_cn() - timedelta(days=70)
+        if dataset_key == "etf_holder_structure":
+            return latest_due_period(today_cn())
         return None
 
     def _latest_trading_day(self, *, local_only: bool = False) -> date:
@@ -2874,6 +2915,15 @@ class DataManagementService:
             return MacroIndicatorModel.value.is_(None), false
         if dataset_key == "market_indicator":
             return MarketIndicatorModel.value.is_(None), false
+        if dataset_key == "etf_holder_structure":
+            return (
+                or_(
+                    EtfHolderStructureModel.inst_ratio < 0,
+                    EtfHolderStructureModel.inst_ratio > 1,
+                    EtfHolderStructureModel.total_share <= 0,
+                ),
+                EtfHolderStructureModel.period_close.is_(None),
+            )
         if dataset_key == "industry_universe":
             return or_(
                 IndustryUniverseModel.industry_code == "", IndustryUniverseModel.name_cn == ""

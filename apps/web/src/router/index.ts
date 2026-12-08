@@ -18,6 +18,7 @@ import IndustryListPage from '../pages/IndustryListPage.vue'
 import LifecyclePage from '../pages/LifecyclePage.vue'
 import ResearchPage from '../pages/ResearchPage.vue'
 import MacroPage from '../pages/MacroPage.vue'
+import NationalTeamPage from '../pages/NationalTeamPage.vue'
 import StockDetailPage from '../pages/StockDetailPage.vue'
 import StockListPage from '../pages/StockListPage.vue'
 import StrategiesPage from '../pages/StrategiesPage.vue'
@@ -36,6 +37,7 @@ const router = createRouter({
     { path: '/indexes/:indexCode', component: IndexDetailPage, props: true },
     { path: '/industries/:industryCode', component: IndustryDetailPage, props: true },
     { path: '/macro', component: MacroPage },
+    { path: '/national-team', component: NationalTeamPage },
     { path: '/strategies', component: StrategiesPage },
     { path: '/strategies/:strategyId', component: StrategyDetailPage, props: true },
     { path: '/lifecycle', component: LifecyclePage },

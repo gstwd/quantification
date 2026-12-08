@@ -614,6 +614,43 @@
               </div>
             </div>
           </div>
+
+          <div v-if="report.etf_flows" class="etf-flow-block">
+            <div class="subsection-heading">
+              <h3>宽基 ETF 资金</h3>
+              <span>
+                国家队动向代理 · 净申购（亿元）为 1 日 / 5 日 / 20 日 ·
+                <RouterLink to="/national-team">查看历史</RouterLink>
+              </span>
+            </div>
+            <div class="etf-flow-grid">
+              <div class="etf-flow-row etf-flow-head">
+                <span>分组</span>
+                <span>1 日</span>
+                <span>5 日</span>
+                <span>20 日</span>
+              </div>
+              <div
+                v-for="item in report.etf_flows.items"
+                :key="item.key"
+                :class="['etf-flow-row', { 'etf-flow-total': item.key === 'total' }]"
+              >
+                <span>{{ item.label }}</span>
+                <strong :class="changeClass(item.flow_1d)">{{ formatEtfFlow(item.flow_1d) }}</strong>
+                <span :class="changeClass(item.flow_5d ?? 0)">{{ formatEtfFlow(item.flow_5d) }}</span>
+                <span :class="changeClass(item.flow_20d ?? 0)">{{ formatEtfFlow(item.flow_20d) }}</span>
+              </div>
+            </div>
+            <p class="etf-flow-note">
+              合计单日净申购处在历史 {{ report.etf_flows.total_1d_percentile.toFixed(1) }}% 分位<template
+                v-if="report.etf_flows.est_inst != null"
+              >；机构持有估算 {{ formatCompactAmount(report.etf_flows.est_inst) }}<template
+                v-if="report.etf_flows.est_inst_peak != null"
+              >，峰值 {{ formatCompactAmount(report.etf_flows.est_inst_peak) }}（{{ report.etf_flows.est_inst_peak_date }}）</template
+              >，最近锚点 {{ report.etf_flows.latest_anchor_period }} 报告期</template>。
+              {{ report.etf_flows.basis }}
+            </p>
+          </div>
         </section>
 
         <section id="anomaly" class="report-section">
@@ -1184,6 +1221,12 @@ function formatOverseasChange(value: number | null | undefined, unit: string): s
 
 function overseasToneLabel(tone: DailyReportOverseasItem['tone']): string {
   return tone === 'risk_on' ? '偏暖' : tone === 'risk_off' ? '偏冷' : '中性'
+}
+
+/** 宽基 ETF 净申购（亿元）；样本不足时显示占位符。 */
+function formatEtfFlow(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return formatSignedNumber(value, Math.abs(value) >= 100 ? 0 : 1)
 }
 
 const visibleNews = computed(() =>
@@ -3340,6 +3383,52 @@ onMounted(() => {
 
 .overseas-row em.overseas-risk_off {
   color: var(--fall);
+}
+
+.etf-flow-block {
+  margin-top: 26px;
+}
+
+.etf-flow-grid {
+  max-width: 560px;
+  margin-top: 8px;
+}
+
+.etf-flow-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 72px 72px;
+  gap: 8px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--report-line-soft);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.etf-flow-row > span:first-child {
+  color: var(--report-muted);
+}
+
+.etf-flow-row > strong,
+.etf-flow-row > span:not(:first-child) {
+  text-align: right;
+}
+
+.etf-flow-head {
+  color: var(--report-muted);
+  font-size: 9px;
+}
+
+.etf-flow-total > span:first-child {
+  color: inherit;
+  font-weight: 600;
+}
+
+.etf-flow-note {
+  margin: 10px 0 0;
+  color: var(--report-muted);
+  font-size: 10px;
+  line-height: 1.7;
 }
 
 .extreme-indicators {

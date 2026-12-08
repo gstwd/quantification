@@ -485,6 +485,7 @@ const DATA_PAGE_BY_DATASET: Record<string, { label: string; path: string }> = {
   stock_moneyflow: { label: '个股数据', path: '/stocks' },
   macro_indicator: { label: '宏观指标', path: '/macro' },
   market_indicator: { label: '宏观指标', path: '/macro' },
+  etf_holder_structure: { label: '国家队动向', path: '/national-team' },
 }
 
 /** 运行状态中文标签。 */
