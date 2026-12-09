@@ -63,9 +63,9 @@
     </div>
 
     <div class="date-toolbar">
-      <div class="date-tabs" role="tablist" aria-label="选择日报日期">
+      <div ref="dateTabsEl" class="date-tabs" role="tablist" aria-label="选择日报日期">
         <button
-          v-for="date in availableDates"
+          v-for="date in recentDates"
           :key="date"
           type="button"
           role="tab"
@@ -75,6 +75,18 @@
         >
           <span>{{ formatDateButton(date) }}</span>
           <small>{{ formatWeekday(date) }}</small>
+        </button>
+        <button
+          v-if="pinnedDate"
+          :key="`pinned-${pinnedDate}`"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          class="active pinned-date"
+          :title="`${pinnedDate} 不在最近 ${RECENT_DATE_LIMIT} 期内，由链接指定打开`"
+        >
+          <span>{{ formatDateButton(pinnedDate) }}</span>
+          <small>{{ pinnedDate.slice(0, 4) }} · 更早</small>
         </button>
       </div>
       <div class="next-trade">
@@ -1099,7 +1111,7 @@
  * 从只读 API 读取已发布版本，在不同交易日之间切换并展示完整研究简报。
  */
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { fetchDailyReport, fetchDailyReports } from '../api/dailyReports'
@@ -1150,11 +1162,15 @@ interface ChartDot {
   y: number
 }
 
+/** 日期切换条最多展示的已发布日报期数（按报告日倒序取最近几期）。 */
+const RECENT_DATE_LIMIT = 10
+
 const route = useRoute()
 const router = useRouter()
 const reports = ref<DailyReportSummary[]>([])
-const availableDates = computed(() => reports.value.map(item => item.report_date))
 const selectedDate = ref('')
+// 日期切换条容器，用于把选中项滚入可视范围
+const dateTabsEl = ref<HTMLElement | null>(null)
 const detail = ref<DailyReportDetail | null>(null)
 const report = computed(() => detail.value?.content ?? null)
 const personalForecast = ref<ScenarioPathForecast | null>(null)
@@ -1170,6 +1186,13 @@ const initialLoading = ref(true)
 const detailLoading = ref(false)
 const loadError = ref<string | null>(null)
 const timelineData = computed(() => report.value?.timeline ?? [])
+const recentDates = computed(() =>
+  reports.value.slice(0, RECENT_DATE_LIMIT).map(item => item.report_date),
+)
+// URL 指定的更早日期不在最近几期内时，单独追加在切换条末尾并保持选中
+const pinnedDate = computed(() =>
+  selectedDate.value && !recentDates.value.includes(selectedDate.value) ? selectedDate.value : '',
+)
 
 const sections = [
   { id: 'summary', label: '结论', hint: '单日主线' },
@@ -1621,8 +1644,9 @@ function formatChartAmount(value: number): string {
  *
  * @param date - YYYY-MM-DD 业务日期
  * @param syncQuery - 是否更新浏览器 URL
+ * @returns 日报是否加载成功
  */
-async function loadReport(date: string, syncQuery = true): Promise<void> {
+async function loadReport(date: string, syncQuery = true): Promise<boolean> {
   detailLoading.value = true
   loadError.value = null
   try {
@@ -1638,9 +1662,11 @@ async function loadReport(date: string, syncQuery = true): Promise<void> {
     if (syncQuery) {
       await router.replace({ query: { ...route.query, date } })
     }
+    return true
   } catch (error) {
     detail.value = null
     loadError.value = getErrorMessage(error, '日报加载失败，请稍后重试')
+    return false
   } finally {
     detailLoading.value = false
   }
@@ -1676,7 +1702,9 @@ async function loadPersonalForecast(date: string): Promise<void> {
 }
 
 /**
- * 加载已发布日期列表，并选择 URL 指定日期或最新日期。
+ * 加载最近几期已发布日期，并选择 URL 指定日期或最新日期。
+ *
+ * URL 指定日期可早于最近几期，直接按日期读取；读取失败（如该日未发布）时回落到最新一期。
  */
 async function loadInitial(): Promise<void> {
   initialLoading.value = true
@@ -1691,17 +1719,18 @@ async function loadInitial(): Promise<void> {
       forecastInvalidations.value = []
       return
     }
-    const response = await fetchDailyReports()
+    const response = await fetchDailyReports(RECENT_DATE_LIMIT)
     reports.value = response.items
     if (response.items.length === 0) {
       detail.value = null
       return
     }
+    const latestDate = response.items[0].report_date
     const queryDate = typeof route.query.date === 'string' ? route.query.date : ''
-    const initialDate = response.items.some(item => item.report_date === queryDate)
-      ? queryDate
-      : response.items[0].report_date
-    await loadReport(initialDate, false)
+    if (queryDate && queryDate !== latestDate && (await loadReport(queryDate, false))) {
+      return
+    }
+    await loadReport(latestDate, false)
   } catch (error) {
     reports.value = []
     detail.value = null
@@ -1709,6 +1738,16 @@ async function loadInitial(): Promise<void> {
   } finally {
     initialLoading.value = false
   }
+}
+
+/**
+ * 把日期切换条中的选中项滚入可视范围；切换条横向溢出时末尾的更早日期也能看到。
+ */
+function scrollActiveDateIntoView(): void {
+  const container = dateTabsEl.value
+  const active = container?.querySelector<HTMLElement>('button.active')
+  if (!container || !active) return
+  container.scrollLeft = active.offsetLeft - (container.clientWidth - active.offsetWidth) / 2
 }
 
 /**
@@ -1929,6 +1968,9 @@ function impactHorizonLabel(horizon: DailyReportImpactHorizon): string {
   return labels[horizon]
 }
 
+// 日报加载完成后切换条会重新渲染，渲染后再定位选中项
+watch([selectedDate, detailLoading, initialLoading], scrollActiveDateIntoView, { flush: 'post' })
+
 onMounted(() => {
   void loadInitial()
 })
@@ -2114,12 +2156,18 @@ onMounted(() => {
 }
 
 .date-tabs {
+  position: relative;
   display: flex;
   gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--report-line) transparent;
 }
 
 .date-tabs button {
   display: flex;
+  flex-shrink: 0;
   align-items: baseline;
   gap: 8px;
   min-width: 126px;
@@ -2152,8 +2200,15 @@ onMounted(() => {
   font-size: 9px;
 }
 
+.date-tabs button.pinned-date {
+  margin-left: 10px;
+  border-style: dashed;
+  cursor: default;
+}
+
 .next-trade {
   display: flex;
+  flex-shrink: 0;
   align-items: baseline;
   gap: 10px;
   color: var(--report-muted);
