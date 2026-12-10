@@ -68,6 +68,8 @@ description: >
    用户要支撑/阻力或止损价位时运行 `levels`（有计划入场价加 `--entry`），在它的输出上解释，
    不要手算。
 2. 把用户计划翻译成 `order`：
+   - 新开仓、加仓或反手时，先对照[入场计划清单](references/review.md#入场计划清单)：缺项时请用户
+     补齐，下单后回显盈亏比和单笔风险，加仓时检查金字塔原则。
    - 观点 `--view long|short|neutral`、置信度 `--conf 1-5`、理由 `--note`（用用户原话概括）。
    - 仓位变化：`--target`，省略即维持。成交方式 `--fill open|close|limit`。
      条件尾盘单用 `--if-close-above/--if-close-below`。
