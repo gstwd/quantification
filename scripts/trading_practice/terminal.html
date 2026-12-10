@@ -105,8 +105,8 @@ dialog .ft{padding:10px 14px;border-top:1px solid var(--line);display:flex;justi
    <label class="muted"><input type="checkbox" id="showPeers"> 叠加同期</label>
    <label class="muted"><input type="checkbox" id="showNav"> 净值</label>
    <span class="sep"></span>
-   <select id="sub1" title="副图一"><option>VOL</option><option selected>MACD</option><option>KDJ</option><option>RSI</option></select>
-   <select id="sub2" title="副图二"><option selected>VOL</option><option>MACD</option><option>KDJ</option><option>RSI</option></select>
+   <select id="sub1" title="副图一"><option>VOL</option><option selected>MACD</option><option>KDJ</option><option>RSI</option><option>DMI</option><option>OBV</option></select>
+   <select id="sub2" title="副图二"><option selected>VOL</option><option>MACD</option><option>KDJ</option><option>RSI</option><option>DMI</option><option>OBV</option></select>
    <span class="sep"></span>
    <button class="btn" data-draw="h" title="点击价位画水平线">水平线</button>
    <button class="btn" data-draw="t" title="依次点击两点">趋势线</button>
@@ -220,6 +220,8 @@ function quoteSec(){
  <span>布林%b</span><b class="num">${f2(i.pctb)}</b><span>带宽</span><b class="num">${f2(i.bandwidth)}%</b>
  <span>ATR14</span><b class="num">${f2(i.atr14)}</b><span>ATR%</span><b class="num">${f2(i.atr_pct)}%</b>
  <span>量比20</span><b class="num">${f2(i.vol_ratio)}</b><span>量比5</span><b class="num">${f2(i.vol_ratio5)}</b>
+ <span>ADX</span><b class="num">${i.adx??'-'}</b><span>+DI/-DI</span><b class="num">${i.pdi??'-'}/${i.mdi??'-'}</b>
+ <span>OBV净量比</span><b class="num ${cls(i.obv_r20)}">${f2(i.obv_r20)}</b><span></span><b></b>
  ${ret}<span>距高点</span><b class="num ${cls(i.dd_from_high)}">${sg(i.dd_from_high)}</b>
  <span>PE分位</span><b class="num">${i.pe_pct==null?'无':i.pe_pct+'%'}</b></div></div>`;
 }
@@ -404,6 +406,8 @@ function renderChart(){
   else if(kind==='KDJ'){series.push(L('K',b.k,css('--accent'),o),L('D',b.d,css('--blue'),o),L('J',b.j,css('--violet'),o));}
   else if(kind==='RSI'){series.push(L('RSI6',b.rsi6,css('--accent'),Object.assign({markLine:{symbol:'none',silent:true,data:[{yAxis:70},{yAxis:30}],lineStyle:{color:mu,type:'dashed',width:1},label:{color:mu,fontSize:10}}},o)),L('RSI14',b.rsi14,css('--blue'),o));
    Object.assign(ya[gi],{scale:false,min:0,max:100,interval:50});}
+  else if(kind==='DMI'){series.push(L('ADX',b.adx,fg,Object.assign({markLine:{symbol:'none',silent:true,data:[{yAxis:25},{yAxis:20}],lineStyle:{color:mu,type:'dashed',width:1},label:{color:mu,fontSize:10}}},o)),L('+DI',b.pdi,up,o),L('-DI',b.mdi,dn,o));}
+  else if(kind==='OBV'){series.push(L('OBV',b.obv,css('--accent'),o),L('OBV MA20',b.obv_ma20,css('--blue'),o));}
  });
  // 缩放：在最右端时跟随新 K 线，否则保持用户位置
  let sv,ev;

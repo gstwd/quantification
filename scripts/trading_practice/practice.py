@@ -93,7 +93,16 @@ FEATURE_DOC = {
     "pctb": "布林 %b",
     "bandwidth": "布林带宽",
     "atr14": "ATR14",
+    "adx": "ADX14（Wilder 平滑的趋势强度，不分方向；常用 ≥25 有趋势、<20 无趋势作参考）",
+    "pdi": "+DI14（上升方向动量）",
+    "mdi": "−DI14（下降方向动量）",
+    "obv": "能量潮 OBV（从可见第一根 K 线起累计，绝对值无意义，只看方向与背离）",
+    "obv_ma20": "OBV 的 20 日均线",
+    "obv_r20": "近 20 日 OBV 变化 / 近 20 日总量（−1~1，正值表示上涨日量能占优）",
 }
+
+# DMI / ADX 周期：Wilder 原始口径
+DMI_PERIOD = 14
 
 
 # ---------------------------------------------------------------- 数据访问
@@ -383,7 +392,91 @@ def features(state: dict[str, Any], vault: dict[str, Any]) -> pd.DataFrame:
     df["atr14"] = tr.rolling(14).mean()
     df["vol_ratio"] = df["vol"] / df["vol"].shift(1).rolling(20).mean()
     df["vol_ratio5"] = df["vol"] / df["vol"].shift(1).rolling(5).mean()
+    _add_dmi(df, tr)
+    _add_obv(df)
     return df
+
+
+def _add_dmi(df: pd.DataFrame, tr: pd.Series) -> None:
+    """按 Wilder 口径计算 +DI、−DI 与 ADX，写入 df。
+
+    方向动量只取当日高点上移与低点下移中较大且为正的一侧；+DI / −DI 为方向动量与真实波幅
+    的 Wilder 平滑之比，ADX 为 DX 的 Wilder 平滑。递推需要预热，+DI / −DI 前 N 根、ADX 前
+    2N−1 根不输出。
+
+    Args:
+        df: `features` 正在构造的指标表，含 high / low 列。
+        tr: 与 df 对齐的真实波幅序列。
+    """
+    n = DMI_PERIOD
+    up = df["high"].diff()
+    down = -df["low"].diff()
+    plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=df.index)
+    minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=df.index)
+
+    def wilder(s: pd.Series) -> pd.Series:
+        """Wilder 平滑（等价于 alpha=1/N 的指数平均）。"""
+        return s.ewm(alpha=1 / n, adjust=False).mean()
+
+    atr_w = wilder(tr).replace(0, np.nan)
+    pdi = 100 * wilder(plus_dm) / atr_w
+    mdi = 100 * wilder(minus_dm) / atr_w
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
+    adx = wilder(dx.fillna(0.0))
+    pos = pd.Series(range(len(df)), index=df.index)
+    df["pdi"] = pdi.where(pos >= n)
+    df["mdi"] = mdi.where(pos >= n)
+    df["adx"] = adx.where(pos >= 2 * n - 1)
+
+
+def _add_obv(df: pd.DataFrame) -> None:
+    """计算能量潮 OBV、其 20 日均线和近 20 日净量比，写入 df。
+
+    OBV 从第一根 K 线起累计：收涨加当日量、收跌减当日量、平盘不变。起点不同绝对值就不同，
+    所以只用于看方向、均线关系与背离；净量比 = 近 20 日 OBV 变化 / 近 20 日总量，与起点无关。
+
+    Args:
+        df: `features` 正在构造的指标表，含 close / vol 列。
+    """
+    signed = np.sign(df["close"].diff()).fillna(0.0) * df["vol"]
+    df["obv"] = signed.cumsum()
+    df["obv_ma20"] = df["obv"].rolling(20).mean()
+    total = df["vol"].rolling(20).sum().replace(0, np.nan)
+    df["obv_r20"] = signed.rolling(20).sum() / total
+
+
+def trend_volume_lines(df: pd.DataFrame, digits: int = 1) -> list[str]:
+    """`ind` 快照中的 DMI 与 OBV 两行，盘感练习与模拟盘共用。
+
+    Args:
+        df: `features` 的结果。
+        digits: ADX / DI 的小数位。
+
+    Returns:
+        可直接打印的文本行；指标尚在预热期时给出说明。
+    """
+    r = df.iloc[-1]
+    lines: list[str] = []
+    if math.isnan(r.adx):
+        lines.append(f"  DMI  预热中（需要 {2 * DMI_PERIOD - 1} 根 K 线）")
+    else:
+        prev = df.adx.iloc[-6] if len(df) > 5 else float("nan")
+        trend = (
+            ""
+            if math.isnan(prev)
+            else f"（5日前 {prev:.{digits}f}，{'上升' if r.adx > prev else '回落'}）"
+        )
+        side = "+DI 在上" if r.pdi > r.mdi else "−DI 在上"
+        lines.append(
+            f"  DMI  ADX {r.adx:.{digits}f}{trend}  +DI {r.pdi:.{digits}f}  −DI {r.mdi:.{digits}f}"
+            f"  {side}"
+        )
+    if math.isnan(r.obv_ma20):
+        lines.append("  OBV  预热中（需要 20 根 K 线）")
+    else:
+        where = "上方" if r.obv > r.obv_ma20 else "下方"
+        lines.append(f"  OBV  位于 20 日均线{where}  近20日净量比 {r.obv_r20:+.2f}")
+    return lines
 
 
 class Expr:
@@ -532,6 +625,8 @@ def cmd_ind(a: argparse.Namespace) -> None:
     print(f"  ATR14 {r.atr14:.2f}（{r.atr14 / c:.2%}）")
     v5 = df.vol.iloc[-5:].mean() / df.vol.iloc[-25:-5].mean()
     print(f"  量能 当日/前20日均 {r.vol_ratio:.2f}  近5日/前20日 {v5:.2f}")
+    for line in trend_volume_lines(df):
+        print(line)
     rets = "  ".join(
         f"{n}日 {c / df.close.iloc[-1 - n] - 1:+.2%}" for n in (5, 20, 60) if len(df) > n
     )

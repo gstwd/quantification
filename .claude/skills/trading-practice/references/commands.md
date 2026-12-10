@@ -6,7 +6,7 @@
 |---|---|
 | `new [--index C] [--pool broad\|all] [--regime up\|down\|range\|v\|mixed] [--days 40] [--hist 160] [--recent-months 12] [--watch 000001,000300,000852] [--short] [--seed N]` | 开一局 |
 | `show [--n 10]` | 最近 N 根 K 线、同期关注、账户 |
-| `ind` | 指标快照：均线、MACD、RSI、KDJ、布林、ATR、量能、区间位置、PE 分位 |
+| `ind` | 指标快照：均线、MACD、RSI、KDJ、布林、ATR、量能、DMI（ADX、+DI、−DI）、OBV、区间位置、PE 分位 |
 | `levels [--entry P] [--lookback 60] [--zones 4]` | 关键价位：均线与布林、波段高低点、斐波那契回撤/延伸、历史回调深度、合成支撑/阻力区间（距离用 % 和 ATR 表示）、ATR / 吊灯 / 结构止损候选 |
 | `peer 000300,000852` | 同期指数（归一化），同时加入每日关注和图表 |
 | `watch 000001,000300` | 重设每日关注 |

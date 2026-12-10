@@ -1687,6 +1687,8 @@ class TestForecastContextFile:
                 "index.return_20d": 1.2,
                 "index.valuation_percentile": 70.0,
                 'factor.rsi.{"period":14}': 52.0,
+                'factor.trend_regime.{"output":"trend_strength","period":60}': 0.31,
+                'factor.trend_regime.{"output":"range_strength","period":60}': 0.62,
             }
         }
         days = [self._AS_OF - timedelta(days=offset) for offset in range(200, -1, -1)]
@@ -1719,10 +1721,27 @@ class TestForecastContextFile:
             "market.advance_ratio_pct",
             "index.return_20d",
             'factor.rsi.{"period":14}',
+            'factor.trend_regime.{"output":"trend_strength","period":60}',
+            'factor.trend_regime.{"output":"range_strength","period":60}',
         }
         catalog = {f"{item.source}.{item.key}" for item in context.feature_catalog}
         assert "index.valuation_percentile" not in catalog
         assert "market.sentiment_score" not in catalog
+
+    def test_trend_regime_feature_matches_base_rate_dimension(self) -> None:
+        """context 的趋势强度特征与历史基率的趋势分档同口径，横盘强度同窗口一并提供。"""
+        from quant_etf_api.services.market_forecast_service import (
+            _BASE_RATE_DIMENSIONS,
+            _STANDARD_FEATURE_KEYS,
+        )
+
+        trend_key = next(
+            item.feature_key for item in _BASE_RATE_DIMENSIONS if item.name == "trend_strength_60"
+        )
+        assert trend_key in _STANDARD_FEATURE_KEYS
+        assert 'factor.trend_regime.{"output":"range_strength","period":60}' in (
+            _STANDARD_FEATURE_KEYS
+        )
 
     def test_context_file_roundtrip_and_tamper(self) -> None:
         service = self._context_service()

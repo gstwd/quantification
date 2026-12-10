@@ -171,6 +171,10 @@ def snapshot() -> dict[str, Any]:
         "atr_pct": _num(last.atr14 / close * 100),
         "vol_ratio": _num(last.vol_ratio),
         "vol_ratio5": _num(last.vol_ratio5),
+        "adx": _num(last.adx, 1),
+        "pdi": _num(last.pdi, 1),
+        "mdi": _num(last.mdi, 1),
+        "obv_r20": _num(last.obv_r20),
         "ret": {
             n: _num((close / df.close.iloc[-1 - n] - 1) * 100) for n in (5, 20, 60) if len(df) > n
         },
@@ -228,6 +232,11 @@ def snapshot() -> dict[str, Any]:
             "j": _col(df, "j"),
             "rsi6": _col(df, "rsi6"),
             "rsi14": _col(df, "rsi14"),
+            "adx": _col(df, "adx"),
+            "pdi": _col(df, "pdi"),
+            "mdi": _col(df, "mdi"),
+            "obv": _col(df, "obv", 1),
+            "obv_ma20": _col(df, "obv_ma20", 1),
         },
         "ind": ind,
         "account": {

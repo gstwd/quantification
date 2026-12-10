@@ -33,7 +33,16 @@ from typing import Any
 import pandas as pd
 import psycopg
 
-from practice import REPO, DayLabel, db, features, index_names, levels_report, load_bars
+from practice import (
+    REPO,
+    DayLabel,
+    db,
+    features,
+    index_names,
+    levels_report,
+    load_bars,
+    trend_volume_lines,
+)
 
 ROOT = Path(os.environ.get("PAPER_TRADING_ROOT") or REPO / "tmp" / "paper-trading")
 ACC = ROOT / "account"
@@ -1386,6 +1395,8 @@ def cmd_ind(a: argparse.Namespace) -> None:
         f"  BOLL 上 {r.boll_up:.3f} 中 {r.ma20:.3f} 下 {r.boll_low:.3f}  %b {r.pctb:.2f}  带宽 {r.bandwidth:.2%}"
     )
     print(f"  ATR14 {r.atr14:.3f}（{r.atr14 / c:.2%}）  量比 当日/前20日 {r.vol_ratio:.2f}")
+    for line in trend_volume_lines(df):
+        print(line)
     print(
         "  区间涨跌 "
         + "  ".join(f"{n}日 {c / df.close.iloc[-1 - n] - 1:+.2%}" for n in (5, 20, 60, 120))

@@ -57,7 +57,8 @@ description: >
    周 MA10/20/40，最后一根的 `trading_days` 可能不足一周）、`technical_structure`（算法给出的
    趋势线、支撑阻力区、摆动高低点、形态事件、跳空缺口与 TD 序列，`errors` 非空时说明哪部分缺失）、
    `features["000001"]`（RSI、MACD、KDJ、
-   量比、波动率、全市场涨跌家数与成交额等，只含价格与成交类特征）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
+   量比、波动率、60 日趋势环境 `trend_regime` 的趋势强度与横盘强度、全市场涨跌家数与成交额等，
+   只含价格与成交类特征）、`base_rates` 中 000001 的 `next_month`、`path_dates`、`prior_path_forecast`、
    warnings，以及 `style_pairs`（规模轴 上证50/中证1000、风险轴 红利低波/创业板50 的比值
    `recent_ratio_bars`、比值技术结构 `ratio_structure`、阶段变化、250 日高低点距离、`base_rates`、上一版该轴判断
    `prior_view`，以及四条腿各自的 `legs[]`：与上证同口径的 120 根日线、60 根周线和 `technical_structure`）。

@@ -125,6 +125,17 @@ _STANDARD_FEATURE_REFS: list[dict[str, Any]] = [
     },
     {"source": "factor", "key": "volatility", "params": {"period": 20}},
     {"source": "factor", "key": "volume_ratio", "params": {"period": 20}},
+    # 趋势 / 横盘环境：判断趋势类与震荡类信号哪一类有效；趋势强度与历史基率的分档维度同口径
+    {
+        "source": "factor",
+        "key": "trend_regime",
+        "params": {"period": 60, "output": "trend_strength"},
+    },
+    {
+        "source": "factor",
+        "key": "trend_regime",
+        "params": {"period": 60, "output": "range_strength"},
+    },
 ]
 """个人预测 context 的特征清单：只含价格、成交与由二者计算的技术指标（个人预测是纯技术判断）。
 
