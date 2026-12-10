@@ -576,8 +576,37 @@ def _swings(df: pd.DataFrame, start: int) -> tuple[list[int], list[int]]:
     return highs, lows
 
 
+class DayLabel:
+    """关键价位输出中 K 线位置的写法：练习用"第 N 天"（日期隐藏）。
+
+    模拟盘用日期，见 `paper.DateLabel`。
+    """
+
+    def __init__(self, days: Any) -> None:
+        """Args: days: 按行下标排列的练习日编号。"""
+        self.days = list(days)
+
+    def tag(self, i: int) -> str:
+        """紧凑写法，用作价位名称前缀。"""
+        return f"第{self.days[i]}天"
+
+    def wide(self, i: int, width: int = 0) -> str:
+        """带空格的写法，width 为编号右对齐宽度。"""
+        return f"第 {self.days[i]:>{width}} 天"
+
+    def span(self, i: int, j: int) -> str:
+        """两根 K 线之间的区间写法。"""
+        return f"第{self.days[i]}→{self.days[j]}天"
+
+
 def _leg_levels(
-    df: pd.DataFrame, i_from: int, i_to: int, up: bool, tag: str
+    df: pd.DataFrame,
+    i_from: int,
+    i_to: int,
+    up: bool,
+    tag: str,
+    label: DayLabel,
+    dp: int = 2,
 ) -> tuple[str, float, list[tuple[str, float]], list[tuple[str, float]]]:
     """一段行情（i_from 极值 → i_to 极值）的斐波那契回撤与延伸位。
 
@@ -587,27 +616,30 @@ def _leg_levels(
         i_to: 段终点下标。
         up: 是否上涨段。
         tag: 段名称，用于标注价位来源。
+        label: K 线位置写法。
+        dp: 价格显示的小数位数。
 
     Returns:
         (段描述, 段终点价, 回撤位列表, 延伸位列表)，列表元素为 (名称, 价位)。
     """
-    day = df["day"].to_numpy()
     if up:
         a, b = float(df["low"].iloc[i_from]), float(df["high"].iloc[i_to])
     else:
         a, b = float(df["high"].iloc[i_from]), float(df["low"].iloc[i_to])
     rng = b - a
     desc = (
-        f"{tag}：第 {day[i_from]} 天 {a:.2f} → 第 {day[i_to]} 天 {b:.2f}"
-        f"（{'上涨' if up else '下跌'} {abs(rng):.2f} 点，{b / a - 1:+.2%}）"
+        f"{tag}：{label.wide(i_from)} {a:.{dp}f} → {label.wide(i_to)} {b:.{dp}f}"
+        f"（{'上涨' if up else '下跌'} {abs(rng):.{dp}f} 点，{b / a - 1:+.2%}）"
     )
     retr = [(f"{tag}回撤{r:.1%}", b - r * rng) for r in FIB_RATIOS]
     ext = [(f"{tag}延伸{r}", a + r * rng) for r in FIB_EXT]
     return desc, b, retr, ext
 
 
-def _zones(cands: list[tuple[str, float]], atr: float) -> list[tuple[float, float, list[str]]]:
-    """把相距不超过 0.5 ATR、总宽不超过 1 ATR 的价位合并成区间。
+def _zones(
+    cands: list[tuple[str, float]], atr: float, dp: int = 2
+) -> list[tuple[float, float, list[str]]]:
+    """把相距不超过 0.5 ATR、总宽不超过 1 ATR 的价位合并成区间（dp 为价格小数位数）。
 
     Returns:
         [(区间下沿, 区间上沿, 成员说明)]，按价格升序。
@@ -616,9 +648,9 @@ def _zones(cands: list[tuple[str, float]], atr: float) -> list[tuple[float, floa
     for name, v in sorted(cands, key=lambda x: x[1]):
         if zones and v - zones[-1][1] <= 0.5 * atr and v - zones[-1][0] <= atr:
             lo, _, mem = zones[-1]
-            zones[-1] = (lo, v, mem + [f"{name} {v:.2f}"])
+            zones[-1] = (lo, v, mem + [f"{name} {v:.{dp}f}"])
         else:
-            zones.append((v, v, [f"{name} {v:.2f}"]))
+            zones.append((v, v, [f"{name} {v:.{dp}f}"]))
     return zones
 
 
@@ -626,20 +658,54 @@ def cmd_levels(a: argparse.Namespace) -> None:
     """计算支撑/阻力区间与止损候选价位，只用已放出的 K 线。"""
     p, state, vault = load()
     df = features(state, vault)
+    open_idx = None
+    if state["units"] and state.get("pos_open_day") is not None:
+        open_idx = int((df["day"] < state["pos_open_day"]).sum())
+    pos = {
+        "units": state["units"],
+        "avg_cost": state.get("avg_cost"),
+        "stop": state["stop"],
+        "open_idx": open_idx,
+    }
+    title = f"【{state['name']}】第 {int(df['day'].iloc[-1])} 天"
+    levels_report(df, title, a.lookback, a.zones, a.entry, pos, DayLabel(df["day"]))
+
+
+def levels_report(
+    df: pd.DataFrame,
+    title: str,
+    lookback: int,
+    n_zones: int,
+    entry: float | None,
+    pos: dict[str, Any],
+    label: DayLabel,
+    dp: int = 2,
+) -> None:
+    """打印支撑/阻力合成区间与止损候选价位。
+
+    Args:
+        df: `features` 的结果，只含已可见的 K 线。
+        title: 标题前缀（标的与当前位置）。
+        lookback: 回看根数。
+        n_zones: 上下方各展示的合成区间数。
+        entry: 计划入场价，可为 None。
+        pos: 持仓信息：units（数量，空头为负）、avg_cost、stop、open_idx（开仓所在行下标）。
+        label: K 线位置写法。
+        dp: 价格显示的小数位数。
+    """
     r = df.iloc[-1]
     c, atr = float(r.close), float(r.atr14)
     if math.isnan(atr):
         sys.exit("ATR14 尚未形成，无法计算")
-    start = max(0, len(df) - a.lookback)
-    day = df["day"].to_numpy()
+    start = max(0, len(df) - lookback)
 
     def dist(v: float) -> str:
         """价位相对收盘的距离（百分比与 ATR 倍数）。"""
         return f"{v / c - 1:+.2%}（{(v - c) / atr:+.1f} ATR）"
 
     print(
-        f"【{state['name']}】第 {int(r.day)} 天 关键价位  收盘 {c:.2f}"
-        f"  ATR14 {atr:.2f}（{atr / c:.2%}）  回看 {len(df) - start} 根"
+        f"{title} 关键价位  收盘 {c:.{dp}f}"
+        f"  ATR14 {atr:.{dp}f}（{atr / c:.2%}）  回看 {len(df) - start} 根"
     )
     cands: list[tuple[str, float]] = []
 
@@ -650,21 +716,23 @@ def cmd_levels(a: argparse.Namespace) -> None:
     ):  # fmt: skip
         if not math.isnan(v):
             cands.append((name, float(v)))
-            print(f"  {name:<12} {v:9.2f}  {dist(float(v))}")
+            print(f"  {name:<12} {v:9.{dp}f}  {dist(float(v))}")
 
     highs, lows = _swings(df, start)
     win = df.iloc[start:]
     i_hh, i_ll = int(win["high"].idxmax()), int(win["low"].idxmin())
     print("\n波段高低点（左右各 3 根内为极值，最近 3 根不判定）")
     for i in highs[-5:]:
-        cands.append((f"第{day[i]}天高点", float(df.high.iloc[i])))
-        print(f"  高点 第 {day[i]:>4} 天 {df.high.iloc[i]:9.2f}  {dist(float(df.high.iloc[i]))}")
+        cands.append((f"{label.tag(i)}高点", float(df.high.iloc[i])))
+        v = float(df.high.iloc[i])
+        print(f"  高点 {label.wide(i, 4)} {v:9.{dp}f}  {dist(v)}")
     for i in lows[-5:]:
-        cands.append((f"第{day[i]}天低点", float(df.low.iloc[i])))
-        print(f"  低点 第 {day[i]:>4} 天 {df.low.iloc[i]:9.2f}  {dist(float(df.low.iloc[i]))}")
+        cands.append((f"{label.tag(i)}低点", float(df.low.iloc[i])))
+        v = float(df.low.iloc[i])
+        print(f"  低点 {label.wide(i, 4)} {v:9.{dp}f}  {dist(v)}")
     print(
-        f"  回看区间最高 第 {day[i_hh]} 天 {df.high.iloc[i_hh]:.2f}，"
-        f"最低 第 {day[i_ll]} 天 {df.low.iloc[i_ll]:.2f}"
+        f"  回看区间最高 {label.wide(i_hh)} {df.high.iloc[i_hh]:.{dp}f}，"
+        f"最低 {label.wide(i_ll)} {df.low.iloc[i_ll]:.{dp}f}"
     )
     if i_hh not in highs:
         cands.append(("区间最高", float(df.high.iloc[i_hh])))
@@ -683,9 +751,9 @@ def cmd_levels(a: argparse.Namespace) -> None:
             if (i0, i1) != legs[0][:2]:
                 legs.append((i0, i1, from_low, "近段"))
     for i_from, i_to, up, tag in legs:
-        desc, end, retr, ext = _leg_levels(df, i_from, i_to, up, tag)
+        desc, end, retr, ext = _leg_levels(df, i_from, i_to, up, tag, label, dp)
         print(f"  {desc}")
-        print("    " + "  ".join(f"{n.removeprefix(tag)} {v:.2f}" for n, v in retr + ext))
+        print("    " + "  ".join(f"{n.removeprefix(tag)} {v:.{dp}f}" for n, v in retr + ext))
         cands += retr
         # 延伸位只在价格接近段终点时有意义，避免远处的投影挤进合成区间
         if abs(c - end) <= 3 * atr:
@@ -702,51 +770,51 @@ def cmd_levels(a: argparse.Namespace) -> None:
             pulls.append((h1, j, depth))
     if pulls:
         print("\n回看区间内的回调深度（波段高点 → 之后最低点）")
-        print("  " + "  ".join(f"{d:+.2%}（第{day[h]}→{day[j]}天）" for h, j, d in pulls))
+        print("  " + "  ".join(f"{d:+.2%}（{label.span(h, j)}）" for h, j, d in pulls))
         top = float(df.high.iloc[i_hh])
         for h, j, d in pulls[-3:]:
             cands.append((f"按{d:.1%}回调测算", top * (1 + d)))
-        proj = "  ".join(f"{top * (1 + d):.2f}" for _, _, d in pulls[-3:])
-        print(f"  从区间最高 {top:.2f} 按同样幅度回调：{proj}")
+        proj = "  ".join(f"{top * (1 + d):.{dp}f}" for _, _, d in pulls[-3:])
+        print(f"  从区间最高 {top:.{dp}f} 按同样幅度回调：{proj}")
 
-    zones = _zones(cands, atr)
-    sup = [z for z in zones if z[1] < c][::-1][: a.zones]
-    res = [z for z in zones if z[0] > c][: a.zones]
+    zones = _zones(cands, atr, dp)
+    sup = [z for z in zones if z[1] < c][::-1][:n_zones]
+    res = [z for z in zones if z[0] > c][:n_zones]
     here = [z for z in zones if z[0] <= c <= z[1]]
     print("\n合成区间（相距 ≤0.5 ATR 的价位合并，区间宽 ≤1 ATR）")
     for label, zs in (("阻力", res[::-1]), ("所在", here), ("支撑", sup)):
         for lo, hi, mem in zs:
-            span = f"{lo:.2f}" if lo == hi else f"{lo:.2f}–{hi:.2f}"
+            span = f"{lo:.{dp}f}" if lo == hi else f"{lo:.{dp}f}–{hi:.{dp}f}"
             print(f"  {label} {span:<17} {dist(hi if label == '支撑' else lo)}  ← {'；'.join(mem)}")
     if not res:
         print("  上方没有历史价位（处在回看区间新高），阻力只能参考延伸位等投影")
 
-    units = state["units"]
+    units = pos["units"]
     sgn = -1 if units < 0 else 1
     refs = [("收盘", c)]
-    if a.entry:
-        refs.append(("入场价", a.entry))
-    if units and state.get("avg_cost"):
-        refs.append(("持仓均价", float(state["avg_cost"])))
+    if entry:
+        refs.append(("入场价", entry))
+    if units and pos.get("avg_cost"):
+        refs.append(("持仓均价", float(pos["avg_cost"])))
     print(f"\n止损候选（{'空头在上方' if sgn < 0 else '多头在下方'}）")
     for name, ref in refs:
-        stops = "  ".join(f"{k}ATR {ref - sgn * k * atr:.2f}" for k in (1.5, 2, 3))
-        print(f"  {name} {ref:.2f} − k×ATR：{stops}")
-    if units and state.get("pos_open_day") is not None:
-        held = df[df["day"] >= state["pos_open_day"]]
+        stops = "  ".join(f"{k}ATR {ref - sgn * k * atr:.{dp}f}" for k in (1.5, 2, 3))
+        print(f"  {name} {ref:.{dp}f} − k×ATR：{stops}")
+    if units and pos.get("open_idx") is not None:
+        held = df.iloc[pos["open_idx"] :]
         ext = float(held["high"].max()) if sgn > 0 else float(held["low"].min())
         ch = ext - sgn * 3 * atr
         side = "最高" if sgn > 0 else "最低"
         op = "−" if sgn > 0 else "+"
-        print(f"  吊灯止损（持仓以来{side} {ext:.2f} {op} 3ATR）{ch:.2f}  {dist(ch)}")
-    if state["stop"]:
-        print(f"  当前止损 {state['stop']:.2f}  {dist(float(state['stop']))}")
+        print(f"  吊灯止损（持仓以来{side} {ext:.{dp}f} {op} 3ATR）{ch:.{dp}f}  {dist(ch)}")
+    if pos.get("stop"):
+        print(f"  当前止损 {pos['stop']:.{dp}f}  {dist(float(pos['stop']))}")
     for lo, hi, _ in (sup if sgn > 0 else res)[:2]:
         edge = lo if sgn > 0 else hi
-        span = f"{lo:.2f}" if lo == hi else f"{lo:.2f}–{hi:.2f}"
+        span = f"{lo:.{dp}f}" if lo == hi else f"{lo:.{dp}f}–{hi:.{dp}f}"
         print(
             f"  结构参考：{'支撑' if sgn > 0 else '阻力'}区 {span} 外侧 0.5ATR → "
-            f"{edge - sgn * 0.5 * atr:.2f}  {dist(edge - sgn * 0.5 * atr)}"
+            f"{edge - sgn * 0.5 * atr:.{dp}f}  {dist(edge - sgn * 0.5 * atr)}"
         )
 
 

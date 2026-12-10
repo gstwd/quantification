@@ -1,0 +1,4 @@
+interface:
+  display_name: "ETF 模拟盘"
+  short_description: "按真实日期模拟场内 ETF 账户：盘前挂单、收盘结算、周月复盘"
+  default_prompt: "使用 $paper-trading 查看模拟盘持仓并结算。"

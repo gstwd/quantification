@@ -181,11 +181,12 @@ HTTP → api/routers → services → engine
 - `/daily-report` 的“个人预测”页签只读；写入只允许 CLI。`quant-postgres` MCP 不是运行依赖。
 - 个人研究姿态只描述宽基与风险偏好，不生成个股名单、买卖指令、实盘仓位或收益承诺。
 
-### 盘感练习
+### 盘感练习与模拟盘
 
 - 盲测模拟交易练习由技能 `trading-practice`（`.claude/skills/`、`.agents/skills/` 同名）驱动，引擎是独立脚本 `scripts/trading_practice/practice.py`：只读 `index_daily_bar` / `index_valuation`，会话数据写在 git 忽略的 `tmp/trading-practice/`，不新增表、API、CLI 命令或前端页面。交易终端 `scripts/trading_practice/terminal.py` 是同一引擎的本地网页入口（只监听 127.0.0.1，页面操作在进程内转成引擎命令执行），不属于平台 API 或 `apps/web` 页面。
 - 练习期间助手只使用引擎输出，不读会话 `vault.bin`、不查询练习窗口行情；条件推进只用引擎的 `next --until` / `rule`。
 - 练习结果不进入研究台账、N 统计或策略验收，复盘不构成投资建议。
+- 场内 ETF 前向模拟盘由技能 `paper-trading`（两处同名）驱动，引擎是同目录的独立脚本 `scripts/trading_practice/paper.py`（复用 `practice.py` 的指标与关键价位算法）：按真实日期结算，ETF 价格由跟踪指数日线代理（价格指数，不含分红、折溢价与跟踪误差），只读 `index_daily_bar` / `benchmark_index`，不读 ETF 行情、不新增数据源；账户数据写在 git 忽略的 `tmp/paper-trading/`，不新增表、API、CLI 命令或前端页面，不连接券商。委托生效日由引擎按实际下单时刻判定，不倒填、不手改账户文件。模拟盘结果同样不进入研究台账、N 统计或策略验收，不构成投资建议。
 
 ## 编码与测试要求
 
