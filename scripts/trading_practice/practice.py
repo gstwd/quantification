@@ -53,6 +53,10 @@ INIT_CASH = 1_000_000.0
 COMMISSION = 0.00025
 SLIPPAGE = 0.0005
 PRICE_BASE = 1000.0
+# 盈亏比参考线（墨菲《金融市场技术分析》：潜在盈利至少为潜在亏损的 3 倍）
+RR_REF = 3.0
+# 周线按每 5 个已放出的交易日合成，不用真实日历周：节假日造成的短周会泄露时间段
+WEEK = 5
 # 宽基池：历史都早于 2007 年，指数是否存在不会泄露时间段
 BROAD_POOL = ["000001", "000016", "000300", "000905", "000852", "000903"]
 DEFAULT_WATCH = "000001,000300,000852"
@@ -591,10 +595,96 @@ def show(state: dict[str, Any], vault: dict[str, Any], n: int) -> None:
     write_chart(state, vault)
 
 
+def weekly_frame(state: dict[str, Any], vault: dict[str, Any]) -> pd.DataFrame:
+    """把已放出的日线每 5 个交易日合成一根周线，并计算与日线同口径的指标。
+
+    以练习第 1 天为一周的起点向前后对齐；最早不满 5 天的一组丢弃，最后一组可能还没走完。
+    只用已放出的 K 线，不用真实日期。
+
+    Returns:
+        每周一行：week（练习周序号，第 1 周从练习第 1 天开始，历史周为 0 及负数）、first / last
+        （首末练习日）、days（已走天数）、partial（是否未走完），以及 `features` 的全部指标列
+        （均线等周期单位为周）。
+    """
+    c, h = state["cursor"], state["hist"]
+    bars, vols = vault["bars"], vault["vol"]
+    rows, meta = [], []
+    # 第一组从下标 h % WEEK 开始：更早的不满一周的几根丢弃
+    for g in range(-(h // WEEK), (c - 1 - h) // WEEK + 1):
+        lo, hi = h + g * WEEK, min(h + (g + 1) * WEEK, c)
+        seg = bars[lo:hi]
+        rows.append([seg[0][0], max(b[1] for b in seg), min(b[2] for b in seg), seg[-1][3]])
+        meta.append((g + 1, day_no(state, lo), day_no(state, hi - 1), hi - lo, sum(vols[lo:hi])))
+    n = len(rows)
+    df = features({"cursor": n, "hist": n}, {"bars": rows, "vol": [m[4] for m in meta]})
+    df["week"] = [m[0] for m in meta]
+    df["first"] = [m[1] for m in meta]
+    df["last"] = [m[2] for m in meta]
+    df["days"] = [m[3] for m in meta]
+    df["partial"] = df["days"] < WEEK
+    return df.drop(columns="day")
+
+
+def show_weekly(state: dict[str, Any], vault: dict[str, Any], n: int) -> None:
+    """打印最近 n 根周线与账户状态。"""
+    df = weekly_frame(state, vault)
+    print(
+        f"\n{'周':>4} {'练习日':>9} {'开':>9} {'高':>9} {'低':>9} {'收':>9} {'涨跌%':>7}"
+        f" {'周MA5':>9} {'周MA10':>9}"
+    )
+    for _, r in df.tail(n).iterrows():
+        mark = "*" if r.partial else " "
+        span = f"{int(r['first'])}~{int(r['last'])}"
+        print(
+            f"{int(r.week):>4}{mark}{span:>9} {r.open:>9.2f} {r.high:>9.2f} {r.low:>9.2f}"
+            f" {r.close:>9.2f} {r.chg:>7.2f} {r.ma5:>9.2f} {r.ma10:>9.2f}"
+        )
+    r = df.iloc[-1]
+    if r.partial:
+        print(f"* 最后一周还没走完（已走 {int(r.days)}/{WEEK} 天），收盘为最新一天收盘")
+    pos = [
+        f"{k} 周均线{'上方' if r.close > r[f'ma{k}'] else '下方'}"
+        for k in (5, 10, 20)
+        if not math.isnan(r[f"ma{k}"])
+    ]
+    if pos:
+        print("周线收盘位于 " + "、".join(pos))
+    if not math.isnan(r.macd) and len(df) > 1:
+        print(
+            f"周 MACD  DIF {r.dif:.2f}  DEA {r.dea:.2f}  柱 {r.macd:.2f}（上一周 {df.macd.iloc[-2]:.2f}）"
+        )
+    print(f"周线按每 {WEEK} 个交易日合成（不按日历周），周期单位为周。\n")
+    print(status_line(state, vault))
+
+
 def cmd_show(a: argparse.Namespace) -> None:
-    """显示最近 N 根 K 线与状态。"""
+    """显示最近 N 根 K 线（或周线）与状态。"""
     _, state, vault = load()
-    show(state, vault, a.n)
+    if a.weekly:
+        show_weekly(state, vault, a.n)
+    else:
+        show(state, vault, a.n)
+
+
+def cmd_size(a: argparse.Namespace) -> None:
+    """按单笔风险与止损距离反推目标仓位（只计算，不下单）。"""
+    _, state, vault = load()
+    close = cur_close(state, vault)
+    entry = a.entry if a.entry is not None else close
+    risk = parse_pct(a.risk)
+    if a.stop == entry:
+        sys.exit("止损价不能等于入场价")
+    if a.stop > entry and not state["allow_short"]:
+        sys.exit("本局不允许做空：止损价需低于入场价")
+    w, dist, capped = size_for_risk(risk, entry, a.stop)
+    atr = float(features(state, vault).iloc[-1].atr14)
+    a_txt = f"，{abs(entry - a.stop) / atr:.1f} ATR" if not math.isnan(atr) else ""
+    how = "指定" if a.entry is not None else "当前收盘"
+    print(f"单笔风险 {risk:.2%}：入场 {entry:.2f}（{how}），止损 {a.stop}，距离 {dist:.2%}{a_txt}")
+    if capped:
+        print(f"按这个风险需要 {risk / dist:.0%} 仓位，超过满仓，按满仓计")
+    print(f"→ 目标仓位 {w:+.0%}，若止损触发约亏净值 {abs(w) * dist:.2%}（未计跳空与成本）")
+    print(f"下单时用 --target {w:.2f} --stop {a.stop}")
 
 
 def cmd_ind(a: argparse.Namespace) -> None:
@@ -1002,6 +1092,167 @@ def cmd_watch(a: argparse.Namespace) -> None:
     print("每日关注：" + "、".join(state["names"][c] for c in keep))
 
 
+# ---------------------------------------------------------------- 交易计划
+def parse_pct(text: str, flag: str = "--risk") -> float:
+    """解析百分数参数：`1` 或 `1%` 都表示 1%，返回小数。
+
+    Args:
+        text: 命令行输入。
+        flag: 参数名，用于报错。
+
+    Raises:
+        SystemExit: 不是数字或不在 (0, 100] 之间。
+    """
+    try:
+        v = float(text.strip().rstrip("%")) / 100
+    except ValueError:
+        sys.exit(f"{flag} 需要百分数，如 1 或 1%：{text}")
+    if not 0 < v <= 1:
+        sys.exit(f"{flag} 需在 0 到 100 之间（单位 %）")
+    return v
+
+
+def size_for_risk(
+    risk: float, entry: float, stop: float, cap: float = 1.0
+) -> tuple[float, float, bool]:
+    """按单笔风险与止损距离反推目标仓位。
+
+    Args:
+        risk: 止损触发时愿意亏掉的净值比例，如 0.01。
+        entry: 计划入场价。
+        stop: 止损价；低于入场价为多头，高于入场价为空头。
+        cap: 仓位绝对值上限。
+
+    Returns:
+        (目标仓位（负数为空头，向零取整到 1%）, 止损距离占入场价比例, 是否被上限截断)。
+    """
+    dist = abs(entry - stop) / entry
+    need = risk / dist
+    w = math.floor(min(need, cap) * 100 + 1e-9) / 100
+    return (w if stop < entry else -w), dist, need > cap
+
+
+def trade_plan(w: float, ref: float, stop: float | None, tp: float | None) -> dict[str, Any]:
+    """按参考价计算持仓计划的止损距离、单笔风险与盈亏比。
+
+    Args:
+        w: 仓位比例（负数为空头）。
+        ref: 参考价（计划入场价或成交价）。
+        stop: 止损价；None 表示没有止损。
+        tp: 止盈价；None 表示没有目标。
+
+    Returns:
+        {"ref", "stop", "tp", "dist", "risk", "rr"}：dist 为止损距离占参考价比例（止损在盈利一侧时
+        为负）；risk 为止损触发时约亏净值比例；rr 为盈亏比。算不出的项为 None。
+    """
+    side = 1 if w > 0 else -1
+    dist = side * (ref - stop) / ref if stop else None
+    ok = dist is not None and dist > 0
+    rr = side * (tp - ref) / (side * (ref - stop)) if ok and tp else None
+    return {
+        "ref": round(ref, 4),
+        "stop": stop,
+        "tp": tp,
+        "dist": dist,
+        "risk": abs(w) * dist if ok else None,
+        "rr": rr,
+    }
+
+
+def plan_text(plan: dict[str, Any], atr: float | None = None, dp: int = 2) -> str:
+    """交易计划的一句话描述（止损距离、止损触发时的亏损、盈亏比）。"""
+    s, stop, tp, dist = "", plan["stop"], plan["tp"], plan["dist"]
+    if stop is None:
+        s = "没有止损，单笔亏损没有上限"
+    elif dist is None or dist <= 0:
+        s = f"止损 {stop} 在参考价的盈利一侧，成交后会立即触发"
+    else:
+        a = f"，{dist * plan['ref'] / atr:.1f} ATR" if atr and not math.isnan(atr) else ""
+        s = f"止损 {stop}（距 {dist:.2%}{a}），若触发约亏净值 {plan['risk']:.2%}"
+    if tp is None:
+        s += "；没有止盈目标，算不出盈亏比"
+    elif plan["rr"] is not None:
+        low = f"（低于 {RR_REF:g}:1）" if plan["rr"] < RR_REF else ""
+        s += f"；止盈 {tp}，盈亏比 {plan['rr']:.1f}:1{low}"
+    return s + "（未计跳空与成本）"
+
+
+def pyramid_flags(
+    side: int,
+    price: float,
+    avg_cost: float,
+    size: float,
+    layers: list[dict[str, Any]],
+    stop: float | None,
+) -> list[str]:
+    """检查一次加仓是否违反金字塔加仓纪律。
+
+    Args:
+        side: 持仓方向，1 多头 / -1 空头。
+        price: 加仓成交价。
+        avg_cost: 加仓前的持仓均价。
+        size: 本次加仓规模，与 layers 中的 size 同口径（仓位比例或金额）。
+        layers: 本轮持仓此前各层 {"size", "stop"}，第一层为建仓；为空时不检查倒金字塔。
+        stop: 加仓后生效的止损价。
+
+    Returns:
+        违反的项：亏损加仓（加仓价比均价差）、倒金字塔（本层比上一层大）、
+        止损未跟进（没有止损，或止损没有比上一层更靠近盈利方向）。
+    """
+    flags = []
+    if side * (price - avg_cost) < 0:
+        flags.append("亏损加仓")
+    if layers and size > layers[-1]["size"] * (1 + 1e-6):
+        flags.append("倒金字塔")
+    prev = layers[-1]["stop"] if layers else None
+    if stop is None or (prev is not None and side * (stop - prev) <= 0):
+        flags.append("止损未跟进")
+    return flags
+
+
+def after_fill(state: dict[str, Any], t: dict[str, Any], old_units: float, old_avg: float) -> str:
+    """挂单成交、随单止损止盈生效后的计划复核。
+
+    新开仓（含反手）记录初始止损止盈与建仓层；加仓检查金字塔纪律，违反项写入成交记录 flags；
+    持仓有止损时按成交价重算止损距离、单笔风险与盈亏比。
+
+    Args:
+        state: 会话状态（原地修改）。
+        t: `trade_to` 返回的成交记录。
+        old_units: 成交前的持仓数量。
+        old_avg: 成交前的持仓均价。
+
+    Returns:
+        追加到成交事件后的说明（以分号开头），没有时为空串。
+    """
+    new = state["units"]
+    if new == 0:
+        return ""
+    side = 1 if new > 0 else -1
+    notes: list[str] = []
+    if old_units == 0 or np.sign(old_units) != side:
+        state["entry_plan"] = {
+            "day": t["day"],
+            "price": t["price"],
+            "units": abs(new),
+            "stop": state["stop"],
+            "tp": state["tp"],
+        }
+        state["layers"] = [{"size": abs(t["to_w"]), "stop": state["stop"]}]
+    elif abs(new) > abs(old_units):
+        size = abs(t["to_w"] - t["from_w"])
+        layers = state.setdefault("layers", [])
+        flags = pyramid_flags(side, t["price"], old_avg, size, layers, state["stop"])
+        layers.append({"size": size, "stop": state["stop"]})
+        if flags:
+            t["flags"] = flags
+            notes.append("加仓提示：" + "、".join(flags))
+    if state["stop"]:
+        plan = trade_plan(t["to_w"], t["price"], state["stop"], state["tp"])
+        notes.append("按成交价 " + plan_text(plan))
+    return "".join(f"；{n}" for n in notes)
+
+
 # ---------------------------------------------------------------- 交易
 def trade_to(state: dict[str, Any], target_w: float, price: float, day: int, reason: str) -> dict | None:
     """按价格把仓位调到目标比例，扣成本，维护均价、已实现盈亏与完整回合。
@@ -1039,6 +1290,9 @@ def trade_to(state: dict[str, Any], target_w: float, price: float, day: int, rea
     state["costs"] += cost
     if closing:
         # 先结清旧回合（含开平仓成本），再处理反手后的新仓位
+        pnl = state.get("_rt_pnl", 0.0) - state["_rt_cost"]
+        ep = state.get("entry_plan") or {}
+        init_risk = ep["units"] * abs(ep["price"] - ep["stop"]) if ep.get("stop") else 0.0
         state["roundtrips"].append({
             "open_day": state["pos_open_day"],
             "close_day": day,
@@ -1047,10 +1301,16 @@ def trade_to(state: dict[str, Any], target_w: float, price: float, day: int, rea
             "exit": round(price, 2),
             "exit_reason": reason,
             "stop_at_exit": state["stop"],
-            "pnl": state.get("_rt_pnl", 0.0) - state["_rt_cost"],
+            "pnl": pnl,
+            "entry": ep.get("price"),
+            "init_stop": ep.get("stop"),
+            "init_tp": ep.get("tp"),
+            "r_mult": round(pnl / init_risk, 2) if init_risk else None,
         })  # fmt: skip
         state["stop"] = state["tp"] = None
         state["pos_open_day"] = None
+        state["entry_plan"] = None
+        state["layers"] = []
         state["_rt_pnl"] = state["_rt_cost"] = 0.0
     if opening:
         state["avg_cost"] = price
@@ -1111,11 +1371,17 @@ def cmd_order(a: argparse.Namespace) -> None:
     if order and side != np.sign(round(cur_w, 6)):
         # 新开仓 / 反手：止损止盈随订单成交后生效，旧仓位的止损保持到成交
         order["stop"], order["tp"] = a.stop, a.tp
+        plan_stop, plan_tp = new_stop, new_tp
     else:
         if a.stop is not None:
             state["stop"] = new_stop
         if a.tp is not None:
             state["tp"] = new_tp
+        plan_stop, plan_tp = state["stop"], state["tp"]
+    plan = None
+    if side != 0:
+        ref = a.limit if order and a.fill == "limit" else close
+        plan = trade_plan(target, ref, plan_stop, plan_tp)
     state["decisions"].append({
         "day": day,
         "close": close,
@@ -1129,9 +1395,16 @@ def cmd_order(a: argparse.Namespace) -> None:
         "view": a.view,
         "conf": a.conf,
         "note": a.note,
+        "plan": plan,
     })  # fmt: skip
     save(p, state)
     print("已记录。" + status_line(state, vault))
+    if plan:
+        how = "限价" if order and a.fill == "limit" else "当前收盘"
+        atr = float(features(state, vault).iloc[-1].atr14)
+        print(
+            f"交易计划（参考价 {plan['ref']:.2f} {how}，仓位 {target:+.0%}）：{plan_text(plan, atr)}"
+        )
 
 
 def cmd_rule(a: argparse.Namespace) -> None:
@@ -1176,7 +1449,8 @@ def step(state: dict[str, Any], vault: dict[str, Any]) -> list[str]:
     od = state["pending"]
 
     def fill_pending(price: float, why: str) -> None:
-        """成交挂单，并让随单止损止盈生效。"""
+        """成交挂单，让随单止损止盈生效，并复核交易计划。"""
+        old_units, old_avg = state["units"], state["avg_cost"]
         t = trade_to(state, od["target"], price, day, why)
         state["pending"] = None
         if od.get("stop") is not None:
@@ -1184,7 +1458,10 @@ def step(state: dict[str, Any], vault: dict[str, Any]) -> list[str]:
         if od.get("tp") is not None:
             state["tp"] = None if od["tp"] == "none" else float(od["tp"])
         if t:
-            ev.append(f"成交：{why} @ {price:.2f}，仓位 {t['from_w']:+.0%} → {t['to_w']:+.0%}")
+            ev.append(
+                f"成交：{why} @ {price:.2f}，仓位 {t['from_w']:+.0%} → {t['to_w']:+.0%}"
+                + after_fill(state, t, old_units, old_avg)
+            )
 
     if od and od["fill"] == "open":
         fill_pending(o, "开盘市价")
@@ -1338,6 +1615,64 @@ def _counterfactual(state: dict[str, Any], vault: dict[str, Any], rt: dict[str, 
     )
 
 
+def plan_section(rts: list[dict[str, Any]], trades: list[dict[str, Any]]) -> list[str]:
+    """报告「交易计划与加仓」一节：各回合的初始止损止盈、计划盈亏比与实际 R，以及加仓纪律。
+
+    实际 R = 回合盈亏 ÷ 建仓时的初始风险（建仓数量 × 建仓价到初始止损的距离）。
+
+    Args:
+        rts: 完整回合。
+        trades: 成交记录。
+
+    Returns:
+        Markdown 行；没有可统计的回合与加仓时为空列表。
+    """
+    body: list[str] = []
+    known = [r for r in rts if r.get("entry") is not None]
+    if known:
+        rrs = [
+            trade_plan(1 if r["side"] == "long" else -1, r["entry"], r["init_stop"], r["init_tp"])[
+                "rr"
+            ]
+            for r in known
+        ]
+        no_stop = sum(r["init_stop"] is None for r in known)
+        no_tp = sum(r["init_tp"] is None for r in known)
+        low = sum(x is not None and x < RR_REF for x in rrs)
+        body.append(
+            f"- 建仓 {len(known)} 次：没有初始止损 {no_stop} 次，没有止盈目标 {no_tp} 次，"
+            f"计划盈亏比低于 {RR_REF:g}:1 的 {low} 次"
+        )
+        body.append(
+            "\n| 回合（天） | 方向 | 建仓价 | 初始止损 | 初始止盈 | 计划盈亏比 | 离场 | 实际 R | 盈亏 |"
+            "\n|---|---|---|---|---|---|---|---|---|"
+        )
+        for r, rr in zip(known, rrs, strict=True):
+            rr_s = f"{rr:.1f}:1" if rr is not None else "-"
+            rm = r.get("r_mult")
+            rm_s = f"{rm:+.2f}R" if rm is not None else "-"
+            body.append(
+                f"| {r['open_day']}~{r['close_day']} | {'多' if r['side'] == 'long' else '空'} "
+                f"| {r['entry']:.2f} | {r['init_stop'] or '-'} | {r['init_tp'] or '-'} | {rr_s} "
+                f"| {r['exit']:.2f} {r['exit_reason']} | {rm_s} | {r['pnl']:,.0f} |"
+            )
+        body.append("")
+    adds = [t for t in trades if t["from_w"] * t["to_w"] > 0 and abs(t["to_w"]) > abs(t["from_w"])]
+    if adds:
+        cnt = {
+            f: sum(f in t.get("flags", []) for t in adds)
+            for f in ("亏损加仓", "倒金字塔", "止损未跟进")
+        }
+        body.append(f"- 加仓 {len(adds)} 次：" + "，".join(f"{k} {v} 次" for k, v in cnt.items()))
+        for t in adds:
+            if t.get("flags"):
+                body.append(
+                    f"  - 第 {t['day']} 天 @ {t['price']:.2f} 仓位 {t['from_w']:+.0%}→{t['to_w']:+.0%}："
+                    + "、".join(t["flags"])
+                )
+    return ["\n## 交易计划与加仓", *body] if body else []
+
+
 def cmd_report(a: argparse.Namespace) -> None:
     """生成结束后的完整报告（揭晓时间段），写入 report.md 并在状态中保存摘要。"""
     p, state, vault = load()
@@ -1434,6 +1769,7 @@ def cmd_report(a: argparse.Namespace) -> None:
         f"- 止损触发 {sum(t['reason'] == '止损' for t in trades)} 次，"
         f"止盈触发 {sum(t['reason'] == '止盈' for t in trades)} 次"
     )
+    out.extend(plan_section(rts, trades))
     cfs = [x for x in (_counterfactual(state, vault, r) for r in rts) if x]
     if cfs:
         P("\n## 主观离场 vs 机械止损")
@@ -1455,9 +1791,12 @@ def cmd_report(a: argparse.Namespace) -> None:
             else:
                 P(f"- 「{r['name']}」{r['expr']}（第 {r['created_day']} 天设）：未触发")
     P("\n## 交易明细")
-    P("| 天 | 价格 | 仓位 | 原因 |\n|---|---|---|---|")
+    P("| 天 | 价格 | 仓位 | 原因 | 加仓提示 |\n|---|---|---|---|---|")
     for t in trades:
-        P(f"| {t['day']} | {t['price']:.2f} | {t['from_w']:+.0%}→{t['to_w']:+.0%} | {t['reason']} |")
+        P(
+            f"| {t['day']} | {t['price']:.2f} | {t['from_w']:+.0%}→{t['to_w']:+.0%} | {t['reason']} "
+            f"| {'、'.join(t.get('flags', []))} |"
+        )
     P("\n## 决策记录")
     for d in state["decisions"]:
         if d["target"] is None:
@@ -1468,9 +1807,15 @@ def cmd_report(a: argparse.Namespace) -> None:
                 act += f" {d['limit']}"
             if d.get("cond") is not None:
                 act += f"（条件 {d['cond']}）"
+        pl = d.get("plan") or {}
+        plan_s = ""
+        if pl.get("risk") is not None:
+            plan_s += f" 计划风险 {pl['risk']:.2%}"
+        if pl.get("rr") is not None:
+            plan_s += f" 盈亏比 {pl['rr']:.1f}:1"
         P(
             f"- 第{d['day']}天 收盘{d['close']:.2f} 观点 {d['view']}/{d['conf']}  {act}"
-            f"  止损 {d['stop'] or '-'} 止盈 {d['tp'] or '-'}：{d['note']}"
+            f"  止损 {d['stop'] or '-'} 止盈 {d['tp'] or '-'}{plan_s}：{d['note']}"
         )
     text = "\n".join(out)
     (p / "report.md").write_text(text, encoding="utf-8")
@@ -2035,9 +2380,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--watch", default=DEFAULT_WATCH, help="每日自动附带的同期指数")
     x.add_argument("--short", action="store_true", help="允许做空（按股指期货近似）")
     x.add_argument("--seed", type=int, help="随机种子（复现用）")
-    x = sp.add_parser("show", help="最近 N 根 K 线与状态")
+    x = sp.add_parser("show", help="最近 N 根 K 线（或周线）与状态")
     x.add_argument("--n", type=int, default=10)
+    x.add_argument("--weekly", action="store_true", help="看周线（每 5 个交易日合成）")
     sp.add_parser("ind", help="当前技术指标")
+    x = sp.add_parser("size", help="按单笔风险与止损距离反推目标仓位（只计算）")
+    x.add_argument("--risk", required=True, help="止损触发时愿意亏的净值比例，如 1 或 1%%")
+    x.add_argument("--stop", type=float, required=True, help="止损价；高于入场价表示做空")
+    x.add_argument("--entry", type=float, help="计划入场价，缺省为当前收盘")
     x = sp.add_parser("levels", help="支撑/阻力合成区间与止损候选（只用已放出的 K 线）")
     x.add_argument("--entry", type=float, help="计划入场价，额外给出按它计算的 ATR 止损")
     x.add_argument("--lookback", type=int, default=60, help="回看 K 线数（找波段与回调）")

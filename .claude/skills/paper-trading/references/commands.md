@@ -5,12 +5,14 @@
 | 命令 | 作用 |
 |---|---|
 | `init [--cash 1000000] [--commission 0.00005] [--min-fee 0.2] [--slippage 0.0005] [--bench 000300] [--reset]` | 开户；`--reset` 把旧账户归档到 `tmp/paper-trading/archive/<时间>/` |
-| `etf [list]` / `etf add --code C --name N --index I --fee F [--div D] [--ref-price P]` / `etf remove --code C` | ETF 池；有持仓、委托或定投的 ETF 不能重新登记或移除 |
+| `etf [list]` / `etf add --code C --name N --index I --fee F [--div D] [--ref-price P] [--cat 类别]` / `etf remove --code C` / `etf cat --code C --cat 类别` | ETF 池；有持仓、委托或定投的 ETF 不能重新登记或移除，类别随时可改 |
+| `limits [--max-weight 30] [--max-loss 1] [--cat-cap 宽基=80,行业=30] [--clear]` | 组合风险上限（百分数，单项写 `none` 清除）：单只 ETF 占比、单笔止损亏损占总资产、类别占比；只提示，不拒单。不带参数时显示当前上限和按最新收盘的超限情况 |
 | `status` | 结算并显示账户、持仓、待成交委托、定投计划 |
 | `quote` / `quote --code C [--n 10]` | ETF 池 1/5/20/60 日涨跌；单只最近 N 根 K 线 |
 | `ind --code C` | 技术指标快照（口径同盘感练习） |
 | `levels --code C [--entry P] [--lookback 60] [--zones 4]` | 支撑阻力合成区间与止损候选 |
-| `order --code C [--side buy\|sell] (--amount A\|--shares N\|--target W\|--all) [--type open\|limit\|stop\|close] [--price P] [--valid N] [--if-close-above P\|--if-close-below P] [--stop P] [--tp P] [--view long\|short\|neutral] [--conf 1-5] [--note 理由]` | 下单；`--type` 默认 open |
+| `size --code C --risk 1 --stop P [--entry E]` | 按单笔风险（总资产的 %，`1` 与 `1%` 同义）与止损距离反推买入份数，只计算不下单 |
+| `order --code C [--side buy\|sell] (--amount A\|--shares N\|--target W\|--all) [--type open\|limit\|stop\|close] [--price P] [--valid N] [--if-close-above P\|--if-close-below P] [--stop P] [--tp P] [--view long\|short\|neutral] [--conf 1-5] [--note 理由]` | 下单；`--type` 默认 open。买单登记后打印交易计划（预计份数、止损风险、盈亏比）和触碰风险上限的提示 |
 | `protect --code C [--stop P\|none] [--tp P\|none]` | 设置或清除持仓止损止盈 |
 | `orders [--all] [--n 30]` | 待成交委托；`--all` 含已结束的 |
 | `cancel <委托号>` | 撤单 |
@@ -20,7 +22,7 @@
 | `settle` | 只结算并显示状态 |
 | `trades [--since 日期]` | 成交记录 |
 | `note --text 内容` | 交易笔记，进入报告的决策日志 |
-| `report --period week\|month [--key 2026-W50\|2026-12]` | 周报 / 月报，写入 `reports/` |
+| `report --period week\|month [--key 2026-W50\|2026-12]` | 周报 / 月报，写入 `reports/`；含交易计划与加仓统计、成交的计划盈亏比 / 实际 R，设了上限时含「风险上限」一节 |
 
 ## 生效时刻（北京时间，按实际下单时刻判定）
 
@@ -47,3 +49,6 @@
 - 佣金按成交额 × 费率计，单笔不足最低佣金时按最低收；没有印花税。
 - 目标仓位单按当时价位计算差额，差额不足一手时不成交（记为"目标仓位已满足"）。
 - 定投：每周第一根 K 线，或每月 `--day` 日起的第一根 K 线，生成一笔按金额的尾盘买单。
+- 计划复核（只对用户买单）：建仓成交时记录初始止损止盈；加仓成交时检查亏损加仓、倒金字塔（按
+  成交金额比上一层）、止损未跟进；卖出时持仓有初始止损则记实际 R = 每份净盈亏 ÷（建仓价 − 初始
+  止损）。止损止盈取下一交易日起生效的值。

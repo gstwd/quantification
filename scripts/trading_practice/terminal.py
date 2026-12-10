@@ -109,6 +109,26 @@ def _col(df: pd.DataFrame, name: str, nd: int = 2) -> list[float | None]:
     return [_num(v, nd) for v in df[name]]
 
 
+def _series(df: pd.DataFrame) -> dict[str, Any]:
+    """K 线与图表用到的指标列（日线、周线共用）。"""
+    return {
+        "ohlc": [[_num(r.open), _num(r.high), _num(r.low), _num(r.close)] for r in df.itertuples()],
+        "vol": _col(df, "vol", 1),
+        "chg": _col(df, "chg"),
+        "vol_ratio": _col(df, "vol_ratio"),
+        **{f"ma{n}": _col(df, f"ma{n}") for n in (5, 10, 20, 60, 120)},
+        **{
+            k: _col(df, k)
+            for k in (
+                "boll_up", "boll_low", "dif", "dea", "macd", "k", "d", "j",
+                "rsi6", "rsi14", "adx", "pdi", "mdi",
+            )
+        },
+        "obv": _col(df, "obv", 1),
+        "obv_ma20": _col(df, "obv_ma20", 1),
+    }  # fmt: skip
+
+
 def version() -> dict[str, Any]:
     """当前会话 ID 与状态文件修改时间，页面据此判断是否需要刷新。"""
     if not P.CURRENT.exists():
@@ -119,7 +139,7 @@ def version() -> dict[str, Any]:
 
 
 def snapshot() -> dict[str, Any]:
-    """当前会话的可见快照：已放出的 K 线、指标、账户、委托、成交、决策与规则。
+    """当前会话的可见快照：已放出的 K 线与周线、指标、账户、委托、成交、决策与规则。
 
     Returns:
         供页面渲染的字典；没有会话时只含 session=None 与指数列表。
@@ -130,6 +150,7 @@ def snapshot() -> dict[str, Any]:
     p, state, vault = P.load()
     c = state["cursor"]
     df = P.features(state, vault)
+    wk = P.weekly_frame(state, vault)
     last = df.iloc[-1]
     close = float(last.close)
     nav = state["cash"] + state["units"] * close
@@ -213,30 +234,12 @@ def snapshot() -> dict[str, Any]:
         "finished": state["finished"],
         "day": int(last.day),
         "remaining": len(vault["bars"]) - c,
-        "bars": {
-            "day": [int(d) for d in df["day"]],
-            "ohlc": [
-                [_num(r.open), _num(r.high), _num(r.low), _num(r.close)] for r in df.itertuples()
-            ],
-            "vol": _col(df, "vol", 1),
-            "chg": _col(df, "chg"),
-            "vol_ratio": _col(df, "vol_ratio"),
-            **{f"ma{n}": _col(df, f"ma{n}") for n in (5, 10, 20, 60, 120)},
-            "boll_up": _col(df, "boll_up"),
-            "boll_low": _col(df, "boll_low"),
-            "dif": _col(df, "dif"),
-            "dea": _col(df, "dea"),
-            "macd": _col(df, "macd"),
-            "k": _col(df, "k"),
-            "d": _col(df, "d"),
-            "j": _col(df, "j"),
-            "rsi6": _col(df, "rsi6"),
-            "rsi14": _col(df, "rsi14"),
-            "adx": _col(df, "adx"),
-            "pdi": _col(df, "pdi"),
-            "mdi": _col(df, "mdi"),
-            "obv": _col(df, "obv", 1),
-            "obv_ma20": _col(df, "obv_ma20", 1),
+        "bars": {"day": [int(d) for d in df["day"]], **_series(df)},
+        "wbars": {
+            "day": [int(w) for w in wk["week"]],
+            "span": [f"{int(a)}~{int(b)}" for a, b in zip(wk["first"], wk["last"], strict=True)],
+            "partial": bool(wk["partial"].iloc[-1]) if len(wk) else False,
+            **_series(wk),
         },
         "ind": ind,
         "account": {

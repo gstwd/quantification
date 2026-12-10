@@ -297,3 +297,147 @@ def test_report_basic() -> None:
     key, md = paper.build_report(st, "week", None)
     assert key == "2026-W50"
     assert "+5.00%" in md and "A基金" in md and "不构成投资建议" in md
+
+
+# ---------------------------------------------------------------- 交易计划、加仓纪律与风险上限
+def test_buy_plan_risk_and_reward_ratio() -> None:
+    """买入计划：止损距离、本笔与连同原持仓的亏损占比、盈亏比；止损不低于参考价时算不出风险。"""
+    p = paper.buy_plan(100_000.0, 1000, 10.0, 9.5, 11.5, held=1000)
+    assert p["dist"] == pytest.approx(0.05)
+    assert p["risk"] == pytest.approx(0.005)
+    assert p["risk_all"] == pytest.approx(0.01)
+    assert p["rr"] == pytest.approx(3.0)
+    bad = paper.buy_plan(100_000.0, 1000, 10.0, 10.2, None)
+    assert bad["risk"] is None and bad["rr"] is None
+    assert "立即触发" in paper.buy_plan_text(bad)
+    assert "没有止损" in paper.buy_plan_text(paper.buy_plan(100_000.0, 100, 10.0, None, 12.0))
+
+
+def test_size_shares_rounds_down_to_lots() -> None:
+    """按 1% 风险、止损距 0.5 元：1000 / 0.5 = 2000 份；不足一手时为 0。"""
+    assert paper.size_shares(100_000.0, 0.01, 10.0, 9.5) == 2000
+    assert paper.size_shares(100_000.0, 0.01, 10.0, 9.33) == 1400
+    assert paper.size_shares(1_000.0, 0.001, 10.0, 9.0) == 0
+
+
+def test_est_buy_shares_by_mode() -> None:
+    """估算买入份数：按金额、份数、目标仓位；卖单为 0；受可用现金限制。"""
+    st = mk_state()
+    o = buy(st, "2026-12-10 08:00", value=10_000.0)
+    assert paper.est_buy_shares(st, o, 4.0, 100_000.0) == 2500
+    o2 = buy(st, "2026-12-10 08:00", mode="target", value=0.5, side=None)
+    assert paper.est_buy_shares(st, o2, 4.0, 100_000.0) == 12500
+    o3 = buy(st, "2026-12-10 08:00", mode="shares", value=100_000.0)
+    assert paper.est_buy_shares(st, o3, 4.0, 100_000.0) == 25000
+    sell = paper.place_order(
+        st, at("2026-12-10 08:00"), code="A", side="sell", mode="all", value=None, kind="open"
+    )
+    assert paper.est_buy_shares(st, sell, 4.0, 100_000.0) == 0
+
+
+def test_fill_records_initial_plan_and_realized_r() -> None:
+    """建仓记录初始止损止盈；按成交价重算盈亏比；卖出时记实际 R。"""
+    st = mk_state()
+    buy(st, "2026-12-10 08:00", value=40_000.0, stop=3.8, tp=4.6)
+    ev, _ = settle(st, {"A": [bar("2026-12-10", 4.0, 4.0, 4.0, 4.0)]})
+    t = st["trades"][-1]
+    assert t["stop"] == 3.8 and t["tp"] == 4.6 and "flags" not in t
+    assert st["positions"]["A"]["init"] == {"date": "2026-12-10", "price": 4.0, "stop": 3.8, "tp": 4.6}
+    assert any("盈亏比 3.0:1" in m for m in ev)
+    paper.place_order(
+        st, at("2026-12-11 08:00"), code="A", side="sell", mode="all", value=None, kind="open"
+    )
+    ev, _ = settle(
+        st,
+        {"A": [bar("2026-12-10", 4.0, 4.0, 4.0, 4.0), bar("2026-12-11", 4.4, 4.4, 4.4, 4.4)]},
+    )
+    assert st["trades"][-1]["r"] == pytest.approx(2.0)
+    assert any("+2.00R" in m for m in ev)
+
+
+def test_add_flags_pyramid_violations() -> None:
+    """亏损时加仓、加仓金额大于上一层、加仓不跟进止损都会被标记；DCA 买入不检查。"""
+    st = mk_state()
+    buy(st, "2026-12-10 08:00", value=20_000.0, stop=3.6)
+    buy(st, "2026-12-11 08:00", value=30_000.0)
+    ev, _ = settle(
+        st,
+        {"A": [bar("2026-12-10", 4.0, 4.0, 4.0, 4.0), bar("2026-12-11", 3.8, 3.8, 3.8, 3.8)]},
+    )
+    add = st["trades"][-1]
+    assert add["flags"] == ["亏损加仓", "倒金字塔", "止损未跟进"]
+    assert any("加仓提示：亏损加仓、倒金字塔、止损未跟进" in m for m in ev)
+
+
+def test_add_with_raised_stop_and_smaller_size_is_clean() -> None:
+    """盈利时加仓、规模递减并上移止损：不标记。"""
+    st = mk_state()
+    buy(st, "2026-12-10 08:00", value=30_000.0, stop=3.6)
+    buy(st, "2026-12-11 08:00", value=10_000.0, stop=3.9)
+    settle(
+        st,
+        {"A": [bar("2026-12-10", 4.0, 4.0, 4.0, 4.0), bar("2026-12-11", 4.2, 4.2, 4.2, 4.2)]},
+    )
+    assert "flags" not in st["trades"][-1]
+    assert [x["stop"] for x in st["positions"]["A"]["layers"]] == [3.6, 3.9]
+
+
+def test_limit_breaches_by_weight_and_category() -> None:
+    """单只占比与类别占比超限；only 只看指定 ETF 及其类别。"""
+    st = mk_state(codes=("A", "B"))
+    st["etfs"]["A"]["cat"] = "宽基"
+    st["etfs"]["B"]["cat"] = "行业"
+    st["limits"] = {"max_weight": 0.3, "max_loss": None, "cats": {"行业": 0.2}}
+    hits = paper.limit_breaches(st, {"A": 40_000.0, "B": 25_000.0}, 100_000.0)
+    assert [k for k, _ in hits] == ["A", "类别:行业"]
+    only_b = paper.limit_breaches(st, {"A": 40_000.0, "B": 25_000.0}, 100_000.0, only="B")
+    assert [k for k, _ in only_b] == ["类别:行业"]
+
+
+def test_buy_warnings_include_single_trade_loss() -> None:
+    """单笔止损亏损超过上限、没有止损时都给提示。"""
+    st = mk_state()
+    st["limits"] = {"max_weight": None, "max_loss": 0.005, "cats": {}}
+    plan = paper.buy_plan(100_000.0, 2000, 10.0, 9.0, None)
+    assert any("超过单笔上限" in w for w in paper.buy_warnings(st, {}, 100_000.0, "A", 20_000.0, plan))
+    none = paper.buy_plan(100_000.0, 2000, 10.0, None, None)
+    assert any("没有有效止损" in w for w in paper.buy_warnings(st, {}, 100_000.0, "A", 20_000.0, none))
+
+
+def test_close_limit_breach_logged_daily_event_once() -> None:
+    """收盘持仓超限每天记入 limit_log，事件只在新出现时记一次；周报统计超限天数。"""
+    st = mk_state()
+    st["limits"] = {"max_weight": 0.3, "max_loss": None, "cats": {}}
+    buy(st, "2026-12-10 08:00", value=40_000.0)
+    ev, _ = settle(
+        st,
+        {"A": [bar("2026-12-10", 4.0, 4.0, 4.0, 4.0), bar("2026-12-11", 4.0, 4.0, 4.0, 4.0)]},
+    )
+    closes = [x for x in st["limit_log"] if x["kind"] == "close"]
+    assert [x["date"] for x in closes] == ["2026-12-10", "2026-12-11"]
+    assert sum("风险上限" in m for m in ev) == 1
+    _, md = paper.build_report(st, "week", None)
+    assert "## 风险上限" in md and "收盘持仓超限 2 天" in md and "单只 ≤ 30%" in md
+
+
+def test_report_plan_stats_and_r_column() -> None:
+    """周报统计用户买单的止损 / 止盈 / 盈亏比与加仓违反项，成交表给出计划盈亏比。"""
+    st = mk_state()
+    buy(st, "2026-12-10 08:00", value=20_000.0, stop=3.8, tp=4.4)
+    buy(st, "2026-12-11 08:00", value=30_000.0)
+    settle(
+        st,
+        {"A": [bar("2026-12-10", 4.0, 4.0, 4.0, 4.0), bar("2026-12-11", 3.9, 3.9, 3.9, 3.9)]},
+    )
+    _, md = paper.build_report(st, "week", None)
+    assert "用户买入 2 笔：没有止损 0 笔，没有止盈目标 0 笔，计划盈亏比低于 3:1 的 1 笔" in md
+    assert "加仓违反纪律 1 笔：亏损加仓 1，倒金字塔 1，止损未跟进 1" in md
+    assert "计划 2.0:1" in md and "计划 5.0:1" in md
+
+
+def test_etf_category_falls_back_to_default_pool() -> None:
+    """没登记类别的内置 ETF 取内置池类别，其他为未分类。"""
+    st = mk_state()
+    st["etfs"]["512890"] = {"name": "红利低波ETF"}
+    assert paper.etf_cat(st, "512890") == "策略"
+    assert paper.etf_cat(st, "A") == "未分类"

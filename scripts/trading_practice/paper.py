@@ -35,12 +35,15 @@ import psycopg
 
 from practice import (
     REPO,
+    RR_REF,
     DayLabel,
     db,
     features,
     index_names,
     levels_report,
     load_bars,
+    parse_pct,
+    pyramid_flags,
     trend_volume_lines,
 )
 
@@ -62,16 +65,18 @@ STATUS_CN = {
     "rejected": "已拒绝",
 }
 
-# 内置 ETF 池：代码 → (名称, 跟踪指数, 年费率 %)。费率为管理费 + 托管费的估计值。
-DEFAULT_POOL: dict[str, tuple[str, str, float]] = {
-    "510300": ("沪深300ETF", "000300", 0.20),
-    "510050": ("上证50ETF", "000016", 0.20),
-    "510500": ("中证500ETF", "000905", 0.20),
-    "512100": ("中证1000ETF", "000852", 0.20),
-    "588000": ("科创50ETF", "000688", 0.20),
-    "159949": ("创业板50ETF", "399673", 0.20),
-    "512890": ("红利低波ETF", "H30269", 0.20),
+# 内置 ETF 池：代码 → (名称, 跟踪指数, 年费率 %, 类别)。费率为管理费 + 托管费的估计值。
+DEFAULT_POOL: dict[str, tuple[str, str, float, str]] = {
+    "510300": ("沪深300ETF", "000300", 0.20, "宽基"),
+    "510050": ("上证50ETF", "000016", 0.20, "宽基"),
+    "510500": ("中证500ETF", "000905", 0.20, "宽基"),
+    "512100": ("中证1000ETF", "000852", 0.20, "宽基"),
+    "588000": ("科创50ETF", "000688", 0.20, "宽基"),
+    "159949": ("创业板50ETF", "399673", 0.20, "宽基"),
+    "512890": ("红利低波ETF", "H30269", 0.20, "策略"),
 }
+# 组合风险上限用到的 ETF 类别（自由填写，这里只是建议写法）
+CAT_HINT = "宽基 / 行业 / 主题 / 策略 / 海外 / 商品 / 债券"
 
 DISCLAIMER = (
     "ETF 价格由跟踪指数代理：指数为价格指数，未登记股息率时不含分红（宽基约低估 1–3%/年，"
@@ -220,6 +225,8 @@ def new_state(
         "flows": [],
         "notes": [],
         "events": [],
+        "limits": {"max_weight": None, "max_loss": None, "cats": {}},
+        "limit_log": [],
         "nav": [
             {
                 "date": last_settled,
@@ -243,7 +250,13 @@ def _new_id(state: dict[str, Any], prefix: str) -> str:
 
 
 def make_etf(
-    name: str, index: str, fee: float, div: float, scale: float, base_date: str
+    name: str,
+    index: str,
+    fee: float,
+    div: float,
+    scale: float,
+    base_date: str,
+    cat: str = "未分类",
 ) -> dict[str, Any]:
     """组装一条 ETF 登记信息。"""
     return {
@@ -253,7 +266,16 @@ def make_etf(
         "div": div,
         "scale": scale,
         "base_date": base_date,
+        "cat": cat,
     }
+
+
+def etf_cat(state: dict[str, Any], code: str) -> str:
+    """ETF 类别；没登记类别的内置 ETF 取内置池的类别。"""
+    cat = state["etfs"][code].get("cat")
+    if cat:
+        return cat
+    return DEFAULT_POOL[code][3] if code in DEFAULT_POOL else "未分类"
 
 
 # ---------------------------------------------------------------- 委托
@@ -515,6 +537,191 @@ def plan_rebalance(
     ]
 
 
+# ---------------------------------------------------------------- 交易计划与风险上限
+def eff_protect(pos: dict[str, Any] | None, key: str) -> float | None:
+    """持仓从下一根 K 线起生效的止损（key="stop"）或止盈（key="tp"）：有待生效设置时取待生效值。"""
+    if not pos:
+        return None
+    pend = pos.get("pending")
+    if pend and pend[key] != "keep":
+        return pend[key]
+    return pos[key]
+
+
+def buy_plan(
+    equity: float,
+    shares: int,
+    ref: float,
+    stop: float | None,
+    tp: float | None,
+    held: int = 0,
+) -> dict[str, Any]:
+    """一笔买入的计划：止损距离、止损触发时的亏损占总资产比例与盈亏比。
+
+    Args:
+        equity: 总资产。
+        shares: 本笔买入份数。
+        ref: 参考价（计划成交价或实际成交价）。
+        stop: 止损价；None 表示没有止损。
+        tp: 止盈价；None 表示没有目标。
+        held: 本笔之前已有的持仓份数。
+
+    Returns:
+        {"ref", "shares", "stop", "tp", "dist", "risk", "risk_all", "rr"}：dist 为止损距离占参考价
+        比例（止损不低于参考价时为非正数）；risk 为本笔、risk_all 为连同原持仓在止损触发时约亏
+        总资产比例；rr 为盈亏比。算不出的项为 None。
+    """
+    ok = stop is not None and stop < ref and equity > 0
+    return {
+        "ref": round(ref, 3),
+        "shares": shares,
+        "stop": stop,
+        "tp": tp,
+        "dist": (ref - stop) / ref if stop is not None else None,
+        "risk": shares * (ref - stop) / equity if ok else None,
+        "risk_all": (shares + held) * (ref - stop) / equity if ok and held else None,
+        "rr": (tp - ref) / (ref - stop) if ok and tp is not None else None,
+    }
+
+
+def buy_plan_text(plan: dict[str, Any]) -> str:
+    """买入计划的一句话描述。"""
+    stop, tp = plan["stop"], plan["tp"]
+    if stop is None:
+        s = "没有止损，单笔亏损没有上限"
+    elif plan["dist"] <= 0:
+        s = f"止损 {stop:.3f} 不低于参考价，成交后会立即触发"
+    else:
+        s = f"止损 {stop:.3f}（距 {plan['dist']:.2%}），本笔若触发约亏总资产 {plan['risk']:.2%}"
+        if plan["risk_all"] is not None:
+            s += f"，连同原持仓约亏 {plan['risk_all']:.2%}"
+    if tp is None:
+        s += "；没有止盈目标，算不出盈亏比"
+    elif plan["rr"] is not None:
+        low = f"（低于 {RR_REF:g}:1）" if plan["rr"] < RR_REF else ""
+        s += f"；止盈 {tp:.3f}，盈亏比 {plan['rr']:.1f}:1{low}"
+    return s + "（未计跳空与成本）"
+
+
+def est_buy_shares(state: dict[str, Any], o: dict[str, Any], ref: float, equity: float) -> int:
+    """按参考价估算一笔委托会买入的份数（受可用现金限制）；不是买入时返回 0。"""
+    cfg = state["config"]
+    pos = state["positions"].get(o["code"])
+    if o["mode"] == "amount":
+        want = lots(o["value"] / (ref * (1 + cfg["commission"])))
+    elif o["mode"] == "shares" and o["side"] == "buy":
+        want = int(o["value"])
+    elif o["mode"] == "target":
+        want = lots((o["value"] * equity - (pos["shares"] if pos else 0) * ref) / ref)
+    else:
+        return 0
+    return min(want, lots(state["cash"] / (ref * (1 + cfg["commission"]))))
+
+
+def limit_breaches(
+    state: dict[str, Any], values: dict[str, float], equity: float, only: str | None = None
+) -> list[tuple[str, str]]:
+    """按持仓市值检查组合风险上限：单只 ETF 占比与各类别占比。
+
+    Args:
+        state: 账户（读取 limits 与 ETF 类别）。
+        values: 代码 → 市值。
+        equity: 总资产。
+        only: 只检查这只 ETF 及其所属类别；None 检查全部。
+
+    Returns:
+        [(键, 说明)]：键为 ETF 代码或 `类别:<类别>`；没设上限或没超限时为空。
+    """
+    lim = state.get("limits") or {}
+    if equity <= 0:
+        return []
+    out: list[tuple[str, str]] = []
+    mw = lim.get("max_weight")
+    if mw is not None:
+        for c, v in values.items():
+            if (only is None or c == only) and v / equity > mw + 1e-9:
+                name = state["etfs"][c]["name"]
+                out.append((c, f"{name} 占 {v / equity:.1%}，超过单只上限 {mw:.0%}"))
+    by_cat: dict[str, float] = defaultdict(float)
+    for c, v in values.items():
+        by_cat[etf_cat(state, c)] += v
+    for cat, cap in (lim.get("cats") or {}).items():
+        if only is not None and cat != etf_cat(state, only):
+            continue
+        share = by_cat.get(cat, 0.0) / equity
+        if share > cap + 1e-9:
+            out.append((f"类别:{cat}", f"{cat}类 占 {share:.1%}，超过类别上限 {cap:.0%}"))
+    return out
+
+
+def buy_warnings(
+    state: dict[str, Any],
+    values: dict[str, float],
+    equity: float,
+    code: str,
+    add_value: float,
+    plan: dict[str, Any],
+) -> list[str]:
+    """一笔买入成交后会触碰的风险上限（只提示，不拒单）。
+
+    Args:
+        state: 账户。
+        values: 代码 → 当前市值。
+        equity: 总资产。
+        code: 买入的 ETF。
+        add_value: 预计买入市值。
+        plan: `buy_plan` 的结果。
+
+    Returns:
+        提示说明列表。
+    """
+    after = dict(values)
+    after[code] = after.get(code, 0.0) + add_value
+    out = [m for _, m in limit_breaches(state, after, equity, only=code)]
+    ml = (state.get("limits") or {}).get("max_loss")
+    if ml is not None:
+        if plan["risk"] is None:
+            out.append(f"没有有效止损，无法把单笔亏损控制在 {ml:.2%} 以内")
+        elif plan["risk"] > ml + 1e-9:
+            out.append(f"本笔止损触发约亏 {plan['risk']:.2%}，超过单笔上限 {ml:.2%}")
+    return out
+
+
+def log_limits(
+    state: dict[str, Any],
+    d: str,
+    kind: str,
+    ref: str | None,
+    msgs: list[str],
+    keys: list[str] | None = None,
+) -> None:
+    """记录一次超限，供周报月报统计。
+
+    Args:
+        state: 账户（原地修改）。
+        d: 日期（下单日或结算日）。
+        kind: order 下单时 / close 收盘持仓。
+        ref: 委托编号或 rebalance；收盘检查为 None。
+        msgs: 超限说明；为空时不记录。
+        keys: 收盘检查的超限键，用于判断哪些是新出现的超限。
+    """
+    if msgs:
+        rec = {"date": d, "kind": kind, "ref": ref, "msgs": msgs, "keys": keys or []}
+        state.setdefault("limit_log", []).append(rec)
+
+
+def size_shares(equity: float, risk: float, entry: float, stop: float) -> int:
+    """按单笔风险与止损距离反推买入份数（整手，向下取整）。
+
+    Args:
+        equity: 总资产。
+        risk: 止损触发时愿意亏掉的总资产比例，如 0.01。
+        entry: 计划入场价。
+        stop: 止损价（需低于入场价）。
+    """
+    return lots(risk * equity / (entry - stop))
+
+
 # ---------------------------------------------------------------- 结算
 class _Day:
     """单个交易日的撮合上下文。"""
@@ -568,6 +775,43 @@ def _side_of(state: dict[str, Any], o: dict[str, Any], day: _Day, col: int) -> s
     return "buy" if diff > 0 else "sell"
 
 
+def _review_buy(
+    state: dict[str, Any],
+    pos: dict[str, Any],
+    day: _Day,
+    px: float,
+    n: int,
+    old_shares: int,
+    old_avg: float,
+    col: int,
+) -> tuple[dict[str, Any], str]:
+    """用户买单成交后的计划复核。
+
+    新建仓记录初始止损止盈与建仓层；加仓检查金字塔纪律（层规模按成交金额）；有止损时按成交价
+    重算止损距离、单笔风险与盈亏比。止损止盈取下一根 K 线起生效的值。
+
+    Returns:
+        (写入成交记录的字段 stop / tp / flags, 追加到成交事件的说明)。
+    """
+    stop, tp = eff_protect(pos, "stop"), eff_protect(pos, "tp")
+    fields: dict[str, Any] = {"stop": stop, "tp": tp}
+    notes: list[str] = []
+    if old_shares == 0:
+        pos["init"] = {"date": day.d, "price": px, "stop": stop, "tp": tp}
+        pos["layers"] = [{"size": n * px, "stop": stop}]
+    else:
+        layers = pos.setdefault("layers", [])
+        flags = pyramid_flags(1, px, old_avg, n * px, layers, stop)
+        layers.append({"size": n * px, "stop": stop})
+        if flags:
+            fields["flags"] = flags
+            notes.append("加仓提示：" + "、".join(flags))
+    if stop is not None:
+        plan = buy_plan(_equity(state, day, col), n, px, stop, tp, old_shares)
+        notes.append("按成交价 " + buy_plan_text(plan))
+    return fields, "".join(f"；{x}" for x in notes)
+
+
 def _execute(
     state: dict[str, Any],
     o: dict[str, Any] | None,
@@ -582,6 +826,8 @@ def _execute(
     shares_hint: int | None = None,
 ) -> bool:
     """按价格成交一笔委托（或止损止盈），维护现金、持仓、成本与成交记录。
+
+    用户买单成交后复核交易计划（`_review_buy`）；卖出时持仓有初始止损则记录实际 R。
 
     Args:
         state: 账户（原地修改）。
@@ -603,6 +849,8 @@ def _execute(
     px = round(raw * (1 + s) if side == "buy" else raw * (1 - s), 3)
     pos = state["positions"].get(code)
     name = state["etfs"][code]["name"]
+    fields: dict[str, Any] = {}
+    extra = ""
 
     def reject(why: str) -> bool:
         """拒单并记事件。"""
@@ -632,6 +880,8 @@ def _execute(
         amount = n * px
         fee = fee_of(cfg, amount)
         state["cash"] -= amount + fee
+        old_shares = pos["shares"] if pos else 0
+        old_avg = pos["cost"] / pos["shares"] if pos else 0.0
         if pos is None:
             pos = {
                 "shares": 0,
@@ -654,6 +904,8 @@ def _execute(
             pend["from"] = next_day(day.d)
             pos["pending"] = pend
         realized = 0.0
+        if o["source"] == "user":
+            fields, extra = _review_buy(state, pos, day, px, n, old_shares, old_avg, col)
     else:
         sellable = (pos["shares"] if pos else 0) - day.bought[code]
         if sellable <= 0:
@@ -677,6 +929,11 @@ def _execute(
         fee = fee_of(cfg, amount)
         avg = pos["cost"] / pos["shares"]
         realized = amount - fee - avg * n
+        init = pos.get("init") or {}
+        if init.get("stop") is not None and init["price"] > init["stop"]:
+            # 实际 R：每份净盈亏 ÷ 建仓时每份初始风险（建仓价到初始止损）
+            fields["r"] = round(realized / n / (init["price"] - init["stop"]), 2)
+            extra = f"，实际 {fields['r']:+.2f}R"
         state["cash"] += amount - fee
         pos["cost"] -= avg * n
         pos["shares"] -= n
@@ -701,11 +958,12 @@ def _execute(
             "pre5": day.pre_ret(code, 5),
             "pre20": day.pre_ret(code, 20),
             "source": "protect" if o is None else o["source"],
+            **fields,
         }
     )
     verb = "买入" if side == "buy" else "卖出"
     oid = f"委托 {o['id']} " if o is not None else ""
-    day.ev.append(f"{oid}{reason}{verb} {name} {n} 份 @ {px:.3f}，费用 {fee:.2f}")
+    day.ev.append(f"{oid}{reason}{verb} {name} {n} 份 @ {px:.3f}，费用 {fee:.2f}{extra}")
     return True
 
 
@@ -864,6 +1122,19 @@ def _process_day(state: dict[str, Any], day: _Day) -> None:
                 )
 
 
+def _check_close_limits(
+    state: dict[str, Any], day: _Day, pv: dict[str, float], equity: float
+) -> None:
+    """收盘后检查组合风险上限：超限的记入 limit_log，新出现的超限记一条事件。"""
+    hits = limit_breaches(state, pv, equity)
+    if not hits:
+        return
+    prev = next((x for x in reversed(state.get("limit_log", [])) if x["kind"] == "close"), None)
+    prev_keys = set(prev["keys"]) if prev and prev["date"] == state["last_settled"] else set()
+    log_limits(state, day.d, "close", None, [m for _, m in hits], [k for k, _ in hits])
+    day.ev.extend(f"风险上限：{m}" for k, m in hits if k not in prev_keys)
+
+
 def settle_bars(
     state: dict[str, Any],
     bars: dict[str, list[list[Any]]],
@@ -899,6 +1170,7 @@ def settle_bars(
         _process_day(state, day)
         pv = {c: round(p["shares"] * rows[c][4], 2) for c, p in state["positions"].items()}
         equity = state["cash"] + sum(pv.values())
+        _check_close_limits(state, day, pv, equity)
         state["nav"].append(
             {
                 "date": d,
@@ -1130,6 +1402,80 @@ def _max_dd(vals: list[float]) -> float:
     return dd
 
 
+def _trade_r(t: dict[str, Any]) -> str:
+    """成交表里的计划盈亏比（买入）或实际 R（卖出）。"""
+    if t["side"] == "sell":
+        return f"实际 {t['r']:+.2f}R" if t.get("r") is not None else "-"
+    stop, tp = t.get("stop"), t.get("tp")
+    if stop is None or tp is None or stop >= t["price"]:
+        return "-"
+    return f"计划 {(tp - t['price']) / (t['price'] - stop):.1f}:1"
+
+
+def _plan_stats(trades: list[dict[str, Any]]) -> list[str]:
+    """行为统计中的交易计划与加仓纪律（只看用户买单；早于计划复核记录的成交不计）。"""
+    buys = [t for t in trades if t["side"] == "buy" and t["source"] == "user" and "stop" in t]
+    out: list[str] = []
+    if buys:
+        no_stop = sum(t["stop"] is None for t in buys)
+        no_tp = sum(t["tp"] is None for t in buys)
+        low = sum(
+            t["stop"] is not None
+            and t["tp"] is not None
+            and t["stop"] < t["price"]
+            and (t["tp"] - t["price"]) / (t["price"] - t["stop"]) < RR_REF
+            for t in buys
+        )
+        out.append(
+            f"- 用户买入 {len(buys)} 笔：没有止损 {no_stop} 笔，没有止盈目标 {no_tp} 笔，"
+            f"计划盈亏比低于 {RR_REF:g}:1 的 {low} 笔\n"
+        )
+        flagged = [t for t in buys if t.get("flags")]
+        if flagged:
+            cnt = {
+                f: sum(f in t["flags"] for t in flagged)
+                for f in ("亏损加仓", "倒金字塔", "止损未跟进")
+            }
+            out.append(
+                f"- 加仓违反纪律 {len(flagged)} 笔："
+                + "，".join(f"{k} {v}" for k, v in cnt.items())
+                + "\n"
+            )
+    rs = [t["r"] for t in trades if t["side"] == "sell" and t.get("r") is not None]
+    if rs:
+        out.append(
+            f"- 有初始止损的卖出 {len(rs)} 笔，实际 R："
+            + "、".join(f"{r:+.2f}" for r in rs)
+            + f"（平均 {sum(rs) / len(rs):+.2f}R）\n"
+        )
+    return out
+
+
+def _limit_section(state: dict[str, Any], d0: str, d1: str) -> list[str]:
+    """报告「风险上限」一节：当前上限、下单时超限与收盘持仓超限天数。"""
+    lim = state.get("limits") or {}
+    logs = [x for x in state.get("limit_log", []) if d0 <= x["date"] <= d1]
+    if not logs and not (lim.get("max_weight") or lim.get("max_loss") or lim.get("cats")):
+        return []
+    mw, ml, cats = lim.get("max_weight"), lim.get("max_loss"), lim.get("cats") or {}
+    parts = []
+    if mw is not None:
+        parts.append(f"单只 ≤ {mw:.0%}")
+    if ml is not None:
+        parts.append(f"单笔止损亏损 ≤ {ml:.2%}")
+    parts += [f"{k}类 ≤ {v:.0%}" for k, v in cats.items()]
+    out = ["\n## 风险上限\n\n", f"- 当前上限：{'，'.join(parts) or '未设'}\n"]
+    orders = [x for x in logs if x["kind"] == "order"]
+    closes = [x for x in logs if x["kind"] == "close"]
+    out.append(f"- 下单时超限 {len(orders)} 次\n")
+    for x in orders:
+        out.append(f"  - {x['date']} {x['ref']}：{'；'.join(x['msgs'])}\n")
+    out.append(f"- 收盘持仓超限 {len(closes)} 天\n")
+    if closes:
+        out.append(f"  - 最近一次 {closes[-1]['date']}：{'；'.join(closes[-1]['msgs'])}\n")
+    return out
+
+
 def build_report(state: dict[str, Any], period: str, key: str | None) -> tuple[str, str]:
     """生成周报或月报 Markdown。
 
@@ -1188,16 +1534,18 @@ def build_report(state: dict[str, Any], period: str, key: str | None) -> tuple[s
             )
     if in_p:
         P.append(
-            "\n## 成交\n\n| 日期 | ETF | 方向 | 份数 | 价格 | 金额 | 费用 | 原因 | 前5日 | 前20日 |\n"
+            "\n## 成交\n\n| 日期 | ETF | 方向 | 份数 | 价格 | 金额 | 费用 | 原因 | 前5日 | 前20日"
+            " | 计划 / 实际 R | 加仓提示 |\n"
         )
-        P.append("|---|---|---|---|---|---|---|---|---|---|\n")
+        P.append("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for t in in_p:
             p5 = "-" if t["pre5"] is None else f"{t['pre5']:+.2%}"
             p20 = "-" if t["pre20"] is None else f"{t['pre20']:+.2%}"
             P.append(
                 f"| {t['date']} | {state['etfs'][t['code']]['name']} | "
                 f"{'买' if t['side'] == 'buy' else '卖'} | {t['shares']} | {t['price']:.3f} | "
-                f"{t['amount']:,.2f} | {t['fee']:.2f} | {t['reason']} | {p5} | {p20} |\n"
+                f"{t['amount']:,.2f} | {t['fee']:.2f} | {t['reason']} | {p5} | {p20} "
+                f"| {_trade_r(t)} | {'、'.join(t.get('flags', []))} |\n"
             )
     buys = [t for t in in_p if t["side"] == "buy" and t["pre20"] is not None]
     placed = [
@@ -1211,6 +1559,7 @@ def build_report(state: dict[str, Any], period: str, key: str | None) -> tuple[s
             f"- 买入 {len(buys)} 笔：前 20 日涨超 5%（追涨）{chase} 笔，跌超 5%（低吸）{dip} 笔，"
             f"其余 {len(buys) - chase - dip} 笔\n"
         )
+    P.extend(_plan_stats(in_p))
     stops = [t for t in in_p if t["source"] == "protect"]
     P.append(
         f"- 止损 / 止盈执行 {sum(t['reason'] == '止损' for t in stops)} / "
@@ -1226,6 +1575,7 @@ def build_report(state: dict[str, Any], period: str, key: str | None) -> tuple[s
             + "，".join(f"{STATUS_CN[k]} {v}" for k, v in cnt.items())
             + "\n"
         )
+    P.extend(_limit_section(state, d0, d1))
     decisions = [o for o in placed if o["view"] or o["note"]]
     notes = [n for n in state["notes"] if d0 <= n["at"][:10] <= d1]
     if decisions or notes:
@@ -1267,8 +1617,8 @@ def cmd_init(a: argparse.Namespace) -> None:
     last = row[0].isoformat()
     bench_close = fetch_bench(conn, a.bench, last)[last]
     etfs = {
-        code: make_etf(name, idx, fee, 0.0, 0.001, last)
-        for code, (name, idx, fee) in DEFAULT_POOL.items()
+        code: make_etf(name, idx, fee, 0.0, 0.001, last, cat)
+        for code, (name, idx, fee, cat) in DEFAULT_POOL.items()
         if idx in names
     }
     cfg = {
@@ -1290,7 +1640,7 @@ def cmd_init(a: argparse.Namespace) -> None:
 
 
 def cmd_etf(a: argparse.Namespace) -> None:
-    """ETF 池：列出、登记、移除。"""
+    """ETF 池：列出、登记、移除、设置类别。"""
     state = load_state()
     conn = db()
     if a.action == "add":
@@ -1313,9 +1663,19 @@ def cmd_etf(a: argparse.Namespace) -> None:
             sys.exit(f"指数 {a.index} 在 {last} 之前没有日线")
         idx_close = float(df["close"].iloc[-1])
         scale = a.ref_price / idx_close if a.ref_price else 0.001
-        state["etfs"][a.code] = make_etf(a.name, a.index, a.fee, a.div, scale, last)
+        state["etfs"][a.code] = make_etf(
+            a.name, a.index, a.fee, a.div, scale, last, a.cat or "未分类"
+        )
         save_state(state)
         print(f"已登记 {a.code} {a.name} → {names[a.index]}（{a.index}），比例 {scale:.6g}")
+    elif a.action == "cat":
+        if not (a.code and a.cat):
+            sys.exit(f"etf cat 需要 --code --cat（类别建议写法：{CAT_HINT}）")
+        if a.code not in state["etfs"]:
+            sys.exit(f"{a.code} 不在 ETF 池里")
+        state["etfs"][a.code]["cat"] = a.cat
+        save_state(state)
+        print(f"{a.code} 类别设为 {a.cat}")
     elif a.action == "remove":
         if a.code not in state["etfs"]:
             sys.exit(f"{a.code} 不在 ETF 池里")
@@ -1326,14 +1686,16 @@ def cmd_etf(a: argparse.Namespace) -> None:
         print(f"已移除 {a.code}")
     names = index_names(conn)
     bars = fetch_bars(conn, state, list(state["etfs"]))
-    print(f"{'代码':<8}{'名称':<12}{'跟踪指数':<16}{'费率':>6}{'股息':>6}{'比例':>10}{'收盘':>9}")
+    print(
+        f"{'代码':<8}{'名称':<12}{'跟踪指数':<16}{'类别':<6}{'费率':>6}{'股息':>6}{'比例':>10}{'收盘':>9}"
+    )
     for code, e in state["etfs"].items():
         done = [r for r in bars[code] if r[0] <= state["last_settled"]]
         px = f"{done[-1][4]:.3f}" if done else "-"
         idx = f"{names.get(e['index'], '')}({e['index']})"
         print(
-            f"{code:<8}{e['name']:<12}{idx:<16}{e['fee']:>5.2f}%{e['div']:>5.2f}%"
-            f"{e['scale']:>10.6g}{px:>9}"
+            f"{code:<8}{e['name']:<12}{idx:<16}{etf_cat(state, code):<6}{e['fee']:>5.2f}%"
+            f"{e['div']:>5.2f}%{e['scale']:>10.6g}{px:>9}"
         )
     print(f"收盘为 {state['last_settled']} 的代理价。{DISCLAIMER}")
 
@@ -1439,6 +1801,44 @@ def last_close(conn: psycopg.Connection, state: dict[str, Any], code: str) -> fl
     return rows[-1][4]
 
 
+def review_order(
+    state: dict[str, Any], o: dict[str, Any], prices: dict[str, float], ref: float
+) -> list[str]:
+    """下单后的计划回显：买单的预计份数、止损风险与盈亏比，以及会触碰的风险上限。
+
+    计划写入委托的 plan，超限写入委托的 warn 与 limit_log；卖单返回空列表。
+
+    Args:
+        state: 账户（原地修改）。
+        o: 刚登记的委托。
+        prices: 代码 → 最新收盘（持仓 ETF）。
+        ref: 参考成交价（限价 / 触发价，否则最新收盘）。
+
+    Returns:
+        要打印的说明行。
+    """
+    values = {c: p["shares"] * prices.get(c, 0.0) for c, p in state["positions"].items()}
+    equity = state["cash"] + sum(values.values())
+    n = est_buy_shares(state, o, ref, equity)
+    if n <= 0:
+        return []
+    pos = state["positions"].get(o["code"])
+    stop = o["stop"] if o["stop"] is not None else eff_protect(pos, "stop")
+    tp = o["tp"] if o["tp"] is not None else eff_protect(pos, "tp")
+    plan = buy_plan(equity, n, ref, stop, tp, pos["shares"] if pos else 0)
+    o["plan"] = {"ref": plan["ref"], "shares": n, "risk": plan["risk"], "rr": plan["rr"]}
+    lines = [
+        f"交易计划（参考价 {ref:.3f}，约 {n} 份 / {n * ref:,.0f} 元，占总资产 {n * ref / equity:.1%}）："
+        + buy_plan_text(plan)
+    ]
+    warns = buy_warnings(state, values, equity, o["code"], n * ref, plan)
+    if warns:
+        o["warn"] = warns
+        log_limits(state, o["placed_at"][:10], "order", o["id"], warns)
+        lines += [f"注意：{w}（委托照常登记）" for w in warns]
+    return lines
+
+
 def cmd_order(a: argparse.Namespace) -> None:
     """下单。"""
     conn, state = open_account()
@@ -1478,9 +1878,14 @@ def cmd_order(a: argparse.Namespace) -> None:
         )
     except ValueError as e:
         _die(e)
+    prices = latest_prices(conn, state)
+    ref = a.price if a.type in ("limit", "stop") and a.price else last_close(conn, state, a.code)
+    review = review_order(state, o, prices, ref)
     save_state(state)
     print("已委托：" + order_line(state, o))
-    print(status_text(state, latest_prices(conn, state)))
+    for line in review:
+        print(line)
+    print(status_text(state, prices))
 
 
 def cmd_protect(a: argparse.Namespace) -> None:
@@ -1507,6 +1912,91 @@ def cmd_protect(a: argparse.Namespace) -> None:
         _die(e)
     save_state(state)
     print(msg)
+
+
+def cmd_size(a: argparse.Namespace) -> None:
+    """按单笔风险与止损距离反推买入份数（只计算，不下单）。"""
+    conn, state = open_account()
+    prices = latest_prices(conn, state)
+    rows = visible_rows(conn, state, a.code)
+    if not rows:
+        sys.exit(f"{a.code} 在 {state['last_settled']} 之前没有日线")
+    entry = a.entry if a.entry is not None else rows[-1][4]
+    risk = parse_pct(a.risk)
+    if a.stop >= entry:
+        sys.exit("模拟盘只做多：止损价需低于入场价")
+    values = {c: p["shares"] * prices.get(c, 0.0) for c, p in state["positions"].items()}
+    equity = state["cash"] + sum(values.values())
+    atr = float(feature_df(rows).iloc[-1].atr14)
+    a_txt = f"，{(entry - a.stop) / atr:.1f} ATR" if not math.isnan(atr) else ""
+    how = "指定" if a.entry is not None else "最新收盘"
+    print(
+        f"单笔风险 {risk:.2%}（总资产 {equity:,.0f}）：{state['etfs'][a.code]['name']} 入场 {entry:.3f}"
+        f"（{how}），止损 {a.stop:.3f}，距离 {(entry - a.stop) / entry:.2%}{a_txt}"
+    )
+    n = size_shares(equity, risk, entry, a.stop)
+    if n <= 0:
+        print("按这个风险买不到一手")
+        return
+    print(
+        f"→ 买入 {n} 份，约 {n * entry:,.0f} 元，占总资产 {n * entry / equity:.1%}，"
+        f"若止损触发约亏 {n * (entry - a.stop) / equity:.2%}（未计跳空与成本）"
+    )
+    cash_n = lots(state["cash"] / (entry * (1 + state["config"]["commission"])))
+    if cash_n < n:
+        print(f"可用现金只够买 {cash_n} 份")
+    pos = state["positions"].get(a.code)
+    plan = buy_plan(equity, n, entry, a.stop, None, pos["shares"] if pos else 0)
+    for w in buy_warnings(state, values, equity, a.code, n * entry, plan):
+        print(f"注意：{w}")
+    print(f"下单时用 --side buy --shares {n} --stop {a.stop}")
+
+
+def limits_text(state: dict[str, Any], prices: dict[str, float]) -> str:
+    """当前组合风险上限与按最新收盘的超限情况。"""
+    lim = state.get("limits") or {}
+    mw, ml, cats = lim.get("max_weight"), lim.get("max_loss"), lim.get("cats") or {}
+    lines = [
+        "组合风险上限（只提示，不拒单）：",
+        f"  单只 ETF 占总资产 ≤ {f'{mw:.0%}' if mw is not None else '未设'}",
+        f"  单笔止损亏损 ≤ 总资产 {f'{ml:.2%}' if ml is not None else '未设'}",
+        "  类别占比：" + ("，".join(f"{k} ≤ {v:.0%}" for k, v in cats.items()) if cats else "未设"),
+    ]
+    values = {c: p["shares"] * prices.get(c, 0.0) for c, p in state["positions"].items()}
+    equity = state["cash"] + sum(values.values())
+    hits = limit_breaches(state, values, equity)
+    lines.append("按最新收盘：" + ("；".join(m for _, m in hits) if hits else "没有超限"))
+    return "\n".join(lines)
+
+
+def cmd_limits(a: argparse.Namespace) -> None:
+    """组合风险上限：查看或设置单只占比、单笔止损亏损与类别占比上限（百分数，none 清除）。"""
+    conn, state = open_account()
+    lim = state.setdefault("limits", {"max_weight": None, "max_loss": None, "cats": {}})
+
+    def pct(v: str, flag: str) -> float | None:
+        """none 表示清除。"""
+        return None if v.strip().lower() == "none" else parse_pct(v, flag)
+
+    if a.clear:
+        lim.update(max_weight=None, max_loss=None, cats={})
+    if a.max_weight is not None:
+        lim["max_weight"] = pct(a.max_weight, "--max-weight")
+    if a.max_loss is not None:
+        lim["max_loss"] = pct(a.max_loss, "--max-loss")
+    if a.cat_cap:
+        for part in a.cat_cap.split(","):
+            cat, _, v = part.partition("=")
+            if not v:
+                sys.exit(f"类别上限格式：宽基=80,行业=30（类别建议写法：{CAT_HINT}）")
+            cap = pct(v, "--cat-cap")
+            if cap is None:
+                lim["cats"].pop(cat.strip(), None)
+            else:
+                lim["cats"][cat.strip()] = cap
+    if a.clear or a.max_weight is not None or a.max_loss is not None or a.cat_cap:
+        save_state(state)
+    print(limits_text(state, latest_prices(conn, state)))
 
 
 def cmd_orders(a: argparse.Namespace) -> None:
@@ -1565,10 +2055,20 @@ def cmd_rebalance(a: argparse.Namespace) -> None:
         orders = plan_rebalance(state, now_cn(), weights, a.type, a.note)
     except ValueError as e:
         _die(e)
+    prices = latest_prices(conn, state)
+    equity = state["cash"] + sum(
+        p["shares"] * prices.get(c, 0.0) for c, p in state["positions"].items()
+    )
+    warns = [
+        m for _, m in limit_breaches(state, {c: w * equity for c, w in weights.items()}, equity)
+    ]
+    log_limits(state, now_cn().date().isoformat(), "order", "rebalance", warns)
     save_state(state)
     for o in orders:
         print("已委托：" + order_line(state, o))
-    print(status_text(state, latest_prices(conn, state)))
+    for w in warns:
+        print(f"注意：目标权重 {w}（委托照常登记）")
+    print(status_text(state, prices))
 
 
 def cmd_cash(a: argparse.Namespace) -> None:
@@ -1642,14 +2142,15 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--slippage", type=float, default=0.0005, help="滑点，默认万 5")
     x.add_argument("--bench", default="000300", help="基准指数")
     x.add_argument("--reset", action="store_true", help="归档旧账户后重新开户")
-    x = sp.add_parser("etf", help="ETF 池：list / add / remove")
-    x.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
+    x = sp.add_parser("etf", help="ETF 池：list / add / remove / cat")
+    x.add_argument("action", choices=["list", "add", "remove", "cat"], nargs="?", default="list")
     x.add_argument("--code")
     x.add_argument("--name")
     x.add_argument("--index", help="跟踪指数代码（须在 benchmark_index 里）")
     x.add_argument("--fee", type=float, help="年费率 %%（管理费 + 托管费）")
     x.add_argument("--div", type=float, default=0.0, help="年化股息率估计 %%")
     x.add_argument("--ref-price", type=float, help="真实 ETF 最近收盘价，用于让代理价贴近真实价位")
+    x.add_argument("--cat", help=f"类别，用于组合风险上限（建议写法：{CAT_HINT}）")
     sp.add_parser("status", help="账户、持仓、待成交委托")
     x = sp.add_parser("quote", help="ETF 池涨跌或单只 K 线")
     x.add_argument("--code")
@@ -1661,6 +2162,16 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--entry", type=float)
     x.add_argument("--lookback", type=int, default=60)
     x.add_argument("--zones", type=int, default=4)
+    x = sp.add_parser("size", help="按单笔风险与止损距离反推买入份数（只计算）")
+    x.add_argument("--code", required=True)
+    x.add_argument("--risk", required=True, help="止损触发时愿意亏的总资产比例，如 1 或 1%%")
+    x.add_argument("--stop", type=float, required=True, help="止损价（低于入场价）")
+    x.add_argument("--entry", type=float, help="计划入场价，缺省为最新收盘")
+    x = sp.add_parser("limits", help="组合风险上限：查看 / 设置（只提示，不拒单）")
+    x.add_argument("--max-weight", help="单只 ETF 占总资产上限，百分数如 30；none 清除")
+    x.add_argument("--max-loss", help="单笔止损亏损占总资产上限，百分数如 1；none 清除")
+    x.add_argument("--cat-cap", help="类别占比上限，如 宽基=80,行业=30；某类写 none 清除")
+    x.add_argument("--clear", action="store_true", help="清除全部上限")
     x = sp.add_parser("order", help="下单")
     x.add_argument("--code", required=True)
     x.add_argument("--side", choices=["buy", "sell"])

@@ -101,6 +101,7 @@ dialog .ft{padding:10px 14px;border-top:1px solid var(--line);display:flex;justi
  <header id="hdr"></header>
  <div id="chartwrap">
   <div id="toolbar">
+   <select id="period" title="周期：周线按每 5 个交易日合成"><option value="D">日线</option><option value="W">周线</option></select>
    <select id="ov" title="主图叠加"><option value="ma">均线</option><option value="boll">布林</option><option value="none">无</option></select>
    <label class="muted"><input type="checkbox" id="showPeers"> 叠加同期</label>
    <label class="muted"><input type="checkbox" id="showNav"> 净值</label>
@@ -149,6 +150,10 @@ let btab='pos';          // 底部页签
 let otab='buy';          // 下单页签
 let draw=null;           // 画线模式 {kind, pts}
 let zoom={span:120,atEnd:true,start:null,end:null};
+// 周线：每 5 个已放出的交易日合成一根（不按日历周），练习第 1 周从第 1 天开始
+function isW(){return $('#period').value==='W'&&!!(S&&S.wbars);}
+function curBars(){return isW()?S.wbars:S.bars;}
+function weekOf(day){return Math.floor((day-1)/5)+1;}
 let busy=false;
 
 // ---------------------------------------------------------------- 接口
@@ -360,12 +365,12 @@ function drawKey(){return 'tp-draw-'+(S?S.session:'');}
 function drawings(){return store(drawKey())||[];}
 function renderChart(){
  if(!chart){chart=echarts.init($('#chart'));bindChart();}
- const b=S.bars,labels=b.day.map(String),n=labels.length,up=css('--up'),dn=css('--down'),mu=css('--muted'),ln=css('--line'),fg=css('--fg');
+ const W=isW(),b=curBars(),labels=b.day.map(String),n=labels.length,up=css('--up'),dn=css('--down'),mu=css('--muted'),ln=css('--line'),fg=css('--fg');
  const ov=$('#ov').value,subs=[$('#sub1').value,$('#sub2').value];
  const L=(name,data,color,extra)=>Object.assign({type:'line',name,data,symbol:'none',color,lineStyle:{width:1,color},emphasis:{disabled:true}},extra||{});
  const grids=[{left:62,right:62,top:26,bottom:'38%'},{left:62,right:62,top:'64%',height:'15%'},{left:62,right:62,top:'82%',height:'13%'}];
  const xa=grids.map((g,i)=>({type:'category',data:labels,gridIndex:i,boundaryGap:true,axisLabel:{show:i===2,color:mu},axisTick:{show:false},axisLine:{lineStyle:{color:ln}},
-  axisPointer:{label:{show:i===2,formatter:p=>'第 '+p.value+' 天'}}}));
+  axisPointer:{label:{show:i===2,formatter:p=>'第 '+p.value+(W?' 周':' 天')}}}));
  const ya=grids.map((g,i)=>({scale:true,gridIndex:i,position:'right',splitNumber:i?2:5,splitLine:{lineStyle:{color:ln,type:'dashed'}},axisLabel:{color:mu,fontSize:11}}));
  // 主图价位线：止损、止盈、均价、挂单、手画
  const ml=[],a=S.account,po=S.pending;
@@ -377,7 +382,7 @@ function renderChart(){
  if(po&&po.if_above!=null)hl(po.if_above,'条件>',css('--accent'));
  if(po&&po.if_below!=null)hl(po.if_below,'条件<',css('--accent'));
  const cy=css('--cyan');
- for(const d of drawings()){
+ for(const d of W?[]:drawings()){
   if(d.k==='h')ml.push({yAxis:d.y,name:'',lineStyle:{color:cy,type:'solid',width:1},label:{color:cy,formatter:'{c}',position:'insideEndTop',fontSize:11}});
   else if(d.k==='t'){const [p1,p2]=d.pts,slope=(p2[1]-p1[1])/(p2[0]-p1[0]||1),x2=n-1;
    ml.push([{coord:[labels[p1[0]],p1[1]],lineStyle:{color:cy,type:'solid',width:1},label:{show:false}},{coord:[labels[x2]??labels[p2[0]],+(p1[1]+slope*(x2-p1[0])).toFixed(2)]}]);}
@@ -385,8 +390,8 @@ function renderChart(){
    for(const r of [0,0.236,0.382,0.5,0.618,0.786,1]){const y=+(p2[1]-h*r).toFixed(2);
     ml.push([{coord:[labels[Math.min(p1[0],p2[0])],y],lineStyle:{color:css('--violet'),type:r===0||r===1?'solid':'dashed',width:1},label:{show:true,position:'end',color:css('--violet'),formatter:(r*100).toFixed(1)+'% '+y,fontSize:10}},{coord:[labels[n-1],y]}]);}}
  }
- const marks=S.trades.map(t=>{const isUp=t.to_w>t.from_w;return {coord:[String(t.day),t.price],value:isUp?'B':'S',itemStyle:{color:isUp?up:dn},symbolRotate:isUp?0:180,label:{offset:[0,isUp?0:4]}};});
- const start=S.hist-1;
+ const marks=S.trades.map(t=>{const isUp=t.to_w>t.from_w;return {coord:[String(W?weekOf(t.day):t.day),t.price],value:isUp?'B':'S',itemStyle:{color:isUp?up:dn},symbolRotate:isUp?0:180,label:{offset:[0,isUp?0:4]}};});
+ const start=W?Math.max(0,labels.indexOf('1')>=0?labels.indexOf('1'):n-1):S.hist-1;
  const series=[{type:'candlestick',name:'K',data:b.ohlc.map(r=>[r[0],r[3],r[2],r[1]]),barMaxWidth:14,
   itemStyle:{color:'transparent',color0:dn,borderColor:up,borderColor0:dn,borderWidth:1},
   markPoint:{symbol:'pin',symbolSize:24,data:marks,label:{fontSize:10,color:'#fff'}},
@@ -396,8 +401,8 @@ function renderChart(){
   if(document.documentElement.dataset.theme==='light')cols[5]='#333';
   for(const k of [5,10,20,60,120])series.push(L('MA'+k,b['ma'+k],cols[k]));}
  else if(ov==='boll'){series.push(L('MID',b.ma20,css('--accent')),L('UPPER',b.boll_up,css('--violet')),L('LOWER',b.boll_low,css('--violet')));}
- if($('#showPeers').checked){const pal=peerPalette();S.peers.forEach((p,k)=>series.push(L(p.name,p.norm,pal[k%pal.length],{lineStyle:{width:1.2,color:pal[k%pal.length],type:'dashed'}})));}
- if($('#showNav').checked){const navl=Array(S.hist-1).fill(null).concat(S.nav.map(x=>+(x.nav/1e6*b.ohlc[start][3]).toFixed(2)));series.push(L('净值(换算)',navl,fg,{lineStyle:{width:1.5,color:fg,type:'dotted'}}));}
+ if(!W&&$('#showPeers').checked){const pal=peerPalette();S.peers.forEach((p,k)=>series.push(L(p.name,p.norm,pal[k%pal.length],{lineStyle:{width:1.2,color:pal[k%pal.length],type:'dashed'}})));}
+ if(!W&&$('#showNav').checked){const navl=Array(S.hist-1).fill(null).concat(S.nav.map(x=>+(x.nav/1e6*b.ohlc[start][3]).toFixed(2)));series.push(L('净值(换算)',navl,fg,{lineStyle:{width:1.5,color:fg,type:'dotted'}}));}
  subs.forEach((kind,k)=>{const gi=k+1,o={xAxisIndex:gi,yAxisIndex:gi};
   if(kind==='VOL'){series.push(Object.assign({type:'bar',name:'VOL',barMaxWidth:14,data:b.vol.map((v,i)=>({value:v,itemStyle:{color:b.ohlc[i][3]>=b.ohlc[i][0]?up:dn}}))},o));
    const m5=b.vol.map((v,i)=>i<4?null:+(b.vol.slice(i-4,i+1).reduce((x,y)=>x+y,0)/5).toFixed(1));series.push(L('VMA5',m5,css('--accent'),o));}
@@ -419,12 +424,12 @@ function renderChart(){
  showInfo(n-1);
 }
 function bindChart(){
- chart.on('dataZoom',()=>{const dz=chart.getOption().dataZoom[0],n=S.bars.day.length;
+ chart.on('dataZoom',()=>{const dz=chart.getOption().dataZoom[0],n=curBars().day.length;
   const s=Math.round(dz.startValue),e=Math.round(dz.endValue);zoom={span:e-s+1,atEnd:e>=n-1,start:s,end:e};});
  chart.on('updateAxisPointer',ev=>{const ax=(ev.axesInfo||[]).find(x=>x.axisDim==='x');if(ax!=null)showInfo(ax.value);});
- chart.getZr().on('globalout',()=>showInfo(S.bars.day.length-1));
+ chart.getZr().on('globalout',()=>showInfo(curBars().day.length-1));
  chart.getZr().on('click',ev=>{
-  if(!draw)return;const pt=[ev.offsetX,ev.offsetY];
+  if(!draw||isW())return;const pt=[ev.offsetX,ev.offsetY];
   if(!chart.containPixel({gridIndex:0},pt))return;
   const [xi,y]=chart.convertFromPixel({gridIndex:0},pt);const p=[Math.round(xi),+(+y).toFixed(2)];
   draw.pts.push(p);
@@ -438,18 +443,21 @@ function bindChart(){
  addEventListener('resize',()=>chart.resize());
 }
 function showInfo(i){
- if(!S||!S.bars)return;const b=S.bars;i=Math.max(0,Math.min(b.day.length-1,+i));const r=b.ohlc[i];if(!r)return;
+ if(!S||!S.bars)return;const W=isW(),b=curBars();i=Math.max(0,Math.min(b.day.length-1,+i));const r=b.ohlc[i];if(!r)return;
  const prev=i>0?b.ohlc[i-1][3]:r[0],c=v=>cls(v-prev);
- $('#info').innerHTML=`第 ${b.day[i]} 天 开 <span class="${c(r[0])}">${f2(r[0])}</span> 高 <span class="${c(r[1])}">${f2(r[1])}</span> 低 <span class="${c(r[2])}">${f2(r[2])}</span> 收 <span class="${c(r[3])}">${f2(r[3])}</span> <span class="${cls(b.chg[i])}">${sg(b.chg[i])}</span> 量 ${b.vol[i]??'-'} 量比 ${f2(b.vol_ratio[i])}`;
+ const when=W?`第 ${b.day[i]} 周（第 ${b.span[i]} 天${b.partial&&i===b.day.length-1?'，未走完':''}）`:`第 ${b.day[i]} 天`;
+ $('#info').innerHTML=`${when} 开 <span class="${c(r[0])}">${f2(r[0])}</span> 高 <span class="${c(r[1])}">${f2(r[1])}</span> 低 <span class="${c(r[2])}">${f2(r[2])}</span> 收 <span class="${c(r[3])}">${f2(r[3])}</span> <span class="${cls(b.chg[i])}">${sg(b.chg[i])}</span> 量 ${b.vol[i]??'-'} 量比 ${f2(b.vol_ratio[i])}`;
 }
 function setDraw(kind){
  draw=kind?{kind,pts:[]}:null;
  document.querySelectorAll('[data-draw]').forEach(b=>b.classList.toggle('on',b.dataset.draw===kind));
  $('#drawhint').textContent=kind?{h:'点击主图价位画水平线',t:'点击趋势线第一个点',f:'点击波段起点'}[kind]+'（Esc 取消）':'';
 }
-document.querySelectorAll('[data-draw]').forEach(b=>b.onclick=()=>setDraw(draw&&draw.kind===b.dataset.draw?null:b.dataset.draw));
+document.querySelectorAll('[data-draw]').forEach(b=>b.onclick=()=>{if(isW()){toast('画线只在日线上可用');return;}setDraw(draw&&draw.kind===b.dataset.draw?null:b.dataset.draw);});
 $('#clearDraw').onclick=()=>{store(drawKey(),[]);renderChart();};
-['#ov','#sub1','#sub2','#showPeers','#showNav'].forEach(s=>$(s).onchange=()=>{store('tp-view',{ov:$('#ov').value,sub1:$('#sub1').value,sub2:$('#sub2').value,peers:$('#showPeers').checked,nav:$('#showNav').checked});if(S&&S.session)renderChart();});
+['#period','#ov','#sub1','#sub2','#showPeers','#showNav'].forEach(s=>$(s).onchange=()=>{
+ if(s==='#period'){zoom={span:120,atEnd:true,start:null,end:null};setDraw(null);}
+ store('tp-view',{period:$('#period').value,ov:$('#ov').value,sub1:$('#sub1').value,sub2:$('#sub2').value,peers:$('#showPeers').checked,nav:$('#showNav').checked});if(S&&S.session)renderChart();});
 $('#levelsBtn').onclick=async()=>{const j=await api(['levels']);if(j&&j.ok){btab='msg';renderBottom();}};
 $('#indBtn').onclick=async()=>{const j=await api(['ind']);if(j&&j.ok){btab='msg';renderBottom();}};
 
@@ -513,7 +521,7 @@ addEventListener('keydown',e=>{
 // ---------------------------------------------------------------- 启动
 (function init(){
  const th=store('tp-theme');if(th)document.documentElement.dataset.theme=th;
- const v=store('tp-view');if(v){$('#ov').value=v.ov||'ma';$('#sub1').value=v.sub1||'MACD';$('#sub2').value=v.sub2||'VOL';$('#showPeers').checked=!!v.peers;$('#showNav').checked=!!v.nav;}
+ const v=store('tp-view');if(v){$('#period').value=v.period||'D';$('#ov').value=v.ov||'ma';$('#sub1').value=v.sub1||'MACD';$('#sub2').value=v.sub2||'VOL';$('#showPeers').checked=!!v.peers;$('#showNav').checked=!!v.nav;}
  load().catch(e=>toast('加载失败：'+e,8000));
 })();
 </script>

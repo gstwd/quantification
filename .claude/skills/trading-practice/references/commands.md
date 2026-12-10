@@ -5,16 +5,17 @@
 | 命令 | 作用 |
 |---|---|
 | `new [--index C] [--pool broad\|all] [--regime up\|down\|range\|v\|mixed] [--days 40] [--hist 160] [--recent-months 12] [--watch 000001,000300,000852] [--short] [--seed N]` | 开一局 |
-| `show [--n 10]` | 最近 N 根 K 线、同期关注、账户 |
+| `show [--n 10] [--weekly]` | 最近 N 根 K 线、同期关注、账户；`--weekly` 看周线（每 5 个交易日合成，最后一周未走完时标 `*`），附周均线位置与周 MACD |
+| `size --risk 1 --stop P [--entry E]` | 按单笔风险（净值的 %，`1` 与 `1%` 同义）与止损距离反推目标仓位，只计算不下单；止损高于入场价表示做空 |
 | `ind` | 指标快照：均线、MACD、RSI、KDJ、布林、ATR、量能、DMI（ADX、+DI、−DI）、OBV、区间位置、PE 分位 |
 | `levels [--entry P] [--lookback 60] [--zones 4]` | 关键价位：均线与布林、波段高低点、斐波那契回撤/延伸、历史回调深度、合成支撑/阻力区间（距离用 % 和 ATR 表示）、ATR / 吊灯 / 结构止损候选 |
 | `peer 000300,000852` | 同期指数（归一化），同时加入每日关注和图表 |
 | `watch 000001,000300` | 重设每日关注 |
-| `order --view V --conf N [--target W] [--fill open\|close\|limit] [--limit P] [--valid D] [--if-close-above P\|--if-close-below P] [--stop P\|none] [--tp P\|none] [--note 理由]` | 记录决策与订单 |
+| `order --view V --conf N [--target W] [--fill open\|close\|limit] [--limit P] [--valid D] [--if-close-above P\|--if-close-below P] [--stop P\|none] [--tp P\|none] [--note 理由]` | 记录决策与订单；有持仓或目标仓位时打印交易计划（止损距离、单笔风险、盈亏比） |
 | `rule add --name 转多 --expr 'macd>0 and vol_ratio>1.5'` / `rule list` / `rule off --name 转多` | 监控规则 |
 | `next [--n N] [--until 表达式]` | 推进 |
 | `end` | 以当前收盘平仓结束 |
-| `report` | 结束后的报告（写入会话目录 `report.md`） |
+| `report` | 结束后的报告（写入会话目录 `report.md`），含「交易计划与加仓」一节 |
 | `stats` | 跨局统计 |
 | `journal` | 汇总全部已结束的会话：`journal.md`（助手读）与 `journal.html`（用户看），读取各会话 `review.json` |
 | `exprvars` | 表达式可用变量 |
@@ -29,6 +30,10 @@
 - 止损止盈：按日内最高/最低价判断，触发价为 min/max(开盘, 止损价)；触发当天的尾盘单自动取消。
   新开仓或反手时，`--stop/--tp` 随订单成交后生效；清仓或反手时旧止损止盈清除。
 - `--target` 省略表示维持仓位，此时 `--stop/--tp` 立即生效。
+- 交易计划：建仓成交时记录初始止损止盈；加仓成交时检查亏损加仓、倒金字塔、止损未跟进，违反项
+  写进成交事件和交易明细；回合结束记实际 R = 回合盈亏 ÷（建仓数量 × 建仓价到初始止损的距离）。
+- 周线不按真实日历周合成：节假日造成的短周会泄露时间段。第 1 周从练习第 1 天开始，历史周为第 0 周
+  及之前；交易终端的"日线 / 周线"切换口径相同，周线下不能画线。
 - 表达式只支持指标变量（`exprvars`）、数字、比较、四则运算和 and/or/not；`prev_` 前缀取前一日，
   例：`close<ma20`、`macd>0 and prev_macd<=0`、`vol_ratio>1.5 and close>ma10`。
 
