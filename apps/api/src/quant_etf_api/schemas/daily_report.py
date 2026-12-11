@@ -314,10 +314,12 @@ class DailyReportEtfFlowItem(_StrictModel):
 class DailyReportEtfFlows(_StrictModel):
     """宽基 ETF 资金（国家队动向代理，亿元）。
 
+    份额由上游次一交易日发布，``trade_date`` 是净申购的实际截至日（报告日或上一交易日）。
     机构持有量估算只使用报告日已过披露期限的半年度锚点；ETF 申赎里也有非国家队资金，
     这里是代理指标，不是确认的国家队买卖。
     """
 
+    trade_date: date
     basis: str
     items: list[DailyReportEtfFlowItem] = Field(min_length=1)
     total_1d_percentile: float = Field(ge=0, le=100)

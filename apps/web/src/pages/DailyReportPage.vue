@@ -632,6 +632,7 @@
               <h3>宽基 ETF 资金</h3>
               <span>
                 国家队动向代理 · 净申购（亿元）为 1 日 / 5 日 / 20 日 ·
+                <em class="etf-flow-asof">{{ etfFlowAsOfLabel(report) }}</em> ·
                 <RouterLink to="/national-team">查看历史</RouterLink>
               </span>
             </div>
@@ -1126,6 +1127,7 @@ import {
 } from '../demo/personalResearchDemo'
 import type {
   DailyReportClaimStatus,
+  DailyReportContent,
   DailyReportDetail,
   DailyReportExtremeIndicator,
   DailyReportMacroItem,
@@ -1244,6 +1246,20 @@ function formatOverseasChange(value: number | null | undefined, unit: string): s
 
 function overseasToneLabel(tone: DailyReportOverseasItem['tone']): string {
   return tone === 'risk_on' ? '偏暖' : tone === 'risk_off' ? '偏冷' : '中性'
+}
+
+/**
+ * 宽基 ETF 资金截至日说明：份额次一交易日才发布，截至日早于报告日时注明。
+ *
+ * @param content - 日报内容（调用处已确认 etf_flows 非空）
+ * @returns 例如「截至 12/10（份额次日发布）」
+ */
+function etfFlowAsOfLabel(content: DailyReportContent): string {
+  const asOf = content.etf_flows?.trade_date
+  if (!asOf) return ''
+  const [, month, day] = asOf.split('-').map(Number)
+  const label = `截至 ${month}/${day}`
+  return asOf < content.report_date ? `${label}（份额次日发布）` : label
 }
 
 /** 宽基 ETF 净申购（亿元）；样本不足时显示占位符。 */
@@ -3477,6 +3493,11 @@ onMounted(() => {
 .etf-flow-total > span:first-child {
   color: inherit;
   font-weight: 600;
+}
+
+.etf-flow-asof {
+  color: var(--report-gold);
+  font-style: normal;
 }
 
 .etf-flow-note {

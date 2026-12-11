@@ -75,8 +75,9 @@ CLI `snapshot` 输出：
   科创50、创业板、中证A500 的代表 ETF 份额变动 × 当日收盘价，`items` 首项为宽基合计，各项给出
   1 日 / 5 日 / 20 日净申购（不足样本时为 null）；`total_1d_percentile` 为合计单日净申购在历史中的
   百分位。`est_inst` 为机构持有市值估算：只用报告日已过披露期限（年报 3 月 31 日、中报 8 月 31 日）
-  的半年度持有人结构锚点，锚点之后按净申购与净值涨跌推算；没有锚点时为 null。报告日缺少份额数据时
-  整块为 null 并带 warning（不影响 `readiness_status`）。
+  的半年度持有人结构锚点，锚点之后按净申购与净值涨跌推算；没有锚点时为 null。Tushare 份额在次一
+  交易日才发布，`trade_date` 是净申购的实际截至日：报告日盘后生成时通常是上一交易日，隔日重新生成
+  才会等于报告日。最新份额早于上一交易日时整块为 null 并带 warning（不影响 `readiness_status`）。
 - 编辑块：`news_items`、`claim_checks`、`interpretation`、`risks`、
   `watch_items`、`calendar_items`。
 

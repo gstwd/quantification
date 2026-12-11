@@ -2386,6 +2386,8 @@ export interface DailyReportEtfFlowItem {
 
 /** 宽基 ETF 资金块：净申购 + 半年度披露锚点推算的机构持有量。 */
 export interface DailyReportEtfFlows {
+  /** 净申购实际截至日（YYYY-MM-DD）：份额次一交易日发布，通常是报告日的上一交易日。 */
+  trade_date: string
   basis: string
   items: DailyReportEtfFlowItem[]
   /** 合计单日净申购在历史中的百分位（0–100）。 */

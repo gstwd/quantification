@@ -465,7 +465,26 @@ class TestNationalTeamService:
         assert total["flow_5d"] == pytest.approx(15.0)
         assert total["flow_20d"] is None
         assert snapshot["total_1d_percentile"] == pytest.approx(500 / 6, abs=0.1)
+        assert snapshot["trade_date"] == _D6.isoformat()
         assert svc.daily_snapshot(date(2025, 3, 11)) is None
+
+    def test_daily_snapshot_accepts_previous_trade_date(self) -> None:
+        """份额次日才发布：报告日没有观测时接受上一交易日，截至日写在 trade_date。"""
+        report_date = date(2025, 3, 11)
+        flows = [(day, float(i)) for i, day in enumerate(_DAYS)]
+        mv = [(day, 1000.0) for day in _DAYS]
+        hs300 = [(day, 1.0) for day in _DAYS[:-1]]
+        svc = self._service({"etf_flow_total": flows, "etf_mv_total": mv, "etf_flow_hs300": hs300})
+        snapshot = svc.daily_snapshot(report_date, _D6)
+        assert snapshot is not None
+        assert snapshot["trade_date"] == _D6.isoformat()
+        total = snapshot["items"][0]
+        assert total["flow_1d"] == pytest.approx(5.0)
+        assert total["flow_5d"] == pytest.approx(15.0)
+        # 分组明细也要截至同一天，没跟上的分组不列出
+        assert [item["key"] for item in snapshot["items"]] == ["total"]
+        # 最新观测早于上一交易日时整块为空
+        assert svc.daily_snapshot(date(2025, 3, 12), report_date) is None
 
     def test_disclosed_by_drops_undisclosed_anchors(self) -> None:
         """日报口径只用报告日前已过披露期限的锚点，复盘视图使用全部锚点。"""

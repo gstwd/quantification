@@ -345,10 +345,12 @@ class DailyReportService:
         if extreme_warnings:
             warnings.extend(extreme_warnings)
             readiness_status = "partial"
-        etf_flows = NationalTeamService(self._db).daily_snapshot(report_date)
+        # 份额次一交易日才发布，盘后生成日报时最新观测通常是上一交易日
+        previous_trade_date = history_dates[-2]
+        etf_flows = NationalTeamService(self._db).daily_snapshot(report_date, previous_trade_date)
         if etf_flows is None:
             # 宽基 ETF 资金是补充信息，缺失只提示、不降级日报
-            warnings.append(f"{report_date} 缺少宽基 ETF 份额数据，宽基 ETF 资金块为空")
+            warnings.append(f"{previous_trade_date} 起缺少宽基 ETF 份额数据，宽基 ETF 资金块为空")
         facts_payload = {
             "report_date": report_date.isoformat(),
             "next_trade_date": next_trade_date.isoformat(),

@@ -180,31 +180,42 @@ class NationalTeamService:
             "summary": self._summary(flows_all, window, cum, estimates, anchors, mv_by_day),
         }
 
-    def daily_snapshot(self, report_date: date) -> dict[str, Any] | None:
-        """日报用的宽基 ETF 资金摘要（截至报告日）。
+    def daily_snapshot(
+        self, report_date: date, previous_trade_date: date | None = None
+    ) -> dict[str, Any] | None:
+        """日报用的宽基 ETF 资金摘要（截至报告日或上一交易日）。
+
+        Tushare 份额在次一交易日才发布，报告日盘后生成日报时最新观测通常是上一交易日，
+        因此接受截至上一交易日的观测，并用 ``trade_date`` 标明实际截至日。
 
         Args:
             report_date: 报告交易日。
+            previous_trade_date: 报告日的上一交易日；给出时最新观测不早于它即可，
+                None 时只接受报告日当天的观测。
 
         Returns:
-            合计与各分组的 1 / 5 / 20 日净申购、合计单日净申购的历史百分位、机构持有量
-            估算与距巅峰；报告日没有 ``etf_flow_total`` 观测时为 None。
+            截至日 ``trade_date``、合计与各分组的 1 / 5 / 20 日净申购、合计单日净申购的
+            历史百分位、机构持有量估算与距巅峰；最新 ``etf_flow_total`` 观测早于可接受的
+            截至日时为 None。
         """
         flows_total = self._indicators.find_series(
             flow_code(TOTAL_BUCKET), _SERIES_EPOCH, report_date
         )
-        if not flows_total or flows_total[-1][0] != report_date:
+        earliest = previous_trade_date or report_date
+        if not flows_total or flows_total[-1][0] < earliest:
             return None
-        holdings = self.holdings(end=report_date, disclosed_by=report_date)
+        as_of = flows_total[-1][0]
+        # 披露锚点按报告日判定可见性：报告日已过披露期限的定期报告都可以使用
+        holdings = self.holdings(end=as_of, disclosed_by=report_date)
         summary = holdings["summary"] or {}
         items = []
         for key in all_buckets():
             series = (
                 flows_total
                 if key == TOTAL_BUCKET
-                else self._indicators.find_series(flow_code(key), _SERIES_EPOCH, report_date)
+                else self._indicators.find_series(flow_code(key), _SERIES_EPOCH, as_of)
             )
-            if not series or series[-1][0] != report_date:
+            if not series or series[-1][0] != as_of:
                 continue
             items.append(
                 {
@@ -216,6 +227,7 @@ class NationalTeamService:
                 }
             )
         return {
+            "trade_date": as_of.isoformat(),
             "basis": "宽基 ETF 份额变化 × 收盘价（篮子见数据管理「宽基 ETF 持有人结构」分区）",
             "items": items,
             "total_1d_percentile": round(
