@@ -115,9 +115,12 @@ class PipelineDetail:
         timing_detail: 择时信号明细，无择时配置时为 None。
         cross_section_stats: 横截面统计信息（均值、标准差等），
             仅 zscore/rank 模式有值。
+        trade_rules: 进出场明细（held / kept / candidates / exited / entered 的资产代码
+            列表），未配置进出场规则时为 None。
     """
 
     scoring: list[AssetScoreDetail] = field(default_factory=list)
     filter_results: list[AssetFilterDetail] | None = None
     timing_detail: dict[str, Any] | None = None
     cross_section_stats: dict[str, Any] | None = None
+    trade_rules: dict[str, list[str]] | None = None

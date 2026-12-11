@@ -656,6 +656,68 @@
       </div>
     </div>
 
+    <!-- ═══ 进出场规则（可选） ═══ -->
+    <div class="module-card">
+      <div class="module-header" @click="toggleModule('tradeRules')">
+        <span class="module-title">进出场规则 (Trade Rules) <HelpTip :text="scHelp('trade_rules')" /></span>
+        <span class="module-badge optional">可选</span>
+        <label class="toggle-switch" @click.stop>
+          <input type="checkbox" v-model="tradeRulesEnabled" />
+          <span class="toggle-track"></span>
+        </label>
+        <span :class="['arrow', expanded.tradeRules ? 'open' : '']">▾</span>
+      </div>
+      <div v-show="tradeRulesEnabled && expanded.tradeRules" class="module-body">
+        <div class="module-desc">
+          未持有的资产满足入场条件才买入，持有后一直保留到满足离场条件或触发 ATR 止损；进出场在调仓日之外也会成交，
+          只交易变化的资产。规则比较因子原值，需要的因子（如通道上下轨、ATR）先在评分模块以权重 0 声明别名。
+        </div>
+        <div class="sub-field">
+          <label class="sub-label">入场条件（未持有的资产）</label>
+          <RuleGroupEditor
+            :model-value="tradeEntry"
+            :factor-options="tradeRuleFactorOptions"
+            allow-compare
+            @update:model-value="tradeEntry = $event"
+          />
+        </div>
+        <div class="sub-field">
+          <label class="radio-opt">
+            <input type="checkbox" v-model="tradeExitEnabled" /> 离场条件（持有中的资产，满足即卖出）
+          </label>
+          <RuleGroupEditor
+            v-if="tradeExitEnabled"
+            :model-value="tradeExit"
+            :factor-options="tradeRuleFactorOptions"
+            allow-compare
+            @update:model-value="tradeExit = $event"
+          />
+        </div>
+        <div class="sub-field">
+          <label class="radio-opt">
+            <input type="checkbox" v-model="atrStopEnabled" /> ATR 止损（收盘价跌破止损价即卖出）
+          </label>
+          <div v-if="atrStopEnabled" class="filter-rule-row">
+            <select v-model="atrStopFactor" class="fp-select fr-factor">
+              <option value="" disabled>选择 ATR 因子</option>
+              <option v-for="opt in atrFactorOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+            </select>
+            <input v-model.number="atrStopMultiple" type="number" min="0.1" max="10" step="0.5" class="fp-input fr-value" />
+            <span class="threshold-hint">倍 ATR</span>
+            <select v-model="atrStopMode" class="fp-select fr-op">
+              <option value="fixed">固定：入场价起算</option>
+              <option value="trailing">跟踪：最高收盘价起算</option>
+            </select>
+            <input v-model.number="atrStopCooldown" type="number" min="1" max="250" step="1" class="fp-input fr-value" />
+            <span class="threshold-hint">冷却决策日</span>
+          </div>
+          <span v-if="atrStopEnabled" class="threshold-hint">
+            ATR 因子须引用 atr 模板；冷却 1 日只覆盖清出当日，之后重新满足入场条件即可再次买入
+          </span>
+        </div>
+      </div>
+    </div>
+
     <!-- ═══ 排名模块 ═══ -->
     <div class="module-card">
       <div class="module-header" @click="toggleModule('rank')">
@@ -1255,6 +1317,7 @@ const expanded = reactive({
   score: true,
   timing: false,
   filter: false,
+  tradeRules: false,
   rank: false,
   portfolio: false,
   risk: false,
@@ -1853,6 +1916,63 @@ function removeFilterRule(i: number): void {
   emitConfig()
 }
 
+// ── 进出场规则 ────────────────────────────────────────────────────
+const tradeRulesEnabled = ref(false)
+const tradeEntry = ref<RuleGroupValue>({ logic: 'AND', rules: [], groups: [] })
+const tradeExitEnabled = ref(false)
+const tradeExit = ref<RuleGroupValue>({ logic: 'OR', rules: [], groups: [] })
+const atrStopEnabled = ref(false)
+const atrStopFactor = ref('')
+const atrStopMultiple = ref(2)
+const atrStopMode = ref<'fixed' | 'trailing'>('fixed')
+const atrStopCooldown = ref(1)
+
+/**
+ * 进出场规则因子候选：过滤候选 + 原配置已声明的别名（保存时随引用原样保留，
+ * 未在评分 / 择时行里出现的别名也能选中）。
+ */
+const tradeRuleFactorOptions = computed(() => {
+  const options = [...filterFactorOptions.value]
+  for (const alias of Object.keys(readFactorAliases())) {
+    if (!options.some(o => o.value === alias)) options.push({ value: alias, label: `${alias}（别名）` })
+  }
+  return options
+})
+
+/** ATR 止损因子候选：模板为 atr 的已声明别名（评分 / 择时行与原配置） */
+const atrFactorOptions = computed(() => {
+  const aliases: Record<string, string> = {}
+  for (const [alias, declaration] of Object.entries(readFactorAliases())) aliases[alias] = declaration.template_id
+  for (const row of [...scoreFactors.value, ...timingFactors.value]) {
+    if (row.alias) aliases[row.alias] = row.template_id
+  }
+  return Object.entries(aliases)
+    .filter(([, templateId]) => templateId === 'atr')
+    .map(([alias]) => ({ value: alias, label: `${alias}（别名）` }))
+})
+
+function initTradeRules(): void {
+  const raw = props.modelValue.trade_rules as Record<string, unknown> | null | undefined
+  tradeRulesEnabled.value = isPlainObject(raw)
+  const rules = isPlainObject(raw) ? raw : {}
+  tradeEntry.value = parseTimingRuleGroup(rules.entry, 'AND')
+  tradeExitEnabled.value = isPlainObject(rules.exit)
+  tradeExit.value = parseTimingRuleGroup(rules.exit, 'OR')
+  const atr = isPlainObject(rules.atr_stop) ? rules.atr_stop : null
+  atrStopEnabled.value = atr !== null
+  atrStopFactor.value = typeof atr?.atr_factor === 'string' ? atr.atr_factor : ''
+  atrStopMultiple.value = typeof atr?.multiple === 'number' ? atr.multiple : 2
+  atrStopMode.value = atr?.mode === 'trailing' ? 'trailing' : 'fixed'
+  atrStopCooldown.value = typeof atr?.cooldown_days === 'number' ? atr.cooldown_days : 1
+}
+
+/** 把表单规则组序列化为 config_json 规则组（嵌套子组原样带回） */
+function serializeRuleGroup(group: RuleGroupValue): Record<string, unknown> {
+  const result: Record<string, unknown> = { logic: group.logic, rules: serializeTimingRules(group.rules) }
+  if (group.groups.length > 0) result.groups = group.groups
+  return result
+}
+
 // ── 排名模块 ──────────────────────────────────────────────────────
 const rankOrder = ref('desc')
 const rankTopN = ref<string>('')
@@ -2044,6 +2164,23 @@ const errors = computed((): string[] => {
   }
   if (rankBufferN.value !== '' && rankTopN.value === '') {
     errs.push('排名模块：缓冲带需要同时设置 Top N')
+  }
+  if (tradeRulesEnabled.value) {
+    if (!tradeEntry.value.rules.some(r => r.factor) && tradeEntry.value.groups.length === 0) {
+      errs.push('进出场规则：入场条件至少需要一条规则')
+    }
+    if (!tradeExitEnabled.value && !atrStopEnabled.value) {
+      errs.push('进出场规则：离场条件与 ATR 止损至少启用一项')
+    }
+    if (tradeExitEnabled.value && !tradeExit.value.rules.some(r => r.factor) && tradeExit.value.groups.length === 0) {
+      errs.push('进出场规则：离场条件至少需要一条规则')
+    }
+    if (atrStopEnabled.value && !atrStopFactor.value) {
+      errs.push('进出场规则：ATR 止损需要选择 atr 模板的因子别名')
+    }
+    if (rankBufferN.value !== '') {
+      errs.push('进出场规则不能与排名缓冲带同时使用')
+    }
   }
   if (rebalanceEnabled.value && bandMaxDrift.value !== '' && Number(bandMaxDrift.value) <= 0) {
     errs.push('调仓模块：最大偏离必须大于 0')
@@ -2350,6 +2487,19 @@ function buildConfig(): Record<string, unknown> {
     }
   }
 
+  // 进出场规则
+  if (tradeRulesEnabled.value) {
+    const tradeRules: Record<string, unknown> = { entry: serializeRuleGroup(tradeEntry.value) }
+    if (tradeExitEnabled.value) tradeRules.exit = serializeRuleGroup(tradeExit.value)
+    if (atrStopEnabled.value) {
+      const atrStop: Record<string, unknown> = { atr_factor: atrStopFactor.value, multiple: atrStopMultiple.value }
+      if (atrStopMode.value !== 'fixed') atrStop.mode = atrStopMode.value
+      if (atrStopCooldown.value !== 1) atrStop.cooldown_days = atrStopCooldown.value
+      tradeRules.atr_stop = atrStop
+    }
+    config.trade_rules = tradeRules
+  }
+
   // 排名
   const rank: Record<string, unknown> = {}
   if (!(rankOrderOmitted.value && rankOrder.value === 'desc')) rank.order = rankOrder.value
@@ -2451,7 +2601,8 @@ function buildConfig(): Record<string, unknown> {
 
 // 表单直接编辑的顶层字段；其余字段（如 regime_rules、schema_version）保存时原样保留
 const MANAGED_TOP_LEVEL_KEYS = new Set([
-  'index_codes', 'score', 'timing', 'factor_aliases', 'filters', 'rank', 'portfolio', 'risk', 'rebalance',
+  'index_codes', 'score', 'timing', 'factor_aliases', 'filters', 'trade_rules', 'rank', 'portfolio', 'risk',
+  'rebalance',
 ])
 
 /** 段内字段保留规则：managed 为表单直接编辑的键，nested 为需要递归处理的子对象。 */
@@ -2479,6 +2630,7 @@ const MANAGED_SECTION_KEYS: Record<string, SectionKeySpec> = {
     },
   },
   filters: { managed: new Set(['logic', 'rules', 'groups']) },
+  trade_rules: { managed: new Set(['entry', 'exit', 'atr_stop']) },
   rank: { managed: new Set(['order', 'top_n', 'bottom_n', 'momentum_factor', 'valuation_factor', 'buffer_n']) },
   portfolio: { managed: new Set(['method', 'timing_exposure', 'default_exposure', 'vol_factor', 'cov_window']) },
   risk: {
@@ -2573,6 +2725,8 @@ watch(
     timingHysteresis, timingHoldOnNeutral, timingConfirmDays, timingMinHoldDays,
     timingMaxStep, timingTierBase, timingCaps, filterGroups,
     filterEnabled, filterLogic, filterRules,
+    tradeRulesEnabled, tradeEntry, tradeExitEnabled, tradeExit,
+    atrStopEnabled, atrStopFactor, atrStopMultiple, atrStopMode, atrStopCooldown,
     rankOrder, rankTopN, rankBottomN, rankMomentumFactor, rankValuationFactor, rankBufferN,
     portfolioMethod, portfolioDefaultExposure, exposureOffensive, exposureNeutral, exposureDefensive,
     portfolioVolFactor, portfolioCovWindow,
@@ -2594,6 +2748,7 @@ function reinitialize(): void {
   initScore()
   initTiming()
   initFilter()
+  initTradeRules()
   initRank()
   initPortfolio()
   initRisk()

@@ -300,6 +300,32 @@
           </div>
         </div>
 
+        <!-- 进出场规则 -->
+        <div v-if="tradeRulesConfig" class="config-card">
+          <div class="config-header">进出场规则 (Trade Rules)</div>
+          <div class="config-body">
+            <div class="config-section">
+              <div class="config-row">
+                <span class="config-key">入场条件</span>
+                <span class="config-val mono">{{ ruleGroupText(tradeRulesConfig.entry) }}</span>
+              </div>
+              <div v-if="tradeRulesConfig.exit" class="config-row">
+                <span class="config-key">离场条件</span>
+                <span class="config-val mono">{{ ruleGroupText(tradeRulesConfig.exit) }}</span>
+              </div>
+              <div v-if="tradeRulesConfig.atr_stop" class="config-row">
+                <span class="config-key">ATR 止损</span>
+                <span class="config-val">
+                  {{ tradeRulesConfig.atr_stop.mode === 'trailing' ? '最高收盘价' : '入场价' }}
+                  − {{ tradeRulesConfig.atr_stop.multiple ?? 2 }} ×
+                  <span class="mono">{{ factorLabel(tradeRulesConfig.atr_stop.atr_factor) }}</span>，
+                  冷却 {{ tradeRulesConfig.atr_stop.cooldown_days ?? 1 }} 日
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 排名模块 -->
         <div class="config-card">
           <div class="config-header">排名模块 (Rank)</div>
@@ -824,6 +850,14 @@
                 </span>
               </span>
             </div>
+            <div v-if="Object.keys(allocation.plan.path_state.atr_stops ?? {}).length > 0" class="alloc-row">
+              <span class="alloc-key">ATR 止损价</span>
+              <span class="alloc-val">
+                <span v-for="(price, code) in allocation.plan.path_state.atr_stops" :key="code">
+                  {{ code }}（{{ price }}）
+                </span>
+              </span>
+            </div>
           </div>
         </div>
 
@@ -1050,6 +1084,18 @@
             </table>
           </div>
           <div v-else class="debug-empty-hint">无择时信号数据</div>
+        </div>
+
+        <!-- 进出场明细 Tab -->
+        <div v-if="activeDebugTab === 'trade_rules' && allocation.pipeline_detail.trade_rules" class="debug-panel">
+          <table class="debug-factor-table">
+            <tbody>
+              <tr v-for="row in TRADE_RULE_ROWS" :key="row.key">
+                <td>{{ row.label }}</td>
+                <td class="mono">{{ allocation.pipeline_detail.trade_rules[row.key].join(', ') || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -1395,6 +1441,11 @@ const riskConfig = computed(() => configJson.value.risk as {
   drawdown_stop?: { threshold: number; exposure?: number; cooldown_days?: number } | null
   trailing_stop?: { threshold: number; cooldown_days?: number } | null
 } | undefined)
+const tradeRulesConfig = computed(() => configJson.value.trade_rules as {
+  entry: TimingRuleGroupJson
+  exit?: TimingRuleGroupJson | null
+  atr_stop?: { atr_factor: string; multiple?: number; mode?: string; cooldown_days?: number } | null
+} | null | undefined)
 type RebalanceSchedule = { frequency?: string; day_of_week?: number; week_parity?: string; day_of_month?: number }
 const rebalanceConfig = computed(() => configJson.value.rebalance as (RebalanceSchedule & {
   selection?: RebalanceSchedule
@@ -1610,6 +1661,13 @@ const debugTabs = computed(() => {
       count: pd.filter_results.filter((a) => !a.passed).length || null,
     })
   }
+  if (pd.trade_rules) {
+    tabs.push({
+      key: 'trade_rules',
+      label: '进出场明细',
+      count: pd.trade_rules.entered.length + pd.trade_rules.exited.length || null,
+    })
+  }
   if (pd.timing_detail && Object.keys(pd.timing_detail).length > 0) {
     tabs.push({
       key: 'timing',
@@ -1621,6 +1679,15 @@ const debugTabs = computed(() => {
   return tabs
 })
 const activeDebugTab = ref('scoring')
+
+/** 进出场明细表的行 */
+const TRADE_RULE_ROWS: Array<{ key: 'held' | 'kept' | 'candidates' | 'entered' | 'exited'; label: string }> = [
+  { key: 'held', label: '决策前持有' },
+  { key: 'kept', label: '继续持有' },
+  { key: 'exited', label: '离场' },
+  { key: 'candidates', label: '入场候选' },
+  { key: 'entered', label: '新入场' },
+]
 
 /** timing_detail 中对象型的汇总字段（不是逐因子明细） */
 const TIMING_OBJECT_SUMMARY_KEYS = new Set(['state', 'rule_groups', 'tier', 'tier_rules'])

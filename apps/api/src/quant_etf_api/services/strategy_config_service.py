@@ -1001,6 +1001,31 @@ class StrategyConfigService:
                     "rebalance.band.max_drift 只在非调仓日检查：两腿都是每日调仓时永远不会触发"
                 )
 
+        # 进出场规则：规则组跨字段校验与互斥项
+        trade_rules = config.trade_rules
+        if trade_rules is not None:
+            errors.extend(
+                StrategyConfigService._filter_block_errors(
+                    "", trade_rules.entry, "trade_rules.entry"
+                )
+            )
+            errors.extend(
+                StrategyConfigService._filter_block_errors("", trade_rules.exit, "trade_rules.exit")
+            )
+            if any(rank.buffer_n for rank in config._all_ranks()):
+                errors.append(
+                    "trade_rules 与 rank.buffer_n 不能同时使用：两者都在决定老持仓是否保留，"
+                    "启用进出场规则后持仓保留只由离场条件、止损与过滤决定"
+                )
+            legs = config.rebalance
+            if legs is None or (
+                legs.selection.frequency == "daily" and legs.risk.frequency == "daily"
+            ):
+                warnings.append(
+                    "trade_rules 搭配每日调仓：每个交易日都按引擎目标重建权重，进出场之外的"
+                    "日子也会交易；只想在进出场时交易变化的资产，请把调仓设为周频或月频"
+                )
+
         # 路径依赖风控叠加层：参数组合本身无效时提示
         if config.risk and config.risk.drawdown_stop is not None:
             if config.risk.drawdown_stop.exposure >= config.risk.max_portfolio_exposure:
@@ -1009,7 +1034,8 @@ class StrategyConfigService:
                 )
         if config.needs_path_state:
             warnings.append(
-                "配置含路径依赖功能（排名缓冲带 / 偏离调仓 / 风控叠加层）：实时决策需回放历史"
+                "配置含路径依赖功能（排名缓冲带 / 偏离调仓 / 风控叠加层 / 进出场规则）："
+                "实时决策需回放历史"
                 "重建持仓与净值状态，结果取决于回放起点（LIVE 取上线日，其余约一年）"
             )
 
@@ -1240,6 +1266,18 @@ class StrategyConfigService:
                 errors.append(
                     f"因子 {ref} 指向的模板 {template.template_id} 已停用或未同步："
                     "请运行 POST /factors/init 同步并确保 is_active=true"
+                )
+        atr_stop = config.trade_rules.atr_stop if config.trade_rules else None
+        if atr_stop is not None:
+            # 止损距离按价格单位计算，只能用 ATR 模板（其他模板量纲不同）
+            try:
+                atr_template = registry.resolve(atr_stop.atr_factor, config.factor_aliases).template
+            except FactorResolutionError:
+                atr_template = None  # 无法解析的引用已在上面的循环中报错
+            if atr_template is not None and atr_template.template_id != "atr":
+                errors.append(
+                    f"trade_rules.atr_stop.atr_factor={atr_stop.atr_factor} 必须引用 atr 模板"
+                    f"（当前为 {atr_template.template_id}）"
                 )
         return errors
 

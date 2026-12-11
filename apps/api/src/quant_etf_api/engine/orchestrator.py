@@ -1,4 +1,4 @@
-"""策略引擎编排器：串联 Score → Filter → Rank → Portfolio → Risk 管线。
+"""策略引擎编排器：串联 Score → Filter →（进出场）→ Rank → Portfolio → Risk 管线。
 
 StrategyEngine 是策略执行的核心入口，接收 StrategyConfig 和 EngineContext，
 按管线顺序调用各模块，输出统一的 EngineResult。
@@ -31,6 +31,7 @@ from quant_etf_api.engine.rank import DefaultRankEngine, RankEngine
 from quant_etf_api.engine.risk import DefaultRiskManager, RiskManager
 from quant_etf_api.engine.score import CrossSectionScorer, DefaultScoreCalculator, ScoreCalculator
 from quant_etf_api.engine.timing import evaluate_timing
+from quant_etf_api.engine.trade_rules import TradeRulesOutcome, apply_trade_rules
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,8 @@ def decision_required_refs(config: StrategyConfig) -> set[str]:
 class StrategyEngine:
     """策略引擎编排器。
 
-    执行管线：Timing → Score → Filter → Rank → Portfolio → Risk → Output。
+    执行管线：Timing → Score → Filter →（进出场）→ Rank → Portfolio → Risk → Output。
+    进出场阶段只在配置 ``trade_rules`` 时运行，持有状态读 ``context.current_holdings``。
     组合模块始终构建目标仓位；若无资产入选，输出空仓计划。
     """
 
@@ -179,8 +181,27 @@ class StrategyEngine:
                 scored_before_filter - len(scores),
             )
 
-        # 4. 排名
-        rankings = self._rank.rank(effective.rank, scores, context)
+        # 3.5 进出场（可选）：持有中的资产直到离场才出局，未持有的资产满足入场才入选
+        trade_outcome: TradeRulesOutcome | None = None
+        if effective.trade_rules is not None:
+            trade_outcome = apply_trade_rules(effective.trade_rules, scores, context)
+            scores = trade_outcome.scores
+            log(
+                "[pipeline] 进出场完成: %s 持有=%s 保留=%s 入场候选=%s 离场=%s",
+                strategy_tag,
+                len(trade_outcome.held),
+                len(trade_outcome.kept),
+                len(trade_outcome.candidates),
+                sorted(trade_outcome.exited)[:5],
+            )
+
+        # 4. 排名（进出场规则下继续持有的资产优先占位）
+        rankings = self._rank.rank(
+            effective.rank,
+            scores,
+            context,
+            kept=trade_outcome.kept if trade_outcome is not None else None,
+        )
         log(
             "[pipeline] 排名完成: %s 排名资产=%s top=%s",
             strategy_tag,
@@ -258,6 +279,15 @@ class StrategyEngine:
             if include_details
             else None
         )
+        if pipeline_detail is not None and trade_outcome is not None:
+            chosen = {code for code, weight in positions.items() if weight > 0}
+            pipeline_detail.trade_rules = {
+                "held": sorted(trade_outcome.held),
+                "kept": sorted(trade_outcome.kept & chosen),
+                "candidates": sorted(trade_outcome.candidates),
+                "entered": sorted(chosen - trade_outcome.held),
+                "exited": sorted(trade_outcome.held - chosen),
+            }
 
         elapsed_ms = round((time.perf_counter() - stage_start) * 1000, 2)
         log(

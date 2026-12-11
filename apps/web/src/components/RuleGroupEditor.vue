@@ -59,15 +59,35 @@
           @input="updateBetween(i, 1, ($event.target as HTMLInputElement).value)"
         />
       </template>
-      <input
-        v-else
-        :value="typeof rule.value === 'number' ? rule.value : ''"
-        type="number"
-        step="any"
-        class="fp-input fr-value"
-        placeholder="值"
-        @input="updateRule(i, { value: parseFloat(($event.target as HTMLInputElement).value) || 0 })"
-      />
+      <template v-else>
+        <select
+          v-if="allowCompare"
+          :value="rule.compare_to !== undefined ? 'compare' : 'value'"
+          class="fp-select fr-mode"
+          @change="onModeChange(i, ($event.target as HTMLSelectElement).value)"
+        >
+          <option value="value">固定值</option>
+          <option value="compare">因子比较</option>
+        </select>
+        <select
+          v-if="allowCompare && rule.compare_to !== undefined"
+          :value="rule.compare_to"
+          class="fp-select fr-factor"
+          @change="updateRule(i, { compare_to: ($event.target as HTMLSelectElement).value })"
+        >
+          <option value="" disabled>选择比较因子</option>
+          <option v-for="opt in factorOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+        </select>
+        <input
+          v-else
+          :value="typeof rule.value === 'number' ? rule.value : ''"
+          type="number"
+          step="any"
+          class="fp-input fr-value"
+          placeholder="值"
+          @input="updateRule(i, { value: parseFloat(($event.target as HTMLInputElement).value) || 0 })"
+        />
+      </template>
       <button class="fp-remove" title="移除" @click="removeRule(i)">×</button>
     </div>
     <span v-if="modelValue.groups.length > 0" class="threshold-hint">
@@ -79,10 +99,11 @@
 
 <script setup lang="ts">
 /**
- * 规则组编辑器：AND / OR + 规则列表（固定值或区间比较）。
+ * 规则组编辑器：AND / OR + 规则列表（固定值或区间比较，可选跨因子比较）。
  *
- * 用于择时的条件仓位上限等只比较固定值的规则组；嵌套子组以不透明数据保留，
- * 表单只展示数量提示。修改时整体发出新的规则组对象，不直接改动 props。
+ * 用于择时的条件仓位上限、进出场规则等规则组；``allowCompare`` 为真时规则可与另一个
+ * 因子比较（如收盘价 > 通道上轨）。嵌套子组以不透明数据保留，表单只展示数量提示。
+ * 修改时整体发出新的规则组对象，不直接改动 props。
  */
 
 /** 单条规则 */
@@ -106,6 +127,8 @@ const props = defineProps<{
   modelValue: RuleGroupValue
   /** 可选因子 */
   factorOptions: Array<{ value: string; label: string }>
+  /** 是否允许跨因子比较（compare_to） */
+  allowCompare?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -132,6 +155,18 @@ function onOpChange(i: number, op: string): void {
   const wasBetween = rule.op === 'between'
   const value = op === 'between' ? (wasBetween ? rule.value : [0, 0]) : wasBetween ? 0 : rule.value
   updateRule(i, { op, value })
+}
+
+/** 切换固定值 / 跨因子比较：切到比较时清空固定值，切回固定值时去掉比较因子 */
+function onModeChange(i: number, mode: string): void {
+  const current = props.modelValue.rules[i]
+  const rule: RuleValue = { factor: current.factor, op: current.op, value: current.value }
+  if (current.missing_strategy !== undefined) rule.missing_strategy = current.missing_strategy
+  if (mode === 'compare') {
+    rule.value = 0
+    rule.compare_to = ''
+  }
+  emitGroup({ rules: props.modelValue.rules.map((item, index) => (index === i ? rule : item)) })
 }
 
 function updateBetween(i: number, index: number, raw: string): void {
@@ -173,6 +208,7 @@ function removeRule(i: number): void {
 .fr-factor { flex: 2; min-width: 0; }
 .fr-op { flex: 1.2; min-width: 0; }
 .fr-missing { flex: 1; min-width: 0; }
+.fr-mode { flex: 1; min-width: 0; }
 .fr-value { width: 90px; text-align: center; }
 .fr-sep { font-size: 12px; color: var(--text-muted); }
 .fp-remove {

@@ -70,6 +70,56 @@ def scale_to_exposure(
     return {code: weight for code, weight in scaled.items() if weight > 0}
 
 
+def compose_signal_positions(
+    *,
+    previous: dict[str, float],
+    chosen: set[str],
+    selection_target: dict[str, float],
+    timing_target_exposure: float,
+    should_scale_risk: bool,
+    max_asset_weight: float | None = None,
+) -> dict[str, float]:
+    """进出场规则下、选股腿未到期时的当日目标：只交易进出场变化的资产。
+
+    合成口径：
+
+    1. 离场资产（持有但不在当日入选集合里）权重归 0，转为现金；
+    2. 保留资产沿用漂移后的实际权重，不做再平衡；
+    3. 入场资产取引擎目标权重（权重为 0 的不入场，例如择时目标仓位为 0）；
+       "保留 + 入场"超过择时目标总仓位时，等比压缩保留资产为入场腾出额度；
+    4. 风险腿同日到期时，再把结果整体缩放到择时目标总仓位。
+
+    入选集合没有变化、风险腿也未到期时结果等于现有持仓。
+
+    Args:
+        previous: 调仓前的实际持仓权重。
+        chosen: 引擎当日入选的资产（排名截取后的集合，含继续持有的资产）。
+        selection_target: 引擎当日目标持仓权重。
+        timing_target_exposure: 择时目标总仓位（已过组合级风控上限）。
+        should_scale_risk: 风险腿当日是否到期。
+        max_asset_weight: 生效风控的单资产上限，None 表示未配置风控。
+
+    Returns:
+        合成后的当日目标持仓权重。
+    """
+    held = {code: weight for code, weight in previous.items() if weight > 0}
+    kept = {code: weight for code, weight in held.items() if code in chosen}
+    entered = {
+        code: weight
+        for code, weight in selection_target.items()
+        if code not in held and code in chosen and weight > 0
+    }
+    if entered:
+        room = max(timing_target_exposure - sum(entered.values()), 0.0)
+        if kept and sum(kept.values()) > room + _EXPOSURE_EPSILON:
+            # 新入场按目标权重建仓，额度不足时从保留资产等比腾出
+            kept = scale_to_exposure(kept, room)
+    positions = {**kept, **entered}
+    if should_scale_risk:
+        return scale_to_exposure(positions, timing_target_exposure, max_asset_weight)
+    return positions
+
+
 def compose_two_leg_positions(
     *,
     previous: dict[str, float],

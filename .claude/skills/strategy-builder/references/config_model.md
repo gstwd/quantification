@@ -12,6 +12,7 @@
 | `timing` | TimingConfig | 否 | null | 择时配置，null = 不择时 |
 | `score` | ScoreConfig | **是** | - | 评分配置 |
 | `filters` | FilterConfig | 否 | null | 过滤配置，null = 不过滤 |
+| `trade_rules` | TradeRulesConfig | 否 | null | 进出场规则：按资产的持有状态决定入场与离场，null = 不启用（见下文） |
 | `rank` | RankConfig | 否 | `RankConfig()` | 排名配置（缺省全部入选） |
 | `portfolio` | PortfolioConfig | 否 | `{"method": "equal_weight"}` | 组合配置；不能写 null。无择时时总仓位取 `default_exposure`（缺省 **0.5**） |
 | `risk` | RiskConfig | 否 | null | 风控配置 |
@@ -87,7 +88,9 @@
 | `order` | str | 否 | `"desc"` | `desc`(降序)/`asc`(升序) |
 | `top_n` | int | 否 | null | 取前 N 名，null = 全选 |
 | `bottom_n` | int | 否 | null | 取后 N 名（与 top_n 互斥） |
-| `buffer_n` | int | 否 | null | 排名缓冲带（需 top_n）：老持仓排名 ≤ top_n + buffer_n 时保留，剩余名额按排名补足；路径依赖，实时决策会回放历史 |
+| `buffer_n` | int | 否 | null | 排名缓冲带（需 top_n）：老持仓排名 ≤ top_n + buffer_n 时保留，剩余名额按排名补足；路径依赖，实时决策会回放历史；与 `trade_rules` 互斥 |
+
+配置 `trade_rules` 时，`top_n` / `bottom_n` 表示最多同时持有数：继续持有的资产先占位，剩余名额按名次补入场候选。
 
 ## PortfolioConfig
 
@@ -185,6 +188,28 @@
 
 后三项是路径依赖叠加层：在回测主循环合成当日目标后施加，新触发的止损次日即成交（不等调仓日）；
 实时决策回放历史重建状态（LIVE 取上线日，其余约一年），回测 params 写 `_risk_overlay_model`。
+
+## TradeRulesConfig（进出场规则）
+
+过滤之后、排名之前运行：持有中的资产满足 `exit` 离场、否则一直保留（不再要求入场条件成立）；未持有的资产满足 `entry` 才成为
+入场候选；未通过评分或 `filters` 的持有资产同样离场。规则组与 FilterConfig 同结构，比较因子原值，可用 `compare_to`；规则引用的
+因子按过滤用途校验，用 `factor_aliases` 声明即可，不必放进评分。完整规范见 `docs/architecture/进出场规则设计.md`。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `entry` | FilterConfig | 必填 | 未持有资产的入场条件，不能为空组 |
+| `exit` | FilterConfig | null | 持有资产的离场条件；null = 只靠 ATR 止损与过滤离场 |
+| `atr_stop.atr_factor` | str | 必填 | ATR 因子引用，必须解析到 `atr` 模板 |
+| `atr_stop.multiple` | float | 2.0 | (0, 10]，止损距离 = multiple × 入场 ATR |
+| `atr_stop.mode` | str | `fixed` | `fixed`：入场价 − 距离；`trailing`：入场以来最高收盘价 − 距离 |
+| `atr_stop.cooldown_days` | int | 1 | 止损清出后多少个决策日内不再入场（1 = 只覆盖清出当日） |
+
+- `exit` 与 `atr_stop` 至少给一个；不能与 `rank.buffer_n` 同时使用；`regime_rules` 不覆盖 `trade_rules`。
+- 成交：选股腿到期日照常按引擎目标重建；其余日子只交易进出场变化的资产（离场转现金、保留资产不再平衡、入场按目标权重，
+  额度不足时等比压缩保留资产），持有集合有变化就成交，不等调仓日。调仓建议周频或月频，每日调仓会给出告警。
+- ATR 止损只按收盘价判断（日频无法盘中触价成交）；入场价取首个持有窗口起点收盘价，入场 ATR 取同日因子值。
+- 择时把总仓位压到 0 视为全部离场，恢复后要重新满足 `entry`。
+- 路径依赖：实时决策回放历史重建持仓；回测 params 写 `_trade_rules_model`。
 
 ## RebalanceConfig
 

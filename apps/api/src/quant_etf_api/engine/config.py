@@ -759,6 +759,65 @@ class RebalanceConfig(BaseModel):
         return self.selection.day_of_month
 
 
+class AtrStopConfig(BaseModel):
+    """进出场规则的 ATR 止损：持仓收盘价跌破止损价即清出，冷却期内不再入场。
+
+    止损价 = 基准价 − ``multiple`` × 入场 ATR。``fixed`` 的基准价是入场价，
+    ``trailing`` 是入场以来最高收盘价（止损价只上移）。入场价与入场 ATR 取资产首个
+    持有窗口起点的收盘价与 ``atr_factor`` 因子值；只按收盘价判断，日频数据无法按
+    盘中价触发。
+
+    Attributes:
+        atr_factor: ATR 因子引用（须解析到 ``atr`` 模板，价格单位）。
+        multiple: 止损距离的 ATR 倍数。
+        mode: fixed=入场价止损，trailing=入场以来最高收盘价止损。
+        cooldown_days: 止损清出后不再入场的决策日数（1 表示只覆盖清出当日）。
+    """
+
+    atr_factor: str = Field(min_length=1)
+    multiple: float = Field(default=2.0, gt=0.0, le=10.0)
+    mode: Literal["fixed", "trailing"] = "fixed"
+    cooldown_days: int = Field(default=1, ge=1, le=250)
+
+
+class TradeRulesConfig(BaseModel):
+    """按资产管理的进出场规则（可选模块）。
+
+    未持有的资产满足 ``entry`` 才成为入场候选；持有中的资产一直保留，直到满足
+    ``exit``、触发 ``atr_stop`` 或不再通过硬过滤（``filters``）。持有状态取自回测
+    主循环维护的调仓前实际持仓，引擎本身无状态。
+
+    Attributes:
+        entry: 入场条件规则组（结构同过滤，比较因子原值）。
+        exit: 离场条件规则组；None 表示只靠止损与硬过滤离场。
+        atr_stop: ATR 止损；None 表示不启用。
+    """
+
+    entry: FilterConfig
+    exit: FilterConfig | None = None
+    atr_stop: AtrStopConfig | None = None
+
+    @model_validator(mode="after")
+    def _check_rules(self) -> "TradeRulesConfig":
+        """入场规则非空，离场规则与 ATR 止损至少一项。
+
+        Returns:
+            校验通过的原对象。
+
+        Raises:
+            ValueError: 规则不满足时抛出。
+        """
+        if self.entry.is_empty:
+            raise ValueError("trade_rules.entry 至少需要一条规则")
+        if self.exit is not None and self.exit.is_empty:
+            raise ValueError("trade_rules.exit 不能是空规则组：不需要离场条件时省略该字段")
+        if self.exit is None and self.atr_stop is None:
+            raise ValueError(
+                "trade_rules 需要 exit 或 atr_stop 至少一项，否则持仓只有不再通过过滤时才会离场"
+            )
+        return self
+
+
 class RegimeRuleConfig(BaseModel):
     """单个 regime 下的策略配置覆盖。
 
@@ -796,6 +855,7 @@ class StrategyConfig(BaseModel):
         portfolio: 组合配置；缺失时自动补为默认等权配置（兼容存量配置）。
         risk: 风控配置，None 表示无风控。
         rebalance: 调仓配置，None 表示每日调仓。
+        trade_rules: 进出场规则，None 表示不启用（入选只由当日评分、过滤与排名决定）。
         factor_aliases: 因子别名声明，key=别名，value=模板与参数。
             评分/过滤/择时/排名中未在此声明的引用一律按模板 ID 解释。
     """
@@ -826,6 +886,7 @@ class StrategyConfig(BaseModel):
     )
     risk: RiskConfig | None = None
     rebalance: RebalanceConfig | None = None
+    trade_rules: TradeRulesConfig | None = None
     regime_rules: dict[RegimeName, RegimeRuleConfig] = Field(
         default_factory=dict,
         description="regime 条件化配置，key=regime 名称（offensive/neutral/defensive），value=该 regime 下的配置覆盖",
@@ -841,10 +902,12 @@ class StrategyConfig(BaseModel):
 
     @property
     def needs_path_state(self) -> bool:
-        """决策是否依赖持仓或净值路径（排名缓冲、偏离调仓、风控叠加层）。
+        """决策是否依赖持仓或净值路径（排名缓冲、偏离调仓、风控叠加层、进出场规则）。
 
         为真时实时决策不能只看当日截面，必须回放一段历史重建持仓与风控状态。
         """
+        if self.trade_rules is not None:
+            return True
         if any(rank.buffer_n for rank in self._all_ranks()):
             return True
         if self.rebalance is not None and self.rebalance.band is not None:
@@ -889,6 +952,14 @@ def iter_factor_refs(config: StrategyConfig) -> list[tuple[str, str, str]]:
             refs.append(("rank", "排名子因子", ref))
     if config.portfolio.vol_factor:
         refs.append(("portfolio", "组合波动率因子", config.portfolio.vol_factor))
+    if config.trade_rules is not None:
+        # 进出场规则与 ATR 止损逐资产比较原值，用途按过滤口径校验
+        trade_rules = config.trade_rules
+        refs.extend(("filter", "入场规则", ref) for ref in filter_rule_refs(trade_rules.entry))
+        if trade_rules.exit is not None:
+            refs.extend(("filter", "离场规则", ref) for ref in filter_rule_refs(trade_rules.exit))
+        if trade_rules.atr_stop is not None:
+            refs.append(("filter", "ATR 止损", trade_rules.atr_stop.atr_factor))
     for regime_rule in config.regime_rules.values():
         if regime_rule.score:
             refs.extend(("score", "regime 评分", ref) for ref in regime_rule.score.factors)

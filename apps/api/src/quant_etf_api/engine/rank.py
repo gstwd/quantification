@@ -34,6 +34,7 @@ class RankEngine(Protocol):
         config: RankConfig,
         assets: dict[str, float],
         context: EngineContext,
+        kept: frozenset[str] | None = None,
     ) -> list[AssetRanking]:
         """排序并截取 TopN/BottomN。
 
@@ -41,6 +42,7 @@ class RankEngine(Protocol):
             config: 排名配置。
             assets: 资产得分，key=index_code。
             context: 引擎上下文。
+            kept: 进出场规则下继续持有的资产（截取时优先占位）；None 表示未启用。
 
         Returns:
             排序后的 AssetRanking 列表。
@@ -56,8 +58,9 @@ class DefaultRankEngine:
         config: RankConfig,
         assets: dict[str, float],
         context: EngineContext,
+        kept: frozenset[str] | None = None,
     ) -> list[AssetRanking]:
-        """排序并截取 TopN/BottomN。"""
+        """排序并截取 TopN/BottomN；启用进出场规则时继续持有的资产优先占位。"""
         if not assets:
             return []
 
@@ -84,7 +87,9 @@ class DefaultRankEngine:
             rankings.sort(key=lambda r: (r.score, r.index_code))
 
         # 截取
-        if config.top_n is not None:
+        if kept is not None and (config.top_n is not None or config.bottom_n is not None):
+            rankings = _truncate_with_kept(rankings, config.top_n, config.bottom_n, kept)
+        elif config.top_n is not None:
             rankings = _truncate_with_buffer(
                 rankings, config.top_n, config.buffer_n, context.current_holdings
             )
@@ -128,6 +133,37 @@ class DefaultRankEngine:
         )
         for sub_rank, (idx, r) in enumerate(with_valuation, 1):
             rankings[idx].valuation_rank = sub_rank
+
+
+def _truncate_with_kept(
+    rankings: list[AssetRanking],
+    top_n: int | None,
+    bottom_n: int | None,
+    kept: frozenset[str],
+) -> list[AssetRanking]:
+    """进出场规则下的截取：继续持有的资产先占位，剩余名额按名次补入场候选。
+
+    名额即最多同时持有数。继续持有的资产超过名额时（如 regime 覆盖缩小了名额），
+    按名次保留前若干个。结果仍按排名排序。
+
+    Args:
+        rankings: 已排序的全部排名项（保留资产与入场候选）。
+        top_n: 前 N 名名额；与 bottom_n 二选一。
+        bottom_n: 后 N 名名额。
+        kept: 继续持有的资产。
+
+    Returns:
+        截取后的排名项。
+    """
+    # 调用方保证 top_n / bottom_n 至少设置其一
+    limit = top_n if top_n is not None else (bottom_n or 0)
+    # 后 N 名模式从排名末尾起算名次
+    ordered = rankings if top_n is not None else list(reversed(rankings))
+    keep = [r for r in ordered if r.index_code in kept][:limit]
+    kept_codes = {r.index_code for r in keep}
+    fill = [r for r in ordered if r.index_code not in kept][: limit - len(keep)]
+    chosen = kept_codes | {r.index_code for r in fill}
+    return [r for r in rankings if r.index_code in chosen]
 
 
 def _truncate_with_buffer(

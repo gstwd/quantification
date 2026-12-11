@@ -58,7 +58,10 @@ from quant_etf_api.domain.portfolio.execution import (
 )
 from quant_etf_api.domain.portfolio.returns import get_index_return
 from quant_etf_api.domain.portfolio.risk_model import ReturnPanel, covariance
-from quant_etf_api.domain.portfolio.scaling import compose_two_leg_positions
+from quant_etf_api.domain.portfolio.scaling import (
+    compose_signal_positions,
+    compose_two_leg_positions,
+)
 from quant_etf_api.domain.portfolio.turnover import (
     TURNOVER_MODEL_DELTA_W,
     TURNOVER_MODEL_LEGACY,
@@ -93,7 +96,7 @@ from quant_etf_api.domain.strategies.risk_overlay import (
     resolve_day_target,
 )
 from quant_etf_api.domain.strategies.timing_state import TimingState
-from quant_etf_api.engine.base import EngineResult
+from quant_etf_api.engine.base import EngineContext, EngineResult
 from quant_etf_api.engine.config import (
     StrategyConfig,
     is_composite_config,
@@ -288,9 +291,13 @@ def _discard_caches(caches: BacktestRunCaches | None) -> None:
         caches.factors.clear()
 
 
-#: 路径依赖叠加层口径指纹（偏离调仓 / 回撤止损 / 移动止损 / 波动率目标）；
+#: 路径依赖叠加层口径指纹（偏离调仓 / 回撤止损 / 移动止损 / 波动率目标 / ATR 止损）；
 #: 只在启用这些功能的回测上写入 params，存量回测无该键
 RISK_OVERLAY_MODEL = "overlay_v1"
+
+#: 进出场规则口径指纹（持有状态、持仓优先占位、事件日增量成交）；只在配置
+#: ``trade_rules`` 的回测上写入 params
+TRADE_RULES_MODEL = "trade_rules_v1"
 
 
 @dataclass
@@ -334,6 +341,71 @@ def _covariance_lookup(
         return covariance(panel.window(trade_date, window, list(codes)), max(20, window // 2))
 
     return _lookup
+
+
+def _compose_day_positions(
+    config: StrategyConfig,
+    result: EngineResult,
+    legs: RebalanceLegs,
+    base: dict[str, float],
+) -> dict[str, float]:
+    """按调仓腿与进出场规则合成当日目标（回测主循环与实时回放共用）。
+
+    配置进出场规则且选股腿未到期时，按进出场增量合成（只动进出场变化的资产，风险腿
+    同日到期时再缩放总仓位）；其余情形按双腿口径合成。
+
+    Args:
+        config: 策略配置。
+        result: 当日引擎结果。
+        legs: 当日到期的调仓腿。
+        base: 调仓前实际持仓。
+
+    Returns:
+        合成后的当日目标持仓。
+    """
+    if config.trade_rules is not None and not legs.selection:
+        return compose_signal_positions(
+            previous=base,
+            chosen={ranking.index_code for ranking in result.rankings},
+            selection_target=dict(result.positions) if result.positions else {},
+            timing_target_exposure=result.timing_target_exposure,
+            should_scale_risk=legs.risk,
+            max_asset_weight=result.max_asset_weight,
+        )
+    return compose_two_leg_positions(
+        previous=base,
+        selection_target=dict(result.positions) if result.positions else {},
+        timing_target_exposure=result.timing_target_exposure,
+        should_select=legs.selection,
+        should_scale_risk=legs.risk,
+        max_asset_weight=result.max_asset_weight,
+    )
+
+
+def _needs_overlay_state(config: StrategyConfig) -> bool:
+    """是否需要风控叠加层状态（风控叠加层或进出场规则的 ATR 止损任一启用）。"""
+    if config.risk is not None and config.risk.has_overlay:
+        return True
+    return config.trade_rules is not None and config.trade_rules.atr_stop is not None
+
+
+def _entry_atrs(
+    config: StrategyConfig, context: EngineContext, positions: dict[str, float]
+) -> dict[str, float | None] | None:
+    """取持仓资产在决策日的 ATR 因子值（ATR 止损建档用）。
+
+    Args:
+        config: 策略配置。
+        context: 决策日引擎上下文。
+        positions: 窗口内实际持仓。
+
+    Returns:
+        资产 → ATR；未启用 ATR 止损时为 None。
+    """
+    atr_stop = config.trade_rules.atr_stop if config.trade_rules is not None else None
+    if atr_stop is None:
+        return None
+    return {code: context.asset_factors.get((code, atr_stop.atr_factor)) for code in positions}
 
 
 def _closes(
@@ -1826,9 +1898,8 @@ class BacktestService:
         # 当日目标与成交判定只由调仓日历决定）
         risk_cfg = config.risk
         band_cfg = config.rebalance.band if config.rebalance else None
-        overlay_state = (
-            RiskOverlayState() if risk_cfg is not None and risk_cfg.has_overlay else None
-        )
+        overlay_state = RiskOverlayState() if _needs_overlay_state(config) else None
+        atr_stop_cfg = config.trade_rules.atr_stop if config.trade_rules is not None else None
         last_target: dict[str, float] | None = None
         return_panel = (
             ReturnPanel.from_bars(all_bars, index_codes)
@@ -1838,6 +1909,9 @@ class BacktestService:
         executions: list[tuple[date, DayExecution]] = []
         if overlay_state is not None or band_cfg is not None:
             run_params["_risk_overlay_model"] = RISK_OVERLAY_MODEL
+            row.params = dict(run_params)
+        if config.trade_rules is not None:
+            run_params["_trade_rules_model"] = TRADE_RULES_MODEL
             row.params = dict(run_params)
 
         for i, trade_date in enumerate(decision_dates):
@@ -1902,17 +1976,11 @@ class BacktestService:
                 timing_state = result.timing_state
 
             # 以"调仓前实际持仓"（已随行情漂移）合成当日目标；收盘模式先成交昨日
-            # 指令，仅风险腿到期时沿用今日收盘成交后的成分
+            # 指令，仅风险腿到期时沿用今日收盘成交后的成分；进出场规则下选股腿未到期
+            # 时只动进出场变化的资产
             composition_base = executor.composition_base
-            target_positions = compose_two_leg_positions(
-                previous=composition_base,
-                selection_target=dict(result.positions) if result.positions else {},
-                timing_target_exposure=result.timing_target_exposure,
-                should_select=legs.selection,
-                should_scale_risk=legs.risk,
-                max_asset_weight=result.max_asset_weight,
-            )
-            # 偏离调仓与风控叠加层（未启用时原样返回，成交判定只看日历腿）
+            target_positions = _compose_day_positions(config, result, legs, composition_base)
+            # 进出场事件、偏离调仓与风控叠加层（未启用时原样返回，成交判定只看日历腿）
             day_target = resolve_day_target(
                 target_positions,
                 legs_due=legs.selection or legs.risk,
@@ -1922,6 +1990,7 @@ class BacktestService:
                 band=band_cfg,
                 overlay_state=overlay_state,
                 covariance_of=_covariance_lookup(config, return_panel, trade_date),
+                signal_driven=config.trade_rules is not None,
             )
             day = executor.step(
                 trade_date=trade_date,
@@ -1933,7 +2002,7 @@ class BacktestService:
             )
             if day_target.should_rebalance:
                 last_target = dict(day_target.positions)
-            if overlay_state is not None and risk_cfg is not None:
+            if overlay_state is not None:
                 overlay_state = advance_overlay_state(
                     overlay_state,
                     risk_cfg,
@@ -1941,6 +2010,8 @@ class BacktestService:
                     held=day.executed_positions,
                     start_closes=_closes(all_bars, day.executed_positions, trade_date),
                     end_closes=_closes(all_bars, day.executed_positions, next_date),
+                    atr_stop=atr_stop_cfg,
+                    entry_atrs=_entry_atrs(config, context, day.executed_positions),
                 )
             executions.append((trade_date, day))
             if day.missing_bar_count > 0:
@@ -2913,14 +2984,7 @@ class BacktestService:
             DayTarget：目标持仓与今日是否需要成交。
         """
         legs = self._select_legs(config, trade_date)
-        composed = compose_two_leg_positions(
-            previous=state.composition_base,
-            selection_target=dict(result.positions) if result.positions else {},
-            timing_target_exposure=result.timing_target_exposure,
-            should_select=legs.selection,
-            should_scale_risk=legs.risk,
-            max_asset_weight=result.max_asset_weight,
-        )
+        composed = _compose_day_positions(config, result, legs, state.composition_base)
         return resolve_day_target(
             composed,
             legs_due=legs.selection or legs.risk,
@@ -2930,6 +2994,7 @@ class BacktestService:
             band=config.rebalance.band if config.rebalance else None,
             overlay_state=state.overlay_state,
             covariance_of=_covariance_lookup(config, return_panel, trade_date),
+            signal_driven=config.trade_rules is not None,
         )
 
     def _select_legs(

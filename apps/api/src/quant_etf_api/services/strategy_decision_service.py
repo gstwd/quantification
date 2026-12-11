@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from quant_etf_api.domain.strategies.models import TimingSignal
 from quant_etf_api.domain.strategies.rebalance import select_active_legs
+from quant_etf_api.domain.strategies.risk_overlay import RiskOverlayState, atr_stop_price
 from quant_etf_api.engine.config import RebalanceScheduleConfig, StrategyConfig
 from quant_etf_api.engine.context_builder import ContextBuilder
 from quant_etf_api.engine.orchestrator import StrategyEngine
@@ -400,6 +401,7 @@ class StrategyDecisionService:
                 "current_holdings": holdings,
                 "drawdown_stop_days_left": overlay.stop_days_left if overlay else None,
                 "trailing_stop_cooldowns": dict(overlay.asset_cooldowns) if overlay else {},
+                "atr_stops": _atr_stop_prices(config, overlay),
             },
         }
 
@@ -551,6 +553,25 @@ class StrategyDecisionService:
                 continue
 
         return StarredSummaryResponse(trade_date=effective_date, items=items)
+
+
+def _atr_stop_prices(config: StrategyConfig, overlay: RiskOverlayState | None) -> dict[str, float]:
+    """回放得到的持仓 ATR 止损价（实时计划展示用）。
+
+    Args:
+        config: 策略配置。
+        overlay: 回放得到的叠加层状态。
+
+    Returns:
+        资产 → 止损价（4 位小数）；未启用 ATR 止损或无跟踪持仓时为空。
+    """
+    atr_stop = config.trade_rules.atr_stop if config.trade_rules is not None else None
+    if atr_stop is None or overlay is None:
+        return {}
+    return {
+        code: round(atr_stop_price(entry, atr_stop), 4)
+        for code, entry in sorted(overlay.asset_entries.items())
+    }
 
 
 def _plan_mode(selection_due: bool, risk_due: bool) -> str:

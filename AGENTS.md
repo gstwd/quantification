@@ -132,7 +132,7 @@ HTTP → api/routers → services → engine
 - 派生因子用 `expr` 模板在 `factor_aliases` 中声明（安全表达式白名单见 `factors/expression.py`，含时序函数 delay/delta/ts_*；含时序函数时 `compute_matrix` 向前扩展求值轴、实例回望 = 依赖回望 + 窗口，超过回测预加载在校验期拒绝；不提供截面函数），依赖在注册表解析时绑定、由 `FactorComputeService.compute_matrix` 先算依赖再求值；`FactorProvider.resolve_instances` 一并返回依赖（`with_dependencies`），面板、估值预加载、全市场行情与口径指纹都按依赖计算。派生因子进入 `research batch` 变体或 `optimization start` 候选前必须有诊断记录（`research factor-ic|buckets` 写入台账 `kind=diagnostic`，按与别名无关的指纹匹配）；不得绕过该门槛。
 - `factor_aliases` 是“别名 → 模板 + 参数”；未声明引用名时按模板 ID 和默认参数解析。新增模板后运行 `init-factors` 同步目录。
 - 实时 `ContextBuilder` 只读；因子数据不足或计算失败必须结构化呈现，不能在 GET 链路写库或入队。
-- 路径依赖功能只依赖回测主循环维护的状态：`rank.buffer_n` 由引擎 Rank 读取主循环注入的 `EngineContext.current_holdings`；`rebalance.band` 与 `risk.vol_target|drawdown_stop|trailing_stop` 在主循环合成当日目标后由 `domain/strategies/risk_overlay.py` 施加。全部缺省 None 时口径逐位不变。实时决策按 `StrategyConfig.needs_path_state` 用 `persist=False` 主循环回放重建状态，不得在引擎里另写一套路径状态。
+- 路径依赖功能只依赖回测主循环维护的状态：`rank.buffer_n` 与 `trade_rules` 的进出场阶段由引擎读取主循环注入的 `EngineContext.current_holdings`；`rebalance.band`、`risk.vol_target|drawdown_stop|trailing_stop`、`trade_rules.atr_stop` 与进出场事件成交在主循环合成当日目标后由 `domain/strategies/risk_overlay.py` 施加。全部缺省 None 时口径逐位不变。实时决策按 `StrategyConfig.needs_path_state` 用 `persist=False` 主循环回放重建状态，不得在引擎里另写一套路径状态。
 - 组合策略（`config_json.kind=composite`）引擎配置解析为 None，回测快照必须内嵌成员快照与哈希（`build_composite_snapshot`）；稳健性、优化、研究批量、信号诊断与战役模式拒绝组合策略（`require_single` / 战役守卫）。
 - `portfolio` 缺省为 `equal_weight`；无择时时总仓位取 `portfolio.default_exposure`（缺省 0.5）。创建回测时快照配置和哈希，执行时优先使用快照；不改写已有回测所依据的配置。
 - 研究期固定为 `2016-01-01` 至 `2025-12-31`；`2026-01-01` 起是验证期。研究用途不得跨界；validation/monitor 可以使用但必须留痕，且不能反向用来调参。

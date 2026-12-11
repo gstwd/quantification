@@ -8,7 +8,8 @@
 1. **只研究 A 股指数**：策略资产只能是 `benchmark_index` 中用户维护、有实际 ETF 对应物的指数；申万行业与个股只作因子输入，
    不能进入 `index_codes` 或作为回测标的。不支持 ETF 本身、个股选股、债券 / 商品 / 跨境资产。
 2. **只有日频**：没有分钟 / 小时数据；顶层 `frequency` 只是标注字段，调仓频率由 `rebalance` 两条腿各自设定
-   （daily / weekly / biweekly / monthly）。
+   （daily / weekly / biweekly / monthly）；配置 `trade_rules` 后进出场在调仓日之外也会成交。止损（含 ATR 止损）只按收盘价
+   判断，不能盘中触价。
 3. **只做多、无杠杆**：权重 ≥ 0，总仓位 ≤ 1；不能做空弱势资产，"对冲"只能用降低总仓位表达。
 4. **不执行交易**：系统输出研究与配置结果，不下单、不管理账户。
 
@@ -21,7 +22,8 @@
    先用 `expr` 派生因子构造，再放进评分；派生因子没有截面函数。
 8. **排序只按综合得分**：`rank.sort_by` 只有 `score`；要按某个因子排序就只用该因子评分。
 9. **权重方法 5 种**：equal_weight、score_weight、winner_take_all、inverse_vol、risk_parity；不支持最小方差、均值方差、
-   Black-Litterman。波动率目标、回撤止损、移动止损在 `risk` 叠加层。
+   Black-Litterman。波动率目标、回撤止损、移动止损在 `risk` 叠加层，ATR 止损在 `trade_rules`。不支持加仓（金字塔）和按 ATR
+   定单位仓位；等风险仓位用 `inverse_vol` 配波动率因子近似。
 
 ## 数据
 

@@ -29,7 +29,7 @@
 
 ```json
 {
-  "index_codes": ["000300", "000905", "000852", "399006", "000688"],
+  "index_codes": ["000300", "000905", "000852", "399673", "000688"],
   "factor_aliases": {
     "mom20": {"template_id": "return", "params": {"period": 20}},
     "vol20": {"template_id": "volatility", "params": {"period": 20}}
@@ -179,7 +179,7 @@
 
 ```json
 {
-  "index_codes": ["000300", "000905", "000852", "399006"],
+  "index_codes": ["000300", "000905", "000852", "399673"],
   "factor_aliases": {
     "mom60": {"template_id": "return", "params": {"period": 60}},
     "vol60": {"template_id": "volatility", "params": {"period": 60}}
@@ -202,6 +202,36 @@
 `buffer_n`、`band`、`vol_target`、`drawdown_stop`、`trailing_stop` 都依赖持仓路径：止损触发后下一决策日强制成交，实时决策会回放
 历史重建状态。
 
+## 模式八：通道突破趋势跟踪（进出场规则）
+
+**特征**：按资产的入场 / 离场时机交易，突破入场、跌破更短通道或 ATR 止损离场，不等调仓日。
+
+```json
+{
+  "index_codes": ["000016", "000300", "000905", "000852", "399673"],
+  "factor_aliases": {
+    "dc_high20": {"template_id": "donchian_high", "params": {"period": 20}},
+    "dc_low10": {"template_id": "donchian_low", "params": {"period": 10}},
+    "atr20": {"template_id": "atr", "params": {"period": 20}},
+    "mom60": {"template_id": "return", "params": {"period": 60}}
+  },
+  "score": {"factors": {"mom60": 1.0}, "scoring_mode": "rank"},
+  "rank": {"top_n": 3},
+  "portfolio": {"method": "equal_weight", "default_exposure": 1.0},
+  "risk": {"max_asset_weight": 0.34},
+  "trade_rules": {
+    "entry": {"logic": "AND", "rules": [{"factor": "close_price", "op": "gt", "compare_to": "dc_high20"}]},
+    "exit": {"logic": "AND", "rules": [{"factor": "close_price", "op": "lt", "compare_to": "dc_low10"}]},
+    "atr_stop": {"atr_factor": "atr20", "multiple": 2.0, "mode": "fixed"}
+  },
+  "rebalance": {"selection": {"frequency": "monthly", "day_of_month": 1}}
+}
+```
+
+收盘突破前 20 日高点入场（`donchian_*` 不含当日），最多同时持有 3 个，同时突破多于名额时按评分（60 日动量）取前几名；
+收盘跌破前 10 日低点或跌破"入场价 − 2 × ATR20"离场；每月按等权重建一次，其余时间只交易进出场变化的资产。只想在突破第一天
+入场时，用 `expr` 派生因子加一条 `delay(close_price, 1) <= delay(dc_high20, 1)`。
+
 ## 反模式与常见错误
 
 1. **在过滤里检查变换后的得分**：过滤比较的是因子原值；`"factor": "score"` 不存在。
@@ -212,3 +242,4 @@
 6. **absolute 模式不配变换**：动量（%）与估值（0-100）量纲差距大，会让某个因子主导评分；rank / zscore 模式已逐因子标准化。
 7. **市场级因子放进横截面评分**：`breadth_ma_pct`、`macro_series`、`market_series` 对所有指数同值，用于评分没有区分度，校验也会拒绝。
 8. **使用带周期后缀的旧因子 ID**（`return_20d`、`ma_5d`）：不存在，用模板 ID + `factor_aliases`。
+9. **把突破条件写进 `filters`**：过滤没有持有记忆，突破后第二天条件不再成立资产就被剔除；"突破入场、跌破才离场"用 `trade_rules`。

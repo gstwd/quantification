@@ -1515,6 +1515,8 @@ export interface PipelineDetail {
   filter_results: AssetFilterDetail[] | null
   timing_detail: Record<string, TimingDetailValue> | null
   cross_section_stats: Record<string, unknown> | null
+  /** 进出场明细（配置 trade_rules 时）：held / kept / candidates / entered / exited 的资产代码 */
+  trade_rules?: Record<'held' | 'kept' | 'candidates' | 'entered' | 'exited', string[]> | null
 }
 
 /** 资产配置决策管线响应 */
@@ -1559,6 +1561,8 @@ export interface AllocationPathState {
   drawdown_stop_days_left?: number | null
   /** 移动止损冷却中的资产 → 剩余决策日 */
   trailing_stop_cooldowns?: Record<string, number>
+  /** 进出场 ATR 止损：持仓资产 → 止损价（收盘价跌破即离场） */
+  atr_stops?: Record<string, number>
 }
 
 /** 组合策略实时分配中的成员明细 */
