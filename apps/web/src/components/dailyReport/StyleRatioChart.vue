@@ -87,7 +87,7 @@ function buildOption(): EChartsCoreOption {
           yAxis: level.ratio,
           name: level.label,
           lineStyle: { color: LEVEL_COLORS[level.kind], type: 'dashed', width: 1, opacity: 0.75 },
-          label: { color: LEVEL_COLORS[level.kind], fontSize: 10, formatter: '{b}', position: 'insideStartTop' },
+          label: { color: LEVEL_COLORS[level.kind], fontSize: 12, formatter: '{b}', position: 'insideStartTop' },
         })),
       },
     },
@@ -125,7 +125,7 @@ function buildOption(): EChartsCoreOption {
       type: 'time',
       max: props.endDate,
       axisLine: { lineStyle: { color: BORDER } },
-      axisLabel: { color: MUTED, fontSize: 10, formatter: '{MM}-{dd}', hideOverlap: true },
+      axisLabel: { color: MUTED, fontSize: 12, formatter: '{MM}-{dd}', hideOverlap: true },
       splitLine: { show: false },
     },
     yAxis: {
@@ -134,7 +134,7 @@ function buildOption(): EChartsCoreOption {
       max: high + pad,
       axisLabel: {
         color: MUTED,
-        fontSize: 10,
+        fontSize: 12,
         showMinLabel: false,
         showMaxLabel: false,
         formatter: (value: number) => value.toFixed(3),
@@ -162,7 +162,7 @@ onMounted(() => {
 <style scoped>
 .ratio-chart-canvas {
   width: 100%;
-  height: 200px;
+  height: 240px;
 }
 
 .ratio-chart-empty {
@@ -170,6 +170,6 @@ onMounted(() => {
   place-items: center;
   height: 120px;
   color: var(--report-muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 </style>

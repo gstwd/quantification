@@ -96,7 +96,7 @@ function monthDay(value: string): string {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .chip,
@@ -104,7 +104,7 @@ function monthDay(value: string): string {
   padding: 0 5px;
   border: 1px solid var(--report-line);
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .status-forming { color: var(--report-gold); border-color: rgba(213, 166, 74, 0.5); }
@@ -123,17 +123,17 @@ function monthDay(value: string): string {
 .structure {
   margin-top: 3px;
   color: var(--report-text);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .meta {
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
 .empty {
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 </style>

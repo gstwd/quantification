@@ -83,7 +83,7 @@ description: >
    合计 100%，`call` 取概率最高一类；`last_ratio`、`reference_base_rate_pct`（该轴 `base_rates.rates_pct[call]`）
    原样照抄；偏离基率超过 15pp 写 `base_rate_deviation_note`；相对 `prior_view` 概率有变化写 `change_reason`。
    两轴同侧为一致、异侧为背离，背离时在 `technical_analysis` 说明主线可能落在哪个「角落」（大盘成长 / 小盘价值）。
-9. 按[预测内容契约](references/forecast-contract.md)写完整 JSON，然后校验并发布：
+9. 按[预测内容契约](references/forecast-contract.md)写完整 JSON，文字字段遵守契约的「篇幅预算」（结论 ≤ 120 字、技术分析 ≤ 400 字、关键价位 ≤ 8 项等），然后校验并发布：
 
    ```bash
    python -m quant_etf_api.cli personal-forecast validate --file <预测JSON> --context <临时目录>/forecast-context.json

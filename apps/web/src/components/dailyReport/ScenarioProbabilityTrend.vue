@@ -61,7 +61,7 @@ function buildOption(): EChartsCoreOption {
   return {
     backgroundColor: 'transparent',
     animation: false,
-    legend: { top: 0, textStyle: { color: MUTED, fontSize: 11 } },
+    legend: { top: 0, textStyle: { color: MUTED, fontSize: 12 } },
     tooltip: {
       trigger: 'axis',
       valueFormatter: (value: unknown) => (value == null ? '—' : `${Number(value).toFixed(0)}%`),
@@ -71,13 +71,13 @@ function buildOption(): EChartsCoreOption {
       type: 'category',
       data: dates.map(day => day.slice(5)),
       axisLine: { lineStyle: { color: BORDER } },
-      axisLabel: { color: MUTED, fontSize: 11 },
+      axisLabel: { color: MUTED, fontSize: 12 },
     },
     yAxis: {
       type: 'value',
       min: 0,
       max: (value: { max: number }) => Math.min(100, Math.ceil((value.max + 10) / 10) * 10),
-      axisLabel: { color: MUTED, fontSize: 11, formatter: '{value}%' },
+      axisLabel: { color: MUTED, fontSize: 12, formatter: '{value}%' },
       splitLine: { lineStyle: { color: BORDER, type: 'dashed', opacity: 0.5 } },
     },
     series,
@@ -109,6 +109,6 @@ onMounted(() => {
   place-items: center;
   height: 120px;
   color: var(--report-muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 </style>

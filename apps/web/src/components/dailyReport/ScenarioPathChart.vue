@@ -15,14 +15,17 @@
     </div>
     <div v-if="!hasData" class="path-chart-empty">暂无主指数日线，无法绘制路径</div>
     <div v-else ref="chartEl" class="path-chart-canvas"></div>
-    <p class="path-chart-note">虚线为按形态推演的模拟路径，不是行情数据；淡色为前几版路径，用来对照判断如何演变。</p>
+    <p class="path-chart-note">
+      虚线为按形态推演的模拟路径，不是行情数据。图上只画推翻线、颈线、最近的支撑与压力和区间内的测算目标，完整价位见关键价位列表。
+    </p>
   </div>
 </template>
 
 <script setup lang="ts">
 /**
  * 情景路径主图：主指数实际收盘（含预测期内已实现部分）、当日各情景模拟路径、
- * 关键价位，以及可开关的前几版路径淡色叠加。
+ * 决定判断的少数价位（推翻线、颈线、最近支撑与压力、区间内测算目标），以及可开关的前几版路径淡色叠加。
+ * 关键价位往往十几个且挤在几个百分点内，全部画上会互相遮挡，完整列表由外层视图展示。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts'
@@ -48,7 +51,8 @@ const props = withDefaults(
 
 const chartEl = ref<HTMLElement | null>(null)
 const chart = useChart(chartEl)
-const showHistory = ref(true)
+// 前几版路径会让当前情景难以辨认，默认关闭
+const showHistory = ref(false)
 
 const MUTED = '#94a3b8'
 const BORDER = '#334155'
@@ -64,6 +68,20 @@ const LEVEL_COLORS: Record<ScenarioKeyLevel['kind'], string> = {
   neckline: '#d5a64a',
   target: '#7eb5ff',
 }
+const INVALIDATION_COLOR = '#c4a7ff'
+const LABEL_BG = 'rgba(16, 26, 43, 0.85)'
+/** 图上价位之间的最小间距（占数据区间的比例），小于它的低优先级价位不画，避免标签重叠 */
+const LEVEL_MIN_GAP_RATIO = 0.04
+/** 测算目标离数据区间超过该比例时不画，避免为了一条线压扁走势 */
+const TARGET_RANGE_RATIO = 0.03
+
+/** 图上绘制的价位：优先级越小越先保留 */
+interface ChartLevel {
+  price: number
+  label: string
+  color: string
+  priority: number
+}
 
 const scenarios = computed(() => props.forecast.scenarios)
 const previousVersions = computed(() =>
@@ -71,6 +89,81 @@ const previousVersions = computed(() =>
 )
 const historyCount = computed(() => previousVersions.value.length)
 const hasData = computed(() => props.bars.length > 0)
+
+/** 实际收盘与各情景路径的数值区间 */
+const dataRange = computed<{ low: number; high: number }>(() => {
+  const values = [
+    props.forecast.last_close,
+    ...props.bars.map(bar => bar.close_price).filter((value): value is number => value != null),
+    ...scenarios.value.flatMap(item => item.path_points.map(point => point.close)),
+  ]
+  return { low: Math.min(...values), high: Math.max(...values) }
+})
+
+/**
+ * 挑选画在图上的价位：推翻线（结构化推翻条件中的收盘阈值）、颈线、紧邻基准收盘的
+ * 一档支撑与一档压力，以及落在数据区间附近的测算目标；彼此过近时保留优先级高的一条。
+ */
+const chartLevels = computed<ChartLevel[]>(() => {
+  const { low, high } = dataRange.value
+  const span = Math.max(high - low, 1)
+  const lastClose = props.forecast.last_close
+  const candidates: ChartLevel[] = []
+
+  for (const rule of props.forecast.invalidation_rules) {
+    if (rule.index_code !== props.forecast.primary_index_code) continue
+    for (const condition of rule.conditions) {
+      if (condition.feature.source === 'index' && condition.feature.key === 'close') {
+        candidates.push({
+          price: condition.threshold,
+          label: `推翻 ${condition.threshold}`,
+          color: INVALIDATION_COLOR,
+          priority: 0,
+        })
+      }
+    }
+  }
+  for (const level of props.forecast.key_levels) {
+    if (level.kind === 'neckline') {
+      candidates.push({ price: level.price, label: `颈线 ${level.price}`, color: LEVEL_COLORS.neckline, priority: 1 })
+    }
+  }
+  const nearestResistance = props.forecast.key_levels
+    .filter(level => level.kind === 'resistance' && level.price > lastClose)
+    .sort((a, b) => a.price - b.price)[0]
+  const nearestSupport = props.forecast.key_levels
+    .filter(level => level.kind === 'support' && level.price < lastClose)
+    .sort((a, b) => b.price - a.price)[0]
+  if (nearestResistance) {
+    candidates.push({
+      price: nearestResistance.price,
+      label: `压力 ${nearestResistance.price}`,
+      color: LEVEL_COLORS.resistance,
+      priority: 2,
+    })
+  }
+  if (nearestSupport) {
+    candidates.push({
+      price: nearestSupport.price,
+      label: `支撑 ${nearestSupport.price}`,
+      color: LEVEL_COLORS.support,
+      priority: 2,
+    })
+  }
+  for (const level of props.forecast.key_levels) {
+    const inRange = level.price >= low - span * TARGET_RANGE_RATIO && level.price <= high + span * TARGET_RANGE_RATIO
+    if (level.kind === 'target' && inRange) {
+      candidates.push({ price: level.price, label: `目标 ${level.price}`, color: LEVEL_COLORS.target, priority: 3 })
+    }
+  }
+
+  const minGap = span * LEVEL_MIN_GAP_RATIO
+  const kept: ChartLevel[] = []
+  for (const candidate of candidates.sort((a, b) => a.priority - b.priority)) {
+    if (kept.every(item => Math.abs(item.price - candidate.price) >= minGap)) kept.push(candidate)
+  }
+  return kept
+})
 
 /**
  * 情景方向对应的颜色（沿用全站红跌绿涨）。
@@ -128,29 +221,39 @@ function buildOption(): EChartsCoreOption {
     type: 'line',
     data: before.map(bar => [bar.trade_date, bar.close_price]),
     symbol: 'none',
-    z: 5,
+    // 价位线层级固定为 5（ECharts 标记组件的全局层级，系列内设置无效），收盘线压在其下，标签底色才能盖住穿过它的线
+    z: 4,
     lineStyle: { color: ACTUAL, width: 2 },
     itemStyle: { color: ACTUAL },
-    markLine: {
-      silent: true,
-      symbol: 'none',
-      data: props.forecast.key_levels.map(level => ({
-        yAxis: level.price,
-        name: `${level.label} ${level.price}`,
-        lineStyle: { color: LEVEL_COLORS[level.kind], type: 'dashed', width: 1, opacity: 0.75 },
-        label: {
-          color: LEVEL_COLORS[level.kind],
-          fontSize: 10,
-          formatter: '{b}',
-          // 压力与目标标在线上方、支撑与颈线标在线下方，避免相邻价位标签重叠
-          position: level.kind === 'resistance' || level.kind === 'target' ? 'insideStartTop' : 'insideStartBottom',
-        },
-      })),
-    },
     markArea: {
       silent: true,
       itemStyle: { color: 'rgba(126, 181, 255, 0.05)' },
       data: [[{ xAxis: asOf }, { xAxis: props.forecast.path_dates[props.forecast.path_dates.length - 1] }]],
+    },
+  })
+
+  series.push({
+    name: '关键价位',
+    type: 'line',
+    data: [],
+    silent: true,
+    tooltip: { show: false },
+    markLine: {
+      silent: true,
+      symbol: 'none',
+      data: chartLevels.value.map(level => ({
+        yAxis: level.price,
+        name: level.label,
+        lineStyle: { color: level.color, type: 'dashed', width: level.priority === 0 ? 1.4 : 1, opacity: 0.85 },
+        label: {
+          color: level.color,
+          fontSize: 12,
+          formatter: '{b}',
+          position: 'insideStartTop',
+          backgroundColor: LABEL_BG,
+          padding: [2, 5],
+        },
+      })),
     },
   })
 
@@ -177,30 +280,27 @@ function buildOption(): EChartsCoreOption {
       data: [anchor, ...points],
       symbol: 'none',
       z: isBase ? 4 : 3,
-      lineStyle: { color, width: isBase ? 2.5 : 1.8, type: dashStyle(scenario.key) },
+      lineStyle: { color, width: isBase ? 3 : 2, type: dashStyle(scenario.key) },
       itemStyle: { color },
       endLabel: {
         show: true,
         color,
-        fontSize: 11,
+        fontSize: 13,
+        fontWeight: isBase ? 'bold' : 'normal',
         formatter: () => `${scenario.label} ${scenario.probability_pct.toFixed(0)}%`,
       },
     })
   })
 
-  const values = [
-    ...props.bars.map(bar => bar.close_price).filter((value): value is number => value != null),
-    ...scenarios.value.flatMap(item => item.path_points.map(point => point.close)),
-    ...props.forecast.key_levels.map(level => level.price),
-  ]
-  const low = Math.min(...values)
-  const high = Math.max(...values)
+  const levelPrices = chartLevels.value.map(level => level.price)
+  const low = Math.min(dataRange.value.low, ...levelPrices)
+  const high = Math.max(dataRange.value.high, ...levelPrices)
   const pad = (high - low) * 0.06
 
   return {
     backgroundColor: 'transparent',
     animation: false,
-    grid: { left: 58, right: 132, top: 20, bottom: 32 },
+    grid: { left: 60, right: 150, top: 24, bottom: 34 },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'line' },
@@ -209,14 +309,16 @@ function buildOption(): EChartsCoreOption {
     xAxis: {
       type: 'time',
       axisLine: { lineStyle: { color: BORDER } },
-      axisLabel: { color: MUTED, fontSize: 11, formatter: '{MM}-{dd}', hideOverlap: true },
+      // 时间轴默认刻度过密，日期标签会挤在一起
+      splitNumber: 6,
+      axisLabel: { color: MUTED, fontSize: 12, formatter: '{M}/{d}', hideOverlap: true },
       splitLine: { show: false },
     },
     yAxis: {
       type: 'value',
       min: Math.floor(low - pad),
       max: Math.ceil(high + pad),
-      axisLabel: { color: MUTED, fontSize: 11 },
+      axisLabel: { color: MUTED, fontSize: 12 },
       splitLine: { lineStyle: { color: BORDER, type: 'dashed', opacity: 0.5 } },
     },
     series,
@@ -260,15 +362,15 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   color: var(--report-muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .path-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 18px;
 }
 
 .path-legend > span {
@@ -297,7 +399,7 @@ onMounted(() => {
 
 .path-chart-canvas {
   width: 100%;
-  height: 420px;
+  height: 540px;
 }
 
 .path-chart-empty {
@@ -309,14 +411,14 @@ onMounted(() => {
 }
 
 .path-chart-note {
-  margin-top: 6px;
+  margin-top: 8px;
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 @media (max-width: 820px) {
   .path-chart-canvas {
-    height: 320px;
+    height: 380px;
   }
 }
 </style>

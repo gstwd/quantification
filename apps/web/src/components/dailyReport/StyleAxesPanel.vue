@@ -1,7 +1,7 @@
 <template>
   <section class="style-panel" aria-labelledby="style-axes-title">
     <div class="style-head">
-      <h3 id="style-axes-title">E. 风格对照</h3>
+      <h3 id="style-axes-title">风格对照</h3>
       <span v-if="alignment" class="alignment" :class="`alignment-${alignment}`">
         {{ alignment === 'aligned' ? '两轴一致' : '两轴背离' }}
       </span>
@@ -13,6 +13,7 @@
     </p>
     <div v-if="loadError" class="style-error">{{ loadError }}</div>
 
+    <div class="style-cards">
     <article v-for="view in views" :key="view.pair_key" class="style-card">
       <header>
         <strong>{{ STYLE_PAIR_META[view.pair_key].label }}</strong>
@@ -42,7 +43,6 @@
         :key-levels="view.key_levels"
       />
       <div v-else class="chart-loading">加载比值...</div>
-      <p class="body-text">{{ view.technical_analysis }}</p>
       <dl>
         <dt>基准比值</dt><dd>{{ view.last_ratio.toFixed(4) }}</dd>
         <dt>确认</dt><dd>{{ view.confirmation }}</dd>
@@ -58,7 +58,9 @@
           <dt>本版调整</dt><dd>{{ view.change_reason }}</dd>
         </template>
       </dl>
-      <div class="structure-block">
+      <details class="structure-block">
+        <summary>比值与两条腿的形态分析</summary>
+        <p class="body-text">{{ view.technical_analysis }}</p>
         <div class="ratio-patterns">
           <h4>比值形态 <small>比值先于两条腿转向，是最早的切换信号</small></h4>
           <StylePatternList :patterns="view.ratio_patterns" :digits="4" empty-text="比值暂无成形结构" />
@@ -75,19 +77,20 @@
             <StylePatternList :patterns="leg.patterns" />
           </div>
         </div>
-      </div>
+      </details>
       <p v-if="scoreFor(view.pair_key)" class="style-outcome" :class="outcomeClass(view.pair_key)">
         {{ outcomeText(view.pair_key) }}
       </p>
     </article>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 /**
- * 风格对照面板：展示规模轴（上证50 / 中证1000）与风险轴（红利低波 / 创业板50）的三分类
- * 判断、比值走势与中性带、两轴一致性，比值形态与两条腿各自的形态，到期后显示结算结果。
- * 比值由两条腿日线在前端计算。
+ * 风格对照面板：两轴并排展示规模轴（上证50 / 中证1000）与风险轴（红利低波 / 创业板50）的
+ * 三分类判断、比值走势与中性带、确认与失效条件和两轴一致性；技术分析、比值形态与两条腿各自的
+ * 形态默认折叠，到期后显示结算结果。比值由两条腿日线在前端计算。
  */
 import { computed, ref, watch } from 'vue'
 
@@ -284,7 +287,7 @@ function outcomeText(key: StylePairKey): string {
 }
 
 .style-head h3 {
-  font-size: 13px;
+  font-size: 16px;
   letter-spacing: 0.04em;
 }
 
@@ -292,7 +295,7 @@ function outcomeText(key: StylePairKey): string {
   padding: 2px 8px;
   border: 1px solid var(--report-line);
   color: var(--report-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .alignment-aligned {
@@ -308,7 +311,7 @@ function outcomeText(key: StylePairKey): string {
 .style-note {
   margin: 8px 0 4px;
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -318,13 +321,17 @@ function outcomeText(key: StylePairKey): string {
   font-size: 11px;
 }
 
-.style-card {
-  padding: 14px 0;
-  border-top: 1px solid var(--report-line-soft);
+.style-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
+  gap: 18px;
+  margin-top: 12px;
 }
 
-.style-card:first-of-type {
-  margin-top: 6px;
+.style-card {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--report-line-soft);
 }
 
 .style-card header {
@@ -334,14 +341,18 @@ function outcomeText(key: StylePairKey): string {
   gap: 10px;
 }
 
+.style-card header strong {
+  font-size: 15px;
+}
+
 .pair-name {
   color: var(--report-muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .style-card em {
   font-style: normal;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
 }
 
@@ -352,7 +363,7 @@ function outcomeText(key: StylePairKey): string {
 .prob {
   margin-left: auto;
   font-family: var(--report-display);
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 700;
 }
 
@@ -379,7 +390,7 @@ function outcomeText(key: StylePairKey): string {
   gap: 6px 12px;
   margin-bottom: 6px;
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .chart-loading {
@@ -393,17 +404,18 @@ function outcomeText(key: StylePairKey): string {
 .body-text {
   margin-top: 6px;
   color: var(--report-text);
-  font-size: 12px;
-  line-height: 1.8;
+  font-size: 13px;
+  line-height: 1.85;
   white-space: pre-line;
 }
 
 .style-card dl {
   display: grid;
-  grid-template-columns: 60px minmax(0, 1fr);
-  gap: 3px 8px;
-  margin-top: 6px;
-  font-size: 11px;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .style-card dt {
@@ -415,26 +427,37 @@ function outcomeText(key: StylePairKey): string {
 }
 
 .structure-block {
+  margin-top: 12px;
+  border-top: 1px solid var(--report-line-soft);
+}
+
+.structure-block summary {
+  padding-top: 10px;
+  color: var(--report-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.structure-block[open] {
   display: grid;
   gap: 10px;
-  margin-top: 10px;
 }
 
 .structure-block h4 {
   color: var(--report-muted);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
 }
 
 .structure-block h4 small {
   margin-left: 6px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
 }
 
 .legs {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 10px;
 }
 
@@ -448,16 +471,16 @@ function outcomeText(key: StylePairKey): string {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .leg-code {
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .trend {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .trend-up { color: #22c55e; }
@@ -467,19 +490,19 @@ function outcomeText(key: StylePairKey): string {
 .kline-link {
   margin-left: auto;
   color: #7eb5ff;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .leg-summary {
   margin: 4px 0;
   color: var(--report-text);
-  font-size: 11px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .style-outcome {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .style-outcome.hit { color: #22c55e; }

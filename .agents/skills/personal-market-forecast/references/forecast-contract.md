@@ -18,19 +18,19 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `forecast_id` | `mf_` 前缀加十六进制 |
 | `as_of_trade_date / generated_at / data_cutoff / readiness_status` | 如上；`data_cutoff`、`readiness_status`、`warnings` 原样来自 context |
 | `daily_report_id / fact_snapshot_hash / feature_snapshot_hash` | 原样来自 context |
-| `verdict_title / verdict` | 总体技术结论 |
+| `verdict_title / verdict` | 总体技术结论，篇幅见「篇幅预算」 |
 | `primary_index_code` | 等于 context `primary_index_code`（000001） |
 | `last_close` | 等于 context `recent_bars` 最后一根的 `close` |
 | `path_dates` | 原样照抄 context `path_dates`（20 个交易日） |
 | `pattern_state` | `{name, status: forming/confirmed/failed/none, structure, description, primary_pattern_key}`；`primary_pattern_key` 键必须写出：识别到形态时指向 `patterns` 中的主导形态（`patterns` 不得为空），`status=none` 时为 null |
 | `patterns` | 按级别识别的形态，最多 6 个，见下；`pattern_state.status` 不是 none 时至少一个 |
-| `key_levels` | `[{price, label, kind: resistance/support/neckline/target}]`，至少一项 |
+| `key_levels` | `[{price, label, kind: resistance/support/neckline/target}]`，至少一项，最多 8 项，见「篇幅预算」 |
 | `scenarios` | 3–5 个情景，见下 |
 | `base_scenario_key` | 基准情景的键 |
 | `direction / direction_probability_pct` | 情景按方向汇总后概率最高的方向及其概率之和 |
 | `reference_base_rate_pct` | context `base_rates` 中 000001、`next_month`、同方向的无条件频率，原样照抄；没有时为 null |
 | `base_rate_deviation_note` | 方向概率偏离基率超过 15pp 时必填 |
-| `technical_analysis` | 纯技术分析正文（形态、量价、均线、指标） |
+| `technical_analysis` | 纯技术分析正文（形态、量价、均线、指标），页面默认折叠 |
 | `indicators` | `[{key, label, display_value, stance: positive/negative/mixed, note, source}]`，至少一项 |
 | `invalidations` | 推翻条件文字，至少一条 |
 | `invalidation_rules` | 结构化推翻条件，发布时至少一条，把基准情景的关键失效位写成可逐日判定的规则，例如 `{"index_code": "000001", "logic": "all", "conditions": [{"feature": {"source": "index", "key": "close", "params": {}}, "operator": "lt", "threshold": 3455}]}`；特征必须能被解析（`index` 的 `close / return_*`、context `feature_catalog` 或正式因子模板），且只能是价格与成交类（引用估值 `index.valuation_percentile`、资金流、期权 PCR、期货基差或情绪温度会被拒绝）；`index_code` 必须写 000001（缺省是 000300，漏写会被校验拒绝）；不要取基准日已越过的价位，否则次日即记推翻 |
@@ -39,6 +39,35 @@ CLI `context` 提供生成预测所需的全部事实。预测 JSON 遵循 `Scen
 | `revision_action / revision_title / revision_reason / chain_id / previous_horizon_id` | 判断链，见下 |
 | `warnings` | 原样来自 context |
 | `style_views` | 两组固定风格对的判断，两轴必填，见下 |
+
+## 篇幅预算
+
+页面先展示结论、情景概率和放大的路径图，再展示情景卡、形态表、指标和关键价位，完整技术分析默认折叠。
+各字段只写判断需要的信息，细节数字放进结构化字段（形态表、指标、关键价位），不在文字里重复。
+字数按汉字计，数字和价位各算一个字；超出预算时先删复述，再删次要依据。
+
+| 字段 | 预算 | 写法 |
+| --- | --- | --- |
+| `verdict_title` | ≤ 36 字 | 一句话：形态位置 + 基准情景与概率 |
+| `verdict` | ≤ 120 字，2–3 句 | 当前位置、基准路径、两侧分叉价位；不复述当日开高低收、成交额、涨跌家数（指标栏已有） |
+| `pattern_state.description` | ≤ 80 字 | 主导形态处在哪一步、下一步看哪个价位 |
+| `patterns[].structure` | ≤ 60 字 | 价位串，例如「左肩 3575 / 头 3455 / 颈线 3700」 |
+| `patterns[].volume_check / failure_implication` | 各 ≤ 40 字 | 一个判断，不展开过程 |
+| `scenarios[].summary` | ≤ 60 字 | 路径节奏：先回踩还是先突破、在哪里分叉 |
+| `scenarios[].expected_path` | 3–5 个锚点 | `日期≈点位` 用 → 连接 |
+| `scenarios[].confirmation / invalidation` | 各 ≤ 40 字 | 各写一个可观察条件，不并列三四个 |
+| `technical_analysis` | ≤ 400 字，3–5 段 | 每段一个主题（形态、量价、均线与指标、风格两轴），段首直接给结论 |
+| `indicators` | 4–8 项 | `display_value` ≤ 24 字只放读数；`note` ≤ 30 字 |
+| `key_levels` | ≤ 8 项 | 只列形态、情景和推翻条件用到的价位；相距 0.3% 以内的合并为一项；`label` ≤ 16 字 |
+| `invalidations` | 每条 ≤ 50 字 | — |
+| `probability_changes[].reason` | ≤ 50 字 | 只写触发调整的技术事实 |
+| `revision_reason` | ≤ 100 字 | — |
+| `style_views[].technical_analysis` | ≤ 150 字 | 比值位置与驱动的一侧 |
+| `style_views[].legs[].summary` | ≤ 50 字 | — |
+| `style_views[].confirmation / invalidation / change_reason` | 各 ≤ 50 字 | — |
+
+路径图只画推翻线（结构化推翻条件中 `index.close` 的阈值）、颈线、紧邻 `last_close` 的一档支撑与压力和落在走势区间附近的测算目标，
+其余价位只出现在关键价位列表里，所以 `key_levels` 的 `kind` 要写准：颈线写 `neckline`，不要写成 `resistance`。
 
 ## 形态 `patterns[]`
 

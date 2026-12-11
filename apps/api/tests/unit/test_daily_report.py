@@ -359,6 +359,72 @@ def _rule(key: str, operator: str, threshold: float) -> dict[str, Any]:
     }
 
 
+def _theme_bars(changes: dict[str, float], report_date: date) -> dict[str, dict[date, Any]]:
+    """构造替代主题池的六日日线：前五日收盘 100，报告日收盘按当日涨跌推出。"""
+    days = [date(2026, 12, d) for d in (4, 7, 8, 9, 10)] + [report_date]
+    bars: dict[str, dict[date, Any]] = {}
+    for code, change in changes.items():
+        rows = {day: {"close_price": 100.0, "change_pct": 0.0} for day in days[:-1]}
+        rows[report_date] = {"close_price": 100.0 * (1 + change / 100), "change_pct": change}
+        bars[code] = rows
+    return bars
+
+
+class TestThemeStructureFallback:
+    """验证申万行业缺失时，替代主题池按当日涨跌拆分领涨与领跌。"""
+
+    def _service(self) -> DailyReportService:
+        """构造行业日线缺失、指数名称取代码的服务替身。"""
+        service = DailyReportService(MagicMock())
+        service._repo = MagicMock()
+        service._repo.industry_daily.return_value = []
+        service._repo.index_names.side_effect = lambda codes: {code: code for code in codes}
+        return service
+
+    def test_leaders_and_laggards_follow_same_day_change(self) -> None:
+        """成长主题普跌、防御主题抗跌时，领涨栏是抗跌的防御主题而不是固定的成长篮子。"""
+        report_date = date(2026, 12, 11)
+        changes = {
+            "000688": -2.82,
+            "931160": -1.96,
+            "930713": -2.44,
+            "399673": -1.06,
+            "930601": -2.49,
+            "H30269": -0.09,
+            "000015": -0.27,
+            "399998": 0.75,
+            "000932": -0.03,
+            "399965": -1.57,
+        }
+        structure = self._service()._structure(report_date, _theme_bars(changes, report_date))
+        leaders = [(item["code"], item["change_pct"]) for item in structure["leaders"]]
+        laggards = [(item["code"], item["change_pct"]) for item in structure["laggards"]]
+        assert leaders == [
+            ("399998", 0.75),
+            ("000932", -0.03),
+            ("H30269", -0.09),
+            ("000015", -0.27),
+            ("399673", -1.06),
+        ]
+        assert laggards == [
+            ("000688", -2.82),
+            ("930601", -2.49),
+            ("930713", -2.44),
+            ("931160", -1.96),
+            ("399965", -1.57),
+        ]
+        assert structure["leaders"][0]["five_day_change_pct"] == 0.75
+        assert structure["warning"] is not None
+
+    def test_partial_pool_splits_without_overlap(self) -> None:
+        """可用主题不足十只时领涨先取一半，两栏不重复。"""
+        report_date = date(2026, 12, 11)
+        changes = {"000688": 1.0, "H30269": -1.0, "399998": 0.5}
+        structure = self._service()._structure(report_date, _theme_bars(changes, report_date))
+        assert [item["code"] for item in structure["leaders"]] == ["000688", "399998"]
+        assert [item["code"] for item in structure["laggards"]] == ["H30269"]
+
+
 class TestWatchReview:
     """观察项结构化条件与次日回顾。"""
 

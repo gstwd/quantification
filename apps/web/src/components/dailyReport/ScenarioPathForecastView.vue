@@ -7,111 +7,113 @@
     </div>
 
     <header class="path-hero">
-      <div class="date-block">
-        <span>{{ monthDay(forecast.as_of_trade_date) }}</span>
-        <small>基准收盘 {{ forecast.last_close.toFixed(2) }}</small>
-        <i></i>
-        <span>{{ monthDay(targetEndDate) }}</span>
-        <small>路径终点</small>
-      </div>
       <div class="thesis">
-        <p class="kicker">{{ indexName }} · 未来一个月情景路径</p>
+        <p class="kicker">
+          {{ indexName }} · {{ monthDay(forecast.as_of_trade_date) }} 收 {{ forecast.last_close.toFixed(2) }}
+          → {{ monthDay(targetEndDate) }} 路径终点
+        </p>
         <h2 id="path-forecast-title">{{ forecast.verdict_title }}</h2>
-        <p>{{ forecast.verdict }}</p>
-      </div>
-      <div class="conviction">
-        <span>基准情景</span>
-        <strong>{{ baseScenario?.probability_pct.toFixed(0) ?? '—' }}<small>%</small></strong>
-        <em :class="`direction-${baseScenario?.direction ?? 'neutral'}`">{{ baseScenario?.label ?? '—' }}</em>
-        <p>
-          方向汇总：{{ directionLabel(forecast.direction) }}
-          {{ forecast.direction_probability_pct.toFixed(0) }}%
+        <p class="verdict">{{ forecast.verdict }}</p>
+        <p class="hero-meta">
+          <span class="pattern-tag" :class="`pattern-${forecast.pattern_state.status}`">
+            {{ forecast.pattern_state.name }} · {{ patternStatusLabel(forecast.pattern_state.status) }}
+          </span>
+          <span>方向汇总 {{ directionLabel(forecast.direction) }} {{ forecast.direction_probability_pct.toFixed(0) }}%</span>
+          <span v-if="forecast.reference_base_rate_pct != null">
+            同方向历史基率 {{ forecast.reference_base_rate_pct.toFixed(0) }}%
+          </span>
+          <span>判断链：{{ actionLabel(forecast.revision_action) }}</span>
         </p>
-        <p v-if="forecast.reference_base_rate_pct != null" class="muted-line">
-          上证一个月同方向历史基率 {{ forecast.reference_base_rate_pct.toFixed(0) }}%
-          <span v-if="forecast.base_rate_deviation_note">· {{ forecast.base_rate_deviation_note }}</span>
-        </p>
-        <p class="muted-line">判断链：{{ actionLabel(forecast.revision_action) }}</p>
+        <p v-if="forecast.base_rate_deviation_note" class="muted-line">{{ forecast.base_rate_deviation_note }}</p>
       </div>
+      <ol class="scenario-odds" aria-label="情景概率">
+        <li
+          v-for="scenario in forecast.scenarios"
+          :key="scenario.key"
+          :class="{ base: scenario.key === forecast.base_scenario_key }"
+        >
+          <div class="odds-head">
+            <span class="odds-label">
+              {{ scenario.label }}
+              <em v-if="scenario.key === forecast.base_scenario_key" class="base-chip">基准</em>
+            </span>
+            <strong :class="`direction-${scenario.direction}`">
+              {{ scenario.probability_pct.toFixed(0) }}<small>%</small>
+            </strong>
+          </div>
+          <div class="prob-bar">
+            <i :style="{ width: `${scenario.probability_pct}%` }" :class="`bar-${scenario.direction}`"></i>
+          </div>
+          <span class="odds-end">终点 {{ endPoint(scenario.path_points) }}</span>
+        </li>
+      </ol>
     </header>
 
     <section class="panel chart-panel">
-      <div class="panel-head">
-        <h3>模拟路径</h3>
-        <span class="pattern-tag" :class="`pattern-${forecast.pattern_state.status}`">
-          {{ forecast.pattern_state.name }} · {{ patternStatusLabel(forecast.pattern_state.status) }}
-        </span>
-      </div>
+      <h3>模拟路径</h3>
       <div v-if="chartLoading" class="panel-state"><div class="loading-spinner"></div>加载日线与历史路径...</div>
       <div v-else-if="chartError" class="panel-state error">{{ chartError }}</div>
       <ScenarioPathChart v-else :forecast="forecast" :bars="bars" :history="history" />
     </section>
 
+    <section class="scenario-grid" aria-label="情景">
+      <article
+        v-for="scenario in forecast.scenarios"
+        :key="scenario.key"
+        class="scenario-card"
+        :class="[`card-${scenario.direction}`, { base: scenario.key === forecast.base_scenario_key }]"
+      >
+        <header>
+          <strong>{{ scenario.label }}</strong>
+          <em :class="`direction-${scenario.direction}`">{{ directionLabel(scenario.direction) }}</em>
+          <span class="prob">{{ scenario.probability_pct.toFixed(0) }}%</span>
+        </header>
+        <p class="summary">{{ scenario.summary }}</p>
+        <dl>
+          <dt>路径</dt><dd class="anchors">{{ scenario.expected_path }}</dd>
+          <dt>确认</dt><dd>{{ scenario.confirmation }}</dd>
+          <dt>失效</dt><dd>{{ scenario.invalidation }}</dd>
+        </dl>
+      </article>
+    </section>
+
     <div class="path-grid">
       <div class="main-column">
         <section class="panel">
-          <h3>A. 形态与技术面</h3>
-          <p class="structure">{{ forecast.pattern_state.structure }}</p>
-          <p class="body-text">{{ forecast.pattern_state.description }}</p>
-          <div v-if="sortedPatterns.length" class="pattern-list">
-            <article
+          <h3>形态</h3>
+          <p class="pattern-summary">{{ forecast.pattern_state.description }}</p>
+          <div v-if="sortedPatterns.length" class="pattern-table">
+            <div class="pattern-row pattern-row-head" aria-hidden="true">
+              <span>形态</span><span>级别 · 类别</span><span>方向</span><span>状态</span>
+              <span class="num">确认价</span><span class="num">目标</span>
+            </div>
+            <details
               v-for="pattern in sortedPatterns"
               :key="pattern.key"
-              class="pattern-card"
+              class="pattern-item"
               :class="{ primary: pattern.key === forecast.pattern_state.primary_pattern_key }"
             >
-              <header>
-                <strong>{{ pattern.name }}</strong>
-                <span class="pattern-chip">{{ timeframeLabel(pattern.timeframe) }}</span>
-                <span class="pattern-chip">{{ categoryLabel(pattern.category) }}</span>
-                <em :class="`direction-${pattern.bias}`">{{ directionLabel(pattern.bias) }}</em>
-                <span class="pattern-tag" :class="`pattern-${pattern.status}`">{{ patternStatusLabel(pattern.status) }}</span>
-              </header>
-              <p class="structure">{{ pattern.structure }}</p>
-              <dl>
+              <summary class="pattern-row">
+                <span class="pattern-name">{{ pattern.name }}</span>
+                <span>{{ timeframeLabel(pattern.timeframe) }} · {{ categoryLabel(pattern.category) }}</span>
+                <span :class="`direction-${pattern.bias}`">{{ directionLabel(pattern.bias) }}</span>
+                <span><i class="pattern-tag" :class="`pattern-${pattern.status}`">{{ patternStatusLabel(pattern.status) }}</i></span>
+                <span class="num">{{ pattern.trigger_level }}</span>
+                <span class="num">{{ pattern.target_price ?? '—' }}</span>
+              </summary>
+              <dl class="pattern-detail">
+                <dt>结构</dt><dd>{{ pattern.structure }}</dd>
                 <dt>前置趋势</dt><dd>{{ trendLabel(pattern.prior_trend) }}（{{ monthDay(pattern.start_date) }} 起）</dd>
-                <dt>确认价位</dt>
-                <dd>
-                  {{ pattern.trigger_level }}
-                  <template v-if="pattern.target_price != null">· 测算目标 {{ pattern.target_price }}</template>
-                </dd>
                 <dt>量能</dt><dd>{{ pattern.volume_check }}</dd>
                 <dt>失败含义</dt><dd>{{ pattern.failure_implication }}</dd>
               </dl>
-            </article>
+            </details>
           </div>
-          <p class="body-text analysis">{{ forecast.technical_analysis }}</p>
+          <p v-if="sortedPatterns.length" class="muted-line">点击形态查看结构、量能与失败含义；金色边为主导形态。</p>
         </section>
 
         <section class="panel">
-          <h3>B. 情景与路径锚点</h3>
-          <article
-            v-for="scenario in forecast.scenarios"
-            :key="scenario.key"
-            class="scenario-card"
-            :class="{ base: scenario.key === forecast.base_scenario_key }"
-          >
-            <header>
-              <strong>{{ scenario.label }}</strong>
-              <em :class="`direction-${scenario.direction}`">{{ directionLabel(scenario.direction) }}</em>
-              <span class="prob">{{ scenario.probability_pct.toFixed(0) }}%</span>
-            </header>
-            <div class="prob-bar"><i :style="{ width: `${scenario.probability_pct}%` }" :class="`bar-${scenario.direction}`"></i></div>
-            <p class="body-text">{{ scenario.summary }}</p>
-            <p class="anchors">{{ scenario.expected_path }}</p>
-            <p v-if="scenario.pattern_keys.length" class="muted-line">
-              依据形态：{{ scenario.pattern_keys.map(patternLabel).join('、') }}
-            </p>
-            <dl>
-              <dt>确认</dt><dd>{{ scenario.confirmation }}</dd>
-              <dt>失效</dt><dd>{{ scenario.invalidation }}</dd>
-              <dt>终点</dt><dd>{{ endPoint(scenario.path_points) }}</dd>
-            </dl>
-          </article>
-        </section>
-
-        <section class="panel">
-          <h3>C. 技术指标</h3>
+          <h3>技术指标</h3>
           <div class="indicator-grid">
             <div v-for="item in forecast.indicators" :key="item.key" class="indicator-cell">
               <span>{{ item.label }}</span>
@@ -122,31 +124,22 @@
         </section>
 
         <section class="panel">
-          <h3>D. 本版调整</h3>
+          <h3>本版调整</h3>
           <p class="revision-title">{{ forecast.revision_title }}</p>
-          <p class="body-text">{{ forecast.revision_reason }}</p>
           <table v-if="forecast.probability_changes.length" class="change-table">
-            <thead><tr><th>情景</th><th>上一版</th><th>本版</th><th>技术理由</th></tr></thead>
+            <thead><tr><th>情景</th><th>概率</th><th>技术理由</th></tr></thead>
             <tbody>
               <tr v-for="change in forecast.probability_changes" :key="change.scenario_key">
-                <td>{{ scenarioLabel(change.scenario_key) }}</td>
-                <td>{{ change.from_pct == null ? '新增' : `${change.from_pct.toFixed(0)}%` }}</td>
-                <td>{{ change.to_pct.toFixed(0) }}%</td>
+                <td class="nowrap">{{ scenarioLabel(change.scenario_key) }}</td>
+                <td class="nowrap num">
+                  {{ change.from_pct == null ? '新增' : `${change.from_pct.toFixed(0)}%` }} → {{ change.to_pct.toFixed(0) }}%
+                </td>
                 <td>{{ change.reason }}</td>
               </tr>
             </tbody>
           </table>
           <p v-else class="muted-line">本版没有概率调整。</p>
         </section>
-
-        <StyleAxesPanel
-          v-if="styleViews.length"
-          :views="styleViews"
-          :as-of="forecast.as_of_trade_date"
-          :end-date="targetEndDate"
-          :scores="outcome?.style_scores ?? null"
-          :demo="demo"
-        />
       </div>
 
       <aside class="rail">
@@ -197,6 +190,24 @@
       </aside>
     </div>
 
+    <StyleAxesPanel
+      v-if="styleViews.length"
+      :views="styleViews"
+      :as-of="forecast.as_of_trade_date"
+      :end-date="targetEndDate"
+      :scores="outcome?.style_scores ?? null"
+      :demo="demo"
+    />
+
+    <details class="panel analysis-details">
+      <summary>完整技术分析</summary>
+      <p class="structure">{{ forecast.pattern_state.structure }}</p>
+      <p class="body-text">{{ forecast.technical_analysis }}</p>
+      <p v-if="forecast.revision_reason" class="body-text revision-reason">
+        本版调整说明：{{ forecast.revision_reason }}
+      </p>
+    </details>
+
     <ForecastScorecard :demo="demo" />
 
     <p class="footnote">
@@ -207,9 +218,9 @@
 
 <script setup lang="ts">
 /**
- * 情景路径预测视图（market_forecast_v2）：围绕未来 20 个交易日的模拟路径图，
- * 展示形态（按级别列出反转 / 持续 / 待突破结构）、情景锚点、技术指标、概率调整、规模轴与风险轴
- * 风格对照、关键价位与结算。
+ * 情景路径预测视图（market_forecast_v2）：先给结论与各情景概率，再放大模拟路径图，
+ * 下面是情景卡、形态表（点开看结构、量能与失败含义）、技术指标、概率调整、关键价位与结算、
+ * 规模轴与风险轴风格对照；完整技术分析默认折叠，避免长文挤占首屏。
  */
 import { computed, ref, watch } from 'vue'
 
@@ -261,9 +272,6 @@ const chartError = ref<string | null>(null)
 
 const indexName = computed(() => INDEX_NAMES[props.forecast.primary_index_code] ?? props.forecast.primary_index_code)
 const targetEndDate = computed(() => props.forecast.path_dates[props.forecast.path_dates.length - 1])
-const baseScenario = computed(() =>
-  props.forecast.scenarios.find(item => item.key === props.forecast.base_scenario_key),
-)
 const sortedLevels = computed<ScenarioKeyLevel[]>(() =>
   [...props.forecast.key_levels].sort((a, b) => b.price - a.price),
 )
@@ -359,11 +367,6 @@ function trendLabel(trend: ChartPattern['prior_trend']): string {
   return { up: '上升', down: '下降', sideways: '横盘' }[trend]
 }
 
-/** 形态键转名称 */
-function patternLabel(key: string): string {
-  return props.forecast.patterns.find(item => item.key === key)?.name ?? key
-}
-
 /** 关键价位类型中文 */
 function levelKindLabel(kind: ScenarioKeyLevel['kind']): string {
   return { resistance: '压力', support: '支撑', neckline: '颈线', target: '目标' }[kind]
@@ -431,7 +434,7 @@ function endPoint(points: ScenarioPathPoint[]): string {
   border-top: 0;
   background: var(--path-panel);
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .demo-mark {
@@ -448,92 +451,94 @@ function endPoint(points: ScenarioPathPoint[]): string {
 
 .path-hero {
   display: grid;
-  grid-template-columns: 132px minmax(0, 1fr) 220px;
-  gap: 30px;
-  padding: 30px 0 26px;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 32px;
+  padding: 28px 0 24px;
   border-bottom: 1px solid var(--report-line);
 }
 
-.date-block {
-  display: grid;
-  align-content: start;
-  padding-right: 20px;
-  border-right: 1px solid var(--report-line);
-}
-
-.date-block span {
-  font-family: var(--report-display);
-  font-size: 26px;
-  font-weight: 700;
-}
-
-.date-block small {
-  margin-top: 2px;
-  color: var(--report-muted);
-  font-size: 9px;
-}
-
-.date-block i {
-  width: 1px;
-  height: 22px;
-  margin: 10px 0 10px 11px;
-  background: var(--report-gold);
-}
-
 .kicker {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   color: var(--path-ice);
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.04em;
 }
 
 .thesis h2 {
   font-family: var(--report-display);
-  font-size: clamp(24px, 2.6vw, 38px);
-  line-height: 1.32;
+  font-size: clamp(24px, 2.2vw, 32px);
+  line-height: 1.35;
 }
 
-.thesis > p:last-child {
-  margin-top: 12px;
+.verdict {
+  margin-top: 14px;
+  color: var(--report-text);
+  font-size: 15px;
+  line-height: 1.85;
+}
+
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-top: 14px;
   color: var(--report-muted);
   font-size: 13px;
-  line-height: 1.8;
 }
 
-.conviction {
+.scenario-odds {
   display: grid;
   align-content: start;
-  gap: 4px;
-  padding: 16px;
+  gap: 14px;
+  margin: 0;
+  padding: 18px 20px;
   border: 1px solid var(--report-line);
   background: var(--path-panel);
+  list-style: none;
 }
 
-.conviction > span {
-  color: var(--report-muted);
-  font-size: 10px;
+.odds-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.conviction strong {
-  font-family: var(--report-display);
-  font-size: 44px;
-  line-height: 1;
-}
-
-.conviction strong small {
-  font-size: 18px;
-}
-
-.conviction em,
-.scenario-card em {
-  font-style: normal;
-  font-size: 12px;
+.odds-label {
+  font-size: 15px;
   font-weight: 700;
 }
 
-.conviction p {
-  font-size: 11px;
+.base-chip {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--report-gold);
+  color: var(--report-gold);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.odds-head strong {
+  font-family: var(--report-display);
+  font-size: 30px;
+  line-height: 1;
+}
+
+.scenario-odds li:not(.base) .odds-head strong {
+  font-size: 24px;
+}
+
+.odds-head strong small {
+  font-size: 15px;
+}
+
+.odds-end {
+  color: var(--report-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .direction-bullish { color: #22c55e; }
@@ -541,20 +546,21 @@ function endPoint(points: ScenarioPathPoint[]): string {
 .direction-bearish { color: #ef4444; }
 
 .muted-line {
+  margin-top: 8px;
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
 .panel {
-  padding: 16px 18px;
+  padding: 18px 20px;
   border: 1px solid var(--report-line);
   background: var(--path-panel);
 }
 
 .panel h3 {
-  margin-bottom: 10px;
-  font-size: 13px;
+  margin-bottom: 12px;
+  font-size: 16px;
   letter-spacing: 0.04em;
 }
 
@@ -562,22 +568,12 @@ function endPoint(points: ScenarioPathPoint[]): string {
   margin-top: 18px;
 }
 
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 6px;
-}
-
-.panel-head h3 {
-  margin-bottom: 0;
-}
-
 .pattern-tag {
+  display: inline-block;
   padding: 2px 8px;
   border: 1px solid var(--report-line);
-  font-size: 11px;
+  font-size: 12px;
+  font-style: normal;
 }
 
 .pattern-forming { color: var(--report-gold); border-color: rgba(213, 166, 74, 0.5); }
@@ -585,124 +581,37 @@ function endPoint(points: ScenarioPathPoint[]): string {
 .pattern-failed { color: #ef4444; border-color: rgba(239, 68, 68, 0.5); }
 .pattern-none { color: var(--report-muted); }
 
-.pattern-list {
-  display: grid;
-  gap: 10px;
-  margin: 12px 0;
-}
-
-.pattern-card {
-  padding: 10px 12px;
-  border: 1px solid var(--report-line);
-  border-left-width: 3px;
-}
-
-.pattern-card.primary {
-  border-left-color: var(--report-gold);
-}
-
-.pattern-card header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.pattern-card em {
-  font-style: normal;
-  font-size: 11px;
-}
-
-.pattern-chip {
-  padding: 1px 6px;
-  border: 1px solid rgba(126, 181, 255, 0.4);
-  color: var(--path-ice);
-  font-size: 11px;
-}
-
-.pattern-card dl {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 4px 10px;
-  margin: 0;
-  font-size: 12px;
-}
-
-.pattern-card dt {
-  color: var(--report-muted);
-}
-
-.pattern-card dd {
-  margin: 0;
-}
-
 .panel-state {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  height: 240px;
+  height: 280px;
   color: var(--report-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .panel-state.error {
   color: #e07a6d;
 }
 
-.path-grid {
+.scenario-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 18px;
-  margin: 18px 0;
-}
-
-.main-column,
-.rail {
-  display: grid;
-  align-content: start;
-  gap: 18px;
-}
-
-.structure {
-  margin-bottom: 8px;
-  color: var(--report-gold);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.body-text {
-  color: var(--report-text);
-  font-size: 12px;
-  line-height: 1.8;
-  white-space: pre-line;
-}
-
-.analysis {
-  margin-top: 10px;
-  color: var(--report-muted);
+  margin-top: 18px;
 }
 
 .scenario-card {
-  padding: 12px 0;
-  border-top: 1px solid var(--report-line-soft);
+  padding: 16px 18px;
+  border: 1px solid var(--report-line);
+  border-top-width: 3px;
+  background: var(--path-panel);
 }
 
-.scenario-card:first-of-type {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.scenario-card.base header strong::after {
-  content: '基准';
-  margin-left: 6px;
-  padding: 0 4px;
-  border: 1px solid var(--report-gold);
-  color: var(--report-gold);
-  font-size: 9px;
-  font-weight: 400;
-}
+.card-bullish { border-top-color: #22c55e; }
+.card-neutral { border-top-color: var(--report-gold); }
+.card-bearish { border-top-color: #ef4444; }
 
 .scenario-card header {
   display: flex;
@@ -710,16 +619,64 @@ function endPoint(points: ScenarioPathPoint[]): string {
   gap: 10px;
 }
 
-.scenario-card .prob {
-  margin-left: auto;
-  font-family: var(--report-display);
-  font-size: 20px;
+.scenario-card header strong {
+  font-size: 16px;
+}
+
+.scenario-card.base header strong::after {
+  content: '基准';
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--report-gold);
+  color: var(--report-gold);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.scenario-card em {
+  font-style: normal;
+  font-size: 13px;
   font-weight: 700;
 }
 
+.scenario-card .prob {
+  margin-left: auto;
+  font-family: var(--report-display);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.summary {
+  margin: 10px 0;
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.scenario-card dl {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.scenario-card dt {
+  color: var(--report-muted);
+}
+
+.scenario-card dd {
+  margin: 0;
+}
+
+.anchors {
+  color: var(--path-ice);
+  font-family: var(--font-mono);
+}
+
 .prob-bar {
-  height: 4px;
-  margin: 6px 0 8px;
+  height: 6px;
+  margin: 8px 0 6px;
   background: var(--report-line-soft);
 }
 
@@ -732,51 +689,146 @@ function endPoint(points: ScenarioPathPoint[]): string {
 .bar-neutral { background: var(--report-gold); }
 .bar-bearish { background: #ef4444; }
 
-.anchors {
-  margin: 6px 0;
-  color: var(--path-ice);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-.scenario-card dl {
+.path-grid {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 3px 8px;
-  font-size: 11px;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 18px;
+  margin: 18px 0;
 }
 
-.scenario-card dt {
+.main-column,
+.rail {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+}
+
+.pattern-summary {
+  margin-bottom: 12px;
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.pattern-table {
+  display: grid;
+  border-top: 1px solid var(--report-line-soft);
+}
+
+.pattern-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) 104px 52px 76px 72px 72px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 8px;
+  font-size: 14px;
+}
+
+.pattern-row-head {
   color: var(--report-muted);
+  font-size: 12px;
+}
+
+.pattern-item {
+  border-top: 1px solid var(--report-line-soft);
+  border-left: 3px solid transparent;
+}
+
+.pattern-item.primary {
+  border-left-color: var(--report-gold);
+}
+
+.pattern-item summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.pattern-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.pattern-item summary:hover {
+  background: rgba(126, 181, 255, 0.06);
+}
+
+.pattern-name {
+  font-weight: 700;
+}
+
+.pattern-name::before {
+  content: '▸ ';
+  color: var(--report-muted);
+}
+
+.pattern-item[open] .pattern-name::before {
+  content: '▾ ';
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pattern-detail {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 4px 12px 14px 24px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.pattern-detail dt {
+  color: var(--report-muted);
+}
+
+.pattern-detail dd {
+  margin: 0;
+}
+
+.structure {
+  margin-bottom: 10px;
+  color: var(--report-gold);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.body-text {
+  color: var(--report-text);
+  font-size: 14px;
+  line-height: 1.9;
+  white-space: pre-line;
 }
 
 .indicator-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
 }
 
 .indicator-cell {
-  padding: 10px;
+  padding: 12px;
   border: 1px solid var(--report-line-soft);
 }
 
 .indicator-cell span {
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .indicator-cell strong {
   display: block;
-  margin: 3px 0;
+  margin: 4px 0;
   font-size: 15px;
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
 
 .indicator-cell p {
   color: var(--report-muted);
-  font-size: 10px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .stance-positive { color: #22c55e; }
@@ -784,21 +836,22 @@ function endPoint(points: ScenarioPathPoint[]): string {
 .stance-mixed { color: var(--report-gold); }
 
 .revision-title {
-  margin-bottom: 6px;
-  font-size: 13px;
+  margin-bottom: 8px;
+  font-size: 15px;
   font-weight: 700;
 }
 
 .change-table {
   width: 100%;
-  margin-top: 10px;
+  margin-top: 8px;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .change-table th,
 .change-table td {
-  padding: 6px 8px;
+  padding: 8px;
   border-bottom: 1px solid var(--report-line-soft);
   text-align: left;
   vertical-align: top;
@@ -809,9 +862,17 @@ function endPoint(points: ScenarioPathPoint[]): string {
   font-weight: 400;
 }
 
+.change-table td.num {
+  text-align: left;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
 .level-list {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   list-style: none;
 }
 
@@ -820,7 +881,7 @@ function endPoint(points: ScenarioPathPoint[]): string {
   grid-template-columns: 40px 64px minmax(0, 1fr);
   align-items: baseline;
   gap: 8px;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .level-list strong {
@@ -829,7 +890,7 @@ function endPoint(points: ScenarioPathPoint[]): string {
 
 .level-list small {
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .level-resistance { color: #ef8f80; }
@@ -839,49 +900,70 @@ function endPoint(points: ScenarioPathPoint[]): string {
 
 .plain-list {
   display: grid;
-  gap: 4px;
-  padding-left: 16px;
-  font-size: 11px;
-  line-height: 1.6;
+  gap: 6px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 .plain-list.rules {
-  margin-top: 8px;
+  margin-top: 10px;
   color: var(--report-muted);
 }
 
 .invalidation-hit {
-  margin-top: 6px;
+  margin-top: 8px;
   color: #e07a6d;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .outcome {
   margin-top: 10px;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.7;
+}
+
+.analysis-details {
+  margin-top: 18px;
+}
+
+.analysis-details summary {
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.analysis-details[open] summary {
+  margin-bottom: 12px;
+}
+
+.revision-reason {
+  margin-top: 10px;
+  color: var(--report-muted);
 }
 
 .footnote {
   margin: 18px 0 8px;
   color: var(--report-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 @media (max-width: 1120px) {
-  .path-grid {
+  .path-grid,
+  .path-hero {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 820px) {
-  .path-hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
+@media (max-width: 720px) {
+  .pattern-row {
+    grid-template-columns: minmax(0, 1fr) 64px 72px;
   }
 
-  .date-block {
-    border-right: 0;
+  .pattern-row > :nth-child(2),
+  .pattern-row > :nth-child(3),
+  .pattern-row > :nth-child(6) {
+    display: none;
   }
 }
 </style>

@@ -53,9 +53,21 @@ from quant_etf_api.services.national_team_service import NationalTeamService
 logger = logging.getLogger(__name__)
 
 _CORE_INDEX_CODES = ("000300", "000905", "000852", "000688")
-_THEME_LEADER_CODES = ("000688", "931160", "930713", "399673", "930601")
-_THEME_LAG_CODES = ("H30269", "000015", "399998", "000932", "399965")
-_ANOMALY_THEME_CODES = set(_THEME_LEADER_CODES + _THEME_LAG_CODES)
+# 申万行业未覆盖报告日时的替代主题池：成长 / 科技与红利 / 防御各五只，按当日涨跌排序后拆分领涨领跌
+_THEME_FALLBACK_CODES = (
+    "000688",
+    "931160",
+    "930713",
+    "399673",
+    "930601",
+    "H30269",
+    "000015",
+    "399998",
+    "000932",
+    "399965",
+)
+_THEME_MOVES_LIMIT = 5
+_ANOMALY_THEME_CODES = set(_THEME_FALLBACK_CODES)
 _BROAD_INDEX_NAMES = {"沪深300", "中证500", "中证1000指数", "上证50"}
 _ANOMALY_HISTORY_WINDOW = 20
 _EXTREME_INDEX_CODES = ("000001",)
@@ -247,7 +259,7 @@ class DailyReportService:
         limit_map = self._repo.limit_daily(history_dates[0], report_date)
         pcr_map = self._repo.pcr_daily(history_dates[0], report_date)
         index_rows = self._repo.index_daily(
-            list(dict.fromkeys(_CORE_INDEX_CODES + _THEME_LEADER_CODES + _THEME_LAG_CODES)),
+            list(dict.fromkeys(_CORE_INDEX_CODES + _THEME_FALLBACK_CODES)),
             timeline_dates[0],
             report_date,
         )
@@ -1001,13 +1013,23 @@ class DailyReportService:
     def _theme_moves(
         self,
         report_date: date,
-        codes: tuple[str, ...],
         index_by_code: dict[str, dict[date, dict[str, Any]]],
-    ) -> list[dict[str, Any]]:
-        """读取固定主题指数作为行业数据滞后时的替代口径。"""
-        names = self._repo.index_names(list(codes))
+    ) -> dict[str, list[dict[str, Any]]]:
+        """以替代主题池的当日涨跌排出领涨与领跌，作为行业数据滞后时的结构口径。
+
+        领涨按涨幅降序、领跌按涨幅升序，各取至多五只；主题池可用指数不足十只时
+        先分给领涨一半（向上取整），两边不重复。
+
+        Args:
+            report_date: 报告日。
+            index_by_code: 指数代码 → 交易日 → 日线行，需含报告日及此前五个交易日。
+
+        Returns:
+            ``{"leaders": [...], "laggards": [...]}``，元素含代码、名称、当日与五日涨跌。
+        """
+        names = self._repo.index_names(list(_THEME_FALLBACK_CODES))
         result = []
-        for code in codes:
+        for code in _THEME_FALLBACK_CODES:
             rows = index_by_code.get(code, {})
             if report_date not in rows or len(rows) < 6:
                 continue
@@ -1026,7 +1048,13 @@ class DailyReportService:
                     "basis": "theme_index",
                 }
             )
-        return result
+        ranked = sorted(result, key=lambda item: item["change_pct"], reverse=True)
+        leader_count = min(_THEME_MOVES_LIMIT, (len(ranked) + 1) // 2)
+        laggard_count = min(_THEME_MOVES_LIMIT, len(ranked) - leader_count)
+        return {
+            "leaders": ranked[:leader_count],
+            "laggards": ranked[::-1][:laggard_count],
+        }
 
     def _structure(
         self,
@@ -1042,10 +1070,11 @@ class DailyReportService:
                 "laggards": self._industry_moves(report_date, False),
                 "warning": None,
             }
+        theme = self._theme_moves(report_date, index_by_code)
         return {
             "basis": "当日主题指数；申万行业日线尚未覆盖报告日",
-            "leaders": self._theme_moves(report_date, _THEME_LEADER_CODES, index_by_code),
-            "laggards": self._theme_moves(report_date, _THEME_LAG_CODES, index_by_code),
+            "leaders": theme["leaders"],
+            "laggards": theme["laggards"],
             "warning": "申万行业日线未覆盖报告日，行业结构改用同日主题指数",
         }
 
